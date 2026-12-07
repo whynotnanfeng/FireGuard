@@ -65,8 +65,10 @@ pub async fn record_actor(
         detail: detail.to_string(),
         ip: ip.to_string(),
         result: result.to_string(),
+        // 链字段（seq/prev_hash/hash/entry_digest）由仓储在插入事务内计算。
+        ..Default::default()
     };
-    if let Err(err) = AuditRepository::new(state.pool.clone())
+    if let Err(err) = AuditRepository::from_database(state.pool.clone())
         .insert(&entry)
         .await
     {

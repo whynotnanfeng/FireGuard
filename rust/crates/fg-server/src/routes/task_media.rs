@@ -16,7 +16,7 @@ use tokio_util::io::ReaderStream;
 use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use fg_app::state::AppState;
+use fg_app::state::{AppState, BlobKind};
 use fg_domain::time::{
     epoch_ms_to_beijing_naive, fmt_db, fmt_iso, naive_to_epoch_ms, now_beijing, parse_dt,
 };
@@ -49,7 +49,7 @@ pub async fn result(
     if row.status != "completed" {
         return Err(ApiError::bad_request("Task is not completed yet"));
     }
-    let result_row = RecordRepository::new(state.pool.clone())
+    let result_row = RecordRepository::from_database(state.pool.clone())
         .result_detections(&task_id)
         .await?;
     let Some((_, detections)) = result_row else {
@@ -71,10 +71,26 @@ pub async fn result(
     }
     filenames.sort();
     ir_filenames.sort();
+    // 媒体 URL 统一由 BlobBackend 生成：local 返回 /results 路径，S3 返回预签名直连 URL。
     // 结果媒体由顶层 /results 提供（在 JSON 压缩层之外），避免对图片/视频再做无意义压缩。
-    let base = format!("/results/{}/{task_id}", user.id);
-    let urls: Vec<String> = filenames.iter().map(|f| format!("{base}/{f}")).collect();
-    let ir_urls: Vec<String> = ir_filenames.iter().map(|f| format!("{base}/{f}")).collect();
+    let mut urls: Vec<String> = Vec::with_capacity(filenames.len());
+    for f in &filenames {
+        urls.push(
+            state
+                .blob()
+                .url_for(BlobKind::Results, &user.id, &task_id, f)
+                .await,
+        );
+    }
+    let mut ir_urls: Vec<String> = Vec::with_capacity(ir_filenames.len());
+    for f in &ir_filenames {
+        ir_urls.push(
+            state
+                .blob()
+                .url_for(BlobKind::Results, &user.id, &task_id, f)
+                .await,
+        );
+    }
 
     let base_json = json!({
         "type": row.task_type,
@@ -208,7 +224,7 @@ pub async fn detections(
     load_task(&state, &task_id, &user.id).await?;
     let start = fmt_db(epoch_ms_to_beijing_naive(q.start_time as i64));
     let end = fmt_db(epoch_ms_to_beijing_naive(q.end_time as i64));
-    let rows = RecordRepository::new(state.pool.clone())
+    let rows = RecordRepository::from_database(state.pool.clone())
         .records_between(&task_id, &start, &end)
         .await?;
 
@@ -254,7 +270,7 @@ pub async fn detection_records(
     Query(q): Query<RecordsQuery>,
 ) -> ApiResult<Json<Value>> {
     load_task(&state, &task_id, &user.id).await?;
-    let rows = RecordRepository::new(state.pool.clone())
+    let rows = RecordRepository::from_database(state.pool.clone())
         .records_page(
             &task_id,
             &RecordQuery {
@@ -341,7 +357,7 @@ pub async fn detection_events(
 ) -> ApiResult<Json<Value>> {
     load_task(&state, &task_id, &user.id).await?;
     let at_time = event_at_time(q.at_time);
-    let (total, rows) = RecordRepository::new(state.pool.clone())
+    let (total, rows) = RecordRepository::from_database(state.pool.clone())
         .events_page(
             &task_id,
             &EventQuery {
@@ -375,7 +391,7 @@ pub async fn detection_events_summary(
 ) -> ApiResult<Json<Value>> {
     load_task(&state, &task_id, &user.id).await?;
     let at_time = event_at_time(q.at_time);
-    let (rows, total_targets, active_targets) = RecordRepository::new(state.pool.clone())
+    let (rows, total_targets, active_targets) = RecordRepository::from_database(state.pool.clone())
         .events_summary(&task_id, at_time.as_deref())
         .await?;
 
@@ -451,6 +467,25 @@ pub async fn videos(
             q.limit.map(|v| v.clamp(1, 20_000)),
         );
         out["segments"] = serde_json::to_value(segments).unwrap_or(json!([]));
+    }
+
+    // 分片 URL 统一由 BlobBackend 生成：local 与旧路径一致，S3 返回预签名直连地址。
+    if let Some(segments) = out.get_mut("segments").and_then(Value::as_array_mut) {
+        for seg in segments.iter_mut() {
+            if let Some(name) = seg
+                .get("filename")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            {
+                let url = state
+                    .blob()
+                    .url_for(BlobKind::Storage, &user.id, &task_id, &name)
+                    .await;
+                if let Some(obj) = seg.as_object_mut() {
+                    obj.insert("url".to_string(), Value::String(url));
+                }
+            }
+        }
     }
     Ok(Json(out))
 }
@@ -539,6 +574,31 @@ impl Drop for TempZipGuard {
     }
 }
 
+/// 把目录内所有文件打包成 zip（含下载前生成的 evidence_manifest.json）。
+///
+/// 逐文件流式拷贝，避免把图片/视频整包读入内存。
+fn build_zip(source_dir: &std::path::Path, zip_path: &std::path::Path) -> std::io::Result<()> {
+    let file = std::fs::File::create(zip_path)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for entry in std::fs::read_dir(source_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        zip.start_file(name, options)
+            .map_err(|err| std::io::Error::other(format!("打包失败: {err}")))?;
+        let mut src = std::fs::File::open(&path)?;
+        std::io::copy(&mut src, &mut zip)?;
+    }
+    zip.finish()
+        .map_err(|err| std::io::Error::other(format!("打包失败: {err}")))?;
+    Ok(())
+}
+
 pub async fn download(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -546,42 +606,63 @@ pub async fn download(
     Path(task_id): Path<String>,
 ) -> ApiResult<Response> {
     let row = load_task(&state, &task_id, &auth.user.id).await?;
-    if row.status != "completed" {
-        return Err(ApiError::bad_request("Task not completed"));
-    }
-    let result_dir = state.cfg.results_dir.join(&auth.user.id).join(&task_id);
-    if !result_dir.is_dir() {
-        return Err(ApiError::not_found("Results directory not found"));
+
+    // 流任务的证据在 video_storage（已停止后才能导出）；文件任务在 results。
+    let (source_dir, manifest) = if row.task_type == "stream" {
+        if matches!(row.status.as_str(), "running" | "initializing") {
+            return Err(ApiError::bad_request("流任务运行中，请先停止后再导出证据"));
+        }
+        let dir = state.cfg.video_storage_dir.join(&task_id);
+        if !dir.is_dir() {
+            return Err(ApiError::not_found("Evidence directory not found"));
+        }
+        let manifest =
+            fg_app::engine::write_stream_evidence_manifest(&dir, &task_id, &row.session_id)
+                .map_err(|err| {
+                    tracing::warn!("[Download] task={task_id} 生成证据清单失败: {err:#}");
+                    ApiError::internal("生成证据清单失败")
+                })?;
+        (dir, manifest)
+    } else {
+        if row.status != "completed" {
+            return Err(ApiError::bad_request("Task not completed"));
+        }
+        let dir = state.cfg.results_dir.join(&auth.user.id).join(&task_id);
+        if !dir.is_dir() {
+            return Err(ApiError::not_found("Results directory not found"));
+        }
+        let manifest =
+            fg_app::engine::write_file_evidence_manifest(&dir, &task_id, &row.session_id).map_err(
+                |err| {
+                    tracing::warn!("[Download] task={task_id} 生成结果清单失败: {err:#}");
+                    ApiError::internal("生成证据清单失败")
+                },
+            )?;
+        (dir, manifest)
+    };
+
+    // 导出前逐段校验摘要与链根；任何缺失/篡改都必须中止导出并留审计。
+    if let Err(err) = fg_media::evidence::verify_manifest(&manifest, |file| source_dir.join(file)) {
+        tracing::error!("[Download] task={task_id} 证据校验失败: {err}");
+        audit::record(
+            &state,
+            Some(&auth),
+            "task.export",
+            &format!("task:{task_id}"),
+            &format!("verify failed: {err}"),
+            &audit::client_ip(&headers),
+            "failed",
+        )
+        .await;
+        return Err(ApiError::internal("证据清单校验失败，导出已中止"));
     }
 
     // 唯一临时名：并发下载同一任务时不会互相覆盖/删除。
     let zip_path =
         std::env::temp_dir().join(format!("fireguard_{task_id}_{}.zip", uuid::Uuid::new_v4()));
     let build_path = zip_path.clone();
-    let build_dir = result_dir.clone();
-    let built = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let file = std::fs::File::create(&build_path)?;
-        let mut zip = zip::ZipWriter::new(file);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        for entry in std::fs::read_dir(&build_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            zip.start_file(name, options)
-                .map_err(|err| std::io::Error::other(format!("打包失败: {err}")))?;
-            // 逐文件流式拷贝，避免把图片/视频整包读入内存。
-            let mut src = std::fs::File::open(&path)?;
-            std::io::copy(&mut src, &mut zip)?;
-        }
-        zip.finish()
-            .map_err(|err| std::io::Error::other(format!("打包失败: {err}")))?;
-        Ok(())
-    })
-    .await;
+    let build_dir = source_dir.clone();
+    let built = tokio::task::spawn_blocking(move || build_zip(&build_dir, &build_path)).await;
 
     match built {
         Ok(Ok(())) => {}
@@ -602,12 +683,18 @@ pub async fn download(
         |(mut stream, guard)| async move { stream.next().await.map(|item| (item, (stream, guard))) },
     );
 
+    // 审计 detail 带链根/段数/总字节，便于事后追溯导出的到底是哪一版证据。
+    let audit_detail = format!(
+        "download results: {}",
+        serde_json::to_string(&fg_media::evidence::export_audit_payload(&manifest))
+            .unwrap_or_default()
+    );
     audit::record(
         &state,
         Some(&auth),
         "task.export",
         &format!("task:{task_id}"),
-        "download results",
+        &audit_detail,
         &audit::client_ip(&headers),
         "success",
     )
@@ -687,5 +774,20 @@ mod tests {
         assert!(VOD_CHANNELS.contains(&"ir_annotated"));
         assert!(!VOD_CHANNELS.contains(&"../secret"));
         assert!(!VOD_CHANNELS.contains(&"stream_rgb"));
+    }
+
+    #[test]
+    fn evidence_zip_contains_manifest_and_segments() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::write(dir.path().join("evidence_manifest.json"), b"{}").expect("写清单");
+        std::fs::write(dir.path().join("stream_annotated1.ts"), b"ts").expect("写分片");
+        let zip_path = dir.path().join("evidence.zip");
+
+        build_zip(dir.path(), &zip_path).expect("打包");
+
+        let file = std::fs::File::open(&zip_path).expect("打开 zip");
+        let mut archive = zip::ZipArchive::new(file).expect("解析 zip");
+        assert!(archive.by_name("evidence_manifest.json").is_ok());
+        assert!(archive.by_name("stream_annotated1.ts").is_ok());
     }
 }

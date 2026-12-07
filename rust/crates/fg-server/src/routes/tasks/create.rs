@@ -144,7 +144,7 @@ pub async fn create(
     let single_model_id = fields.get("model_id").cloned().unwrap_or_default();
 
     // 校验模型归属与输入类型
-    let repo = fg_store::repo::TaskRepository::new(state.pool.clone());
+    let repo = fg_store::repo::TaskRepository::from_database(state.pool.clone());
     let mut primary_model: Option<ModelRow> = None;
     if parsed_models.is_empty() {
         if single_model_id.is_empty() {
@@ -329,6 +329,9 @@ pub async fn create(
         description: &description,
         detection_config: &detection_config_json,
         use_gpu,
+        // 任务继承创建者组织，作为数据范围过滤依据；单租户预留字段留空。
+        org_id: &user.org_id,
+        tenant_id: "",
         created_at: &now_db,
     })
     .await?;

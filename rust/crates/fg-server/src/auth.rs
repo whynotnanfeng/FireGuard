@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::error::ApiError;
+use fg_app::rbac::{Principal, Role};
 use fg_app::state::AppState;
 use fg_store::models::UserRow;
 use fg_store::repo::UserRepository;
@@ -34,6 +35,12 @@ pub struct Claims {
     /// 短期票据用途标记（如 `ws`）；普通访问 token 为空。
     #[serde(default)]
     pub scope: Option<String>,
+    /// 角色代码（snake_case）。旧 token 没有该字段时按 `viewer` 降级处理。
+    #[serde(default)]
+    pub roles: Vec<String>,
+    /// 所属组织。旧 token 没有该字段时按空组织处理。
+    #[serde(default)]
+    pub org_id: Option<String>,
     pub exp: usize,
 }
 
@@ -55,10 +62,27 @@ pub fn create_token(
     secret: &str,
     minutes: i64,
 ) -> Result<String, ApiError> {
+    create_token_with_access(user_id, username, secret, minutes, &[], None)
+}
+
+/// 签发携带角色与组织的访问 token。
+///
+/// 登录与 `/auth/me` 使用；旧调用方（无角色信息）走 [`create_token`] 得到空角色，
+/// 中间件以数据库中的用户行为权威来源，空角色按最小权限降级。
+pub fn create_token_with_access(
+    user_id: &str,
+    username: &str,
+    secret: &str,
+    minutes: i64,
+    roles: &[String],
+    org_id: Option<&str>,
+) -> Result<String, ApiError> {
     let claims = Claims {
         sub: user_id.to_string(),
         username: Some(username.to_string()),
         scope: None,
+        roles: roles.to_vec(),
+        org_id: org_id.map(str::to_string),
         exp: (Utc::now() + Duration::minutes(minutes)).timestamp() as usize,
     };
     encode_claims(&claims, secret)
@@ -73,6 +97,8 @@ pub fn create_ws_ticket(user_id: &str, secret: &str, seconds: i64) -> Result<Str
         sub: user_id.to_string(),
         username: None,
         scope: Some("ws".to_string()),
+        roles: Vec::new(),
+        org_id: None,
         exp: (Utc::now() + Duration::seconds(seconds.max(1))).timestamp() as usize,
     };
     encode_claims(&claims, secret)
@@ -87,6 +113,8 @@ pub fn create_media_ticket(user_id: &str, secret: &str, seconds: i64) -> Result<
         sub: user_id.to_string(),
         username: None,
         scope: Some("media".to_string()),
+        roles: Vec::new(),
+        org_id: None,
         exp: (Utc::now() + Duration::seconds(seconds.max(1))).timestamp() as usize,
     };
     encode_claims(&claims, secret)
@@ -217,7 +245,7 @@ impl FromRequestParts<AppState> for AuthUser {
         let token = extract_access_token(&parts.headers)
             .ok_or_else(|| ApiError::unauthorized("Not authenticated"))?;
         let claims = decode_token(&token, &state.cfg.secret_key)?;
-        let user = UserRepository::new(state.pool.clone())
+        let user = UserRepository::from_database(state.pool.clone())
             .find_by_id(&claims.sub)
             .await?
             .ok_or_else(|| ApiError::unauthorized("User not found"))?;
@@ -241,6 +269,75 @@ impl FromRequestParts<AppState> for CurrentUser {
         let AuthUser { user } = AuthUser::from_request_parts(parts, state).await?;
         Ok(CurrentUser { user })
     }
+}
+
+impl AuthUser {
+    /// 当前用户对应的 RBAC 主体。
+    ///
+    /// 角色以数据库中的 `users.roles` 为准（token 只用于携带快照）；空角色或
+    /// 全部无法解析时按 `viewer` 降级，保证“旧库升级后仍有最小读权限”。
+    pub fn principal(&self) -> Principal {
+        Principal {
+            user_id: self.user.id.clone(),
+            tenant_id: None,
+            org_id: org_id_of(&self.user),
+            roles: parse_roles(&self.user.roles),
+        }
+    }
+}
+
+/// 组织 id：空字符串视为未绑定。
+pub fn org_id_of(user: &UserRow) -> Option<String> {
+    let org = user.org_id.trim();
+    (!org.is_empty()).then(|| org.to_string())
+}
+
+/// 角色代码数组：优先按 JSON 数组解析，兼容逗号分隔的历史值。
+pub fn role_codes(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(values) = serde_json::from_str::<Vec<String>>(trimmed) {
+        return values;
+    }
+    trimmed
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// 把数据库角色代码解析成 [`Role`]；未知代码只记录 warn 并忽略。
+pub fn parse_roles(raw: &str) -> Vec<Role> {
+    let mut roles = Vec::new();
+    for code in role_codes(raw) {
+        match Role::parse(&code) {
+            Some(role) => {
+                if !roles.contains(&role) {
+                    roles.push(role);
+                }
+            }
+            None => tracing::warn!("[RBAC] 忽略未知角色代码: {code}"),
+        }
+    }
+    if roles.is_empty() {
+        // 降级策略：旧 token / 未分配角色的账号按 viewer 处理。
+        roles.push(Role::Viewer);
+    }
+    roles
+}
+
+/// 仅保留可解析的角色代码，供签发 token 使用；空结果降级为 `viewer`。
+pub fn normalised_role_codes(raw: &str) -> Vec<String> {
+    let mut codes: Vec<String> = parse_roles(raw)
+        .into_iter()
+        .map(|role| role.code().to_string())
+        .collect();
+    if codes.is_empty() {
+        codes.push(Role::Viewer.code().to_string());
+    }
+    codes
 }
 
 #[cfg(test)]
@@ -288,6 +385,8 @@ mod tests {
             sub: "user-1".to_string(),
             username: None,
             scope: Some("ws".to_string()),
+            roles: Vec::new(),
+            org_id: None,
             exp: (Utc::now() - Duration::seconds(5)).timestamp() as usize,
         };
         let ticket = encode_claims(&claims, "secret").unwrap();
@@ -318,6 +417,8 @@ mod tests {
             sub: "user-1".to_string(),
             username: None,
             scope: Some("media".to_string()),
+            roles: Vec::new(),
+            org_id: None,
             exp: (Utc::now() - Duration::seconds(5)).timestamp() as usize,
         };
         let ticket = encode_claims(&claims, "secret").unwrap();

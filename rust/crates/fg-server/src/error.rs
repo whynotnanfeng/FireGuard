@@ -60,6 +60,11 @@ impl ApiError {
     pub fn internal(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, detail)
     }
+
+    /// 功能未配置/未启用（501），如未设置 OIDC 环境变量时的 SSO 入口。
+    pub fn not_implemented(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_IMPLEMENTED, detail)
+    }
 }
 
 impl IntoResponse for ApiError {

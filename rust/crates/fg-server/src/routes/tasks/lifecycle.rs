@@ -16,8 +16,51 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_db, naive_to_epoch_ms, now_beijing};
+use uuid::Uuid;
 
 use super::{load_task, primary_model, record_abs_ms, record_iso, task_models_json, task_to_json};
+
+/// 会话归属标识：`{profile}-{pid}`。
+///
+/// 同一进程内重入用同一个 owner（续存重跑可重新 claim）；另一个进程 pid
+/// 不同，claim 失败即返回 409，避免跨节点双启。
+fn session_owner(profile: &str) -> String {
+    format!("{profile}-{}", std::process::id())
+}
+
+/// 流任务启动期间的会话租约守卫。
+///
+/// claim 成功后才创建；启动中途任何 `?` 提前返回都会在 Drop 里异步释放，
+/// 避免任务被一个没真正跑起来的 owner 锁死。真正启动成功后调用 [`keep`]
+/// 把归属交给运行中的会话。
+struct SessionLease {
+    pool: fg_store::Database,
+    task_id: String,
+    owner: String,
+    held: bool,
+}
+
+impl SessionLease {
+    fn keep(mut self) {
+        self.held = false;
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        if !self.held {
+            return;
+        }
+        let pool = self.pool.clone();
+        let task_id = self.task_id.clone();
+        let owner = self.owner.clone();
+        tokio::spawn(async move {
+            let _ = fg_store::repo::TaskRepository::from_database(pool)
+                .release_session(&task_id, &owner)
+                .await;
+        });
+    }
+}
 
 /// 进程内 execute 互斥集合。
 ///
@@ -77,7 +120,7 @@ pub async fn update(
     }
     let name = body.name.unwrap_or(row.name);
     let description = body.description.unwrap_or(row.description);
-    fg_store::repo::TaskRepository::new(state.pool.clone())
+    fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .update_name_desc(&task_id, &name, &description, &fmt_db(now_beijing()))
         .await?;
     let updated = load_task(&state, &task_id, &user.id).await?;
@@ -112,14 +155,14 @@ pub async fn update_detection_config(
             json!(fg_contracts::runmeta::FUSION_PROFILE_VERSION),
         );
     }
-    fg_store::repo::TaskRepository::new(state.pool.clone())
+    fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .update_detection_config(
             &task_id,
             &serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
             &fmt_db(now_beijing()),
         )
         .await?;
-    let version = fg_store::repo::TaskRepository::new(state.pool.clone())
+    let version = fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .bump_config_version(&task_id)
         .await?;
     audit::record(
@@ -187,7 +230,7 @@ pub async fn update_models(
         return Err(ApiError::bad_request("至少需要绑定一个模型"));
     }
 
-    let repo = fg_store::repo::TaskRepository::new(state.pool.clone());
+    let repo = fg_store::repo::TaskRepository::from_database(state.pool.clone());
     // 先整体校验再落库：任一模型不存在或不属于当前用户时不修改任何绑定。
     let mut normalized: Vec<(String, f64, String, String)> = Vec::new();
     for binding in &body.model_ids {
@@ -296,8 +339,14 @@ pub async fn delete(
     .await;
     state.engine.broadcast_status(&task_id, "deleted", "");
 
+    // 删除前释放会话归属；cascade 会删掉行，但先清空可避免其他进程短暂读到
+    // “已被持有”的死会话（多节点部署时尤其明显）。
+    let _ = fg_store::repo::TaskRepository::from_database(state.pool.clone())
+        .release_session(&task_id, &session_owner(state.cfg.profile.as_str()))
+        .await;
+
     // 多表删除放在一个事务里，避免中途失败留下半个任务。
-    fg_store::repo::TaskRepository::new(state.pool.clone())
+    fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .delete_cascade(&task_id)
         .await?;
     // 广播通道与 recent 缓存按 topic 常驻，删除任务时必须一并释放。
@@ -360,6 +409,24 @@ pub async fn execute(
             &row.detection_config,
             &plans,
         );
+
+        // M2-05：在停机前抢占会话归属。其他进程持有时直接 409，不能先把本地
+        // 画面停掉再发现抢不到；同一进程重入（续存重跑）允许 claim 成功。
+        let owner = session_owner(state.cfg.profile.as_str());
+        let session_id = Uuid::new_v4().to_string();
+        let claimed = fg_store::repo::TaskRepository::from_database(state.pool.clone())
+            .claim_session(&task_id, &owner, &session_id)
+            .await?;
+        if !claimed {
+            return Err(ApiError::conflict("任务已被其他节点持有，无法重复启动"));
+        }
+        let lease = SessionLease {
+            pool: state.pool.clone(),
+            task_id: task_id.clone(),
+            owner: owner.clone(),
+            held: true,
+        };
+
         // stop_stream 会 join 采集/编码线程，必须放到阻塞线程池，避免卡住 async worker。
         let engine = state.engine.clone();
         let tid = task_id.clone();
@@ -390,20 +457,20 @@ pub async fn execute(
 
         let now = now_beijing();
         let now_db = fmt_db(now);
-        fg_store::repo::TaskRepository::new(state.pool.clone())
+        fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .begin_stream_session(&task_id, &now_db, &now_db)
             .await?;
 
         let sources: Vec<String> = row.source_path.split(';').map(|s| s.to_string()).collect();
         let session_start_ms = naive_to_epoch_ms(now);
         // 续存时从历史最大 track_id 之后继续编号，避免新旧会话 ID 冲突。
-        let max_track_id = fg_store::repo::TaskRepository::new(state.pool.clone())
+        let max_track_id = fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .max_track_id(&task_id)
             .await
             .unwrap_or(0);
         let track_start_id = (max_track_id.max(0) + 1).min(u32::MAX as i64) as u32;
         // 会话启动时把当前配置版本一起快照进去：热更 watcher 只在版本变化时重建。
-        let config_version = fg_store::repo::TaskRepository::new(state.pool.clone())
+        let config_version = fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .config_version(&task_id)
             .await?;
         let run_plans = fg_app::plans::RunPlans::from_task(&row, plans, config_version);
@@ -439,7 +506,7 @@ pub async fn execute(
                     let id = task_id.clone();
                     let timestamp = fmt_db(now_beijing());
                     state.engine.tokio.spawn(async move {
-                        let _ = fg_store::repo::TaskRepository::new(pool)
+                        let _ = fg_store::repo::TaskRepository::from_database(pool)
                             .mark_stream_running(&id, &timestamp, &timestamp)
                             .await;
                     });
@@ -447,13 +514,16 @@ pub async fn execute(
                 session.publish_status("running", "");
                 state.engine.broadcast_status(&task_id, "running", "");
                 state.engine.publish_run_meta(&task_id, &run_hash);
+                // 会话已经进入 engine.streams，归属交给运行期，由 stop/delete
+                // 或进程启动时的 reconcile 释放。
+                lease.keep();
                 Ok(Json(
                     json!({ "message": "Stream execution started", "position": 0 }),
                 ))
             }
             Err(err) => {
                 let message = format!("{err:#}");
-                fg_store::repo::TaskRepository::new(state.pool.clone())
+                fg_store::repo::TaskRepository::from_database(state.pool.clone())
                     .mark_stream_exception(&task_id, &message, &fmt_db(now_beijing()))
                     .await?;
                 state
@@ -463,7 +533,7 @@ pub async fn execute(
             }
         }
     } else {
-        fg_store::repo::TaskRepository::new(state.pool.clone())
+        fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .queue_file_task(&task_id, &fmt_db(now_beijing()))
             .await?;
         let plans = fg_app::plans::build_plans(&state.pool, &row, state.cfg.gpu_auto).await?;
@@ -487,7 +557,7 @@ pub async fn execute(
                 engine.finish_file_task(&id);
                 return;
             }
-            let _ = fg_store::repo::TaskRepository::new(engine.pool.clone())
+            let _ = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
                 .mark_file_running(&id, &fmt_db(now_beijing()))
                 .await;
             engine.broadcast_status(&id, "running", "");
@@ -503,7 +573,7 @@ pub async fn execute(
                 // 停止导致的退出由 pause 负责回退，不能覆盖成 failed。
                 if !cancel.load(Ordering::Relaxed) {
                     let message = format!("{err:#}");
-                    let _ = fg_store::repo::TaskRepository::new(engine.pool.clone())
+                    let _ = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
                         .mark_file_failed(&id, &message, &fmt_db(now_beijing()))
                         .await;
                     engine.broadcast_status(&id, "failed", &message);
@@ -534,9 +604,30 @@ pub async fn stop(
         let engine = state.engine.clone();
         let tid = task_id.clone();
         let _ = tokio::task::spawn_blocking(move || engine.stop_stream(&tid)).await;
-        fg_store::repo::TaskRepository::new(state.pool.clone())
+
+        // 正常停止即冻结本次会话证据：分片全部落盘后再生成清单，避免读到半截文件。
+        let evidence_dir = state.cfg.video_storage_dir.join(&task_id);
+        if evidence_dir.is_dir() {
+            match fg_app::engine::write_stream_evidence_manifest(
+                &evidence_dir,
+                &task_id,
+                &row.session_id,
+            ) {
+                Ok(manifest) => tracing::info!(
+                    "[Evidence] task={task_id} 证据清单已生成：{} 段，chain_root={}",
+                    manifest.segments.len(),
+                    manifest.chain_root
+                ),
+                Err(err) => tracing::warn!("[Evidence] task={task_id} 生成证据清单失败: {err:#}"),
+            }
+        }
+
+        fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .stop_stream(&task_id, &now)
             .await?;
+        let _ = fg_store::repo::TaskRepository::from_database(state.pool.clone())
+            .release_session(&task_id, &session_owner(state.cfg.profile.as_str()))
+            .await;
         state.engine.broadcast_status(&task_id, "pending", "");
         return Ok(Json(json!({ "message": "Task stopped, history kept" })));
     }
@@ -549,7 +640,7 @@ pub async fn stop(
     if !has_worker {
         fg_app::engine::file_task::discard_result(&state.engine, &row.user_id, &task_id).await;
     }
-    fg_store::repo::TaskRepository::new(state.pool.clone())
+    fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .stop_file_task(&task_id, &now)
         .await?;
     state.engine.broadcast_status(&task_id, "pending", "");
@@ -571,7 +662,7 @@ pub async fn snapshot(
     let recent_detections = state.bus.recent(&format!("detections:{task_id}"));
     let last_status = state.bus.get_status(&format!("status:{task_id}"));
 
-    let records = fg_store::repo::RecordRepository::new(state.pool.clone())
+    let records = fg_store::repo::RecordRepository::from_database(state.pool.clone())
         .recent_records(&task_id, 50)
         .await
         .unwrap_or_default();

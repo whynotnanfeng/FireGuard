@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::{
-    create_media_ticket, create_token, create_ws_ticket, AuthUser, MEDIA_TICKET_TTL_SECONDS,
+    create_media_ticket, create_token_with_access, create_ws_ticket, normalised_role_codes,
+    org_id_of, AuthUser, MEDIA_TICKET_TTL_SECONDS,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::ratelimit;
@@ -49,7 +50,8 @@ pub async fn register(
     }
 
     // P-A02：只有空库（首启管理员初始化）或显式放开时才允许注册。
-    if users_exist(&state).await? && !registration_env_allowed() {
+    let has_users = users_exist(&state).await?;
+    if has_users && !registration_env_allowed() {
         crate::audit::record_actor(
             &state,
             "",
@@ -75,7 +77,7 @@ pub async fn register(
         ));
     }
 
-    let repo = UserRepository::new(state.pool.clone());
+    let repo = UserRepository::from_database(state.pool.clone());
     if repo.find_by_username(&body.username).await?.is_some() {
         return Err(ApiError::bad_request("Username already taken"));
     }
@@ -92,6 +94,11 @@ pub async fn register(
     let created = now_beijing();
     repo.insert(&id, &body.username, &hash, &fmt_db(created))
         .await?;
+    // 首启用户由迁移默认值得到 system_admin；其余新账号默认 viewer，
+    // 组织为空，由管理员后续在用户/组织页分配。
+    if has_users {
+        repo.update_access(&id, "", "viewer").await?;
+    }
 
     crate::audit::record_actor(
         &state,
@@ -119,7 +126,9 @@ pub async fn register(
 ///
 /// SQL 收敛在 `fg-store` 的 `UserRepository`，接口层不再直连数据库。
 async fn users_exist(state: &AppState) -> ApiResult<bool> {
-    Ok(!UserRepository::new(state.pool.clone()).is_empty().await?)
+    Ok(!UserRepository::from_database(state.pool.clone())
+        .is_empty()
+        .await?)
 }
 
 fn registration_env_allowed() -> bool {
@@ -138,7 +147,7 @@ fn registration_env_allowed() -> bool {
 ///
 /// 当前进程不直接终结 TLS，只有反向代理会通过 `X-Forwarded-Proto` 告知原始协议；
 /// 未部署代理时保持普通 Cookie，避免本地 HTTP 访问因 Secure 被浏览器丢弃。
-fn is_secure_request(headers: &HeaderMap) -> bool {
+pub(crate) fn is_secure_request(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
@@ -147,7 +156,7 @@ fn is_secure_request(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-fn auth_cookie(token: &str, minutes: i64, secure: bool) -> ApiResult<HeaderMap> {
+pub(crate) fn auth_cookie(token: &str, minutes: i64, secure: bool) -> ApiResult<HeaderMap> {
     let mut cookie = format!(
         "fg_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
         minutes.max(1) * 60
@@ -189,7 +198,7 @@ pub async fn login(
         ));
     }
 
-    let user = UserRepository::new(state.pool.clone())
+    let user = UserRepository::from_database(state.pool.clone())
         .find_by_username(&body.username)
         .await?;
     let Some(user) = user else {
@@ -231,11 +240,13 @@ pub async fn login(
     }
     limiter.reset_login(&ip, &body.username);
 
-    let token = create_token(
+    let token = create_token_with_access(
         &user.id,
         &user.username,
         &state.cfg.secret_key,
         state.cfg.token_expire_minutes,
+        &normalised_role_codes(&user.roles),
+        org_id_of(&user).as_deref(),
     )?;
     // 媒体资源（HLS/结果文件）由 <video>/<img> 直接请求，无法附带 Authorization。
     // 登录时下发 HttpOnly Cookie，同源请求自动携带，供 /storage、/results 校验。
@@ -292,11 +303,15 @@ pub async fn me(
         .unwrap_or_default();
     // 老客户端只保存了 localStorage token；首次 /auth/me 时补发媒体 Cookie，
     // 避免升级后必须重新登录才能播放 HLS/查看结果。
-    let token = create_token(
+    let roles = normalised_role_codes(&user.roles);
+    let org_id = org_id_of(&user);
+    let token = create_token_with_access(
         &user.id,
         &user.username,
         &state.cfg.secret_key,
         state.cfg.token_expire_minutes,
+        &roles,
+        org_id.as_deref(),
     )?;
     let response_headers = auth_cookie(
         &token,
@@ -308,6 +323,8 @@ pub async fn me(
         Json(json!({
             "id": user.id,
             "username": user.username,
+            "org_id": org_id,
+            "roles": roles,
             "created_at": created,
         })),
     ))

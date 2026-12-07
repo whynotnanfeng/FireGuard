@@ -33,12 +33,12 @@ pub async fn notifications(
             tokio::select! {
                 msg = rx.recv() => {
                     match msg {
-                        Ok(value) => {
+                        Some(value) => {
                             if sender.send(Message::Text(value.to_string().into())).await.is_err() {
                                 break;
                             }
                         }
-                        Err(_) => break,
+                        None => break,
                     }
                 }
                 incoming = receiver.next() => {
@@ -65,7 +65,7 @@ pub async fn stream(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let claims = decode_ws_ticket(&q.ticket, &state.cfg.secret_key)?;
-    let owner = fg_store::repo::TaskRepository::new(state.pool.clone())
+    let owner = fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .owner_id(&task_id)
         .await?;
     match owner {
@@ -81,7 +81,7 @@ pub async fn stream(
         let (mut sender, mut receiver) = socket.split();
 
         // 热启动快照：进入监控页立刻拿到最近的检测记录
-        let records = fg_store::repo::RecordRepository::new(pool.clone())
+        let records = fg_store::repo::RecordRepository::from_database(pool.clone())
             .recent_records(&task_id, 50)
             .await
             .unwrap_or_default();
@@ -107,13 +107,40 @@ pub async fn stream(
 
         // 页面可能在任务启动之后才连上来，此时补发一次 running 状态，
         // 否则前端拿不到 hls_url，会一直停在“正在连接视频服务”。
-        let meta = fg_store::repo::TaskRepository::new(pool.clone())
+        let meta = fg_store::repo::TaskRepository::from_database(pool.clone())
             .status_meta(&task_id)
             .await
             .ok()
             .flatten();
         if let Some((status, cumulative, session_start)) = meta {
             if status == "running" {
+                // 观看/证据地址由流会话在启动时写入状态快照；这里只做兜底，
+                // 避免猜错通道文件名（原始流与烧框流是两条独立 HLS）。
+                let cached = state
+                    .bus
+                    .get_status(&format!("status:{task_id}"))
+                    .unwrap_or_else(|| json!({}));
+                let hls_url = cached
+                    .get("hls_url")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("/storage/{task_id}/stream_annotated.m3u8"));
+                let annotated_url = cached
+                    .get("annotated_hls_url")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("/storage/{task_id}/stream_annotated.m3u8"));
+                let watch_mode = cached
+                    .get("watch_mode")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        if hls_url.contains("annotated") {
+                            "annotated".to_string()
+                        } else {
+                            "raw".to_string()
+                        }
+                    });
                 let _ = sender
                     .send(Message::Text(
                         json!({
@@ -121,7 +148,9 @@ pub async fn stream(
                             "status": "running",
                             "message": "",
                             "server_time": fg_domain::time::now_epoch_ms(),
-                            "hls_url": format!("/storage/{task_id}/stream_annotated.m3u8"),
+                            "hls_url": hls_url,
+                            "annotated_hls_url": annotated_url,
+                            "watch_mode": watch_mode,
                             "webrtc_url": "",
                             "cumulative_running_seconds": cumulative,
                             "session_start_time": session_start,
@@ -143,13 +172,12 @@ pub async fn stream(
             tokio::select! {
                 msg = rx.recv() => {
                     match msg {
-                        Ok(value) => {
+                        Some(value) => {
                             if sender.send(Message::Text(value.to_string().into())).await.is_err() {
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(_) => break,
+                        None => break,
                     }
                 }
                 incoming = receiver.next() => {

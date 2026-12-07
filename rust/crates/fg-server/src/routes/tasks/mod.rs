@@ -10,10 +10,11 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
+use fg_app::rbac::{DataScope, Principal};
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_iso, ms_to_iso, naive_to_epoch_ms, parse_dt};
 use fg_store::models::{RecordRow, TaskRow};
-use fg_store::repo::TaskRepository;
+use fg_store::repo::{TaskRepository, UserRepository};
 
 pub use create::create;
 pub use lifecycle::{
@@ -79,14 +80,56 @@ pub(crate) async fn load_task(
     task_id: &str,
     user_id: &str,
 ) -> ApiResult<TaskRow> {
-    TaskRepository::new(state.pool.clone())
+    TaskRepository::from_database(state.pool.clone())
         .find_owned(task_id, user_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Task not found"))
 }
 
+/// 数据范围落到“可见属主集合”。
+///
+/// `fg-store` 的任务查询入口当前仍按 `user_id` 过滤，因此这里按主体数据范围
+/// 解析出可见用户集合，再逐个属主查询后归并；`All` 覆盖全部用户。
+/// 这是过渡实现，待 fg-store 暴露 `ListFilter.org_ids` 入口后改为单条 SQL。
+pub(crate) async fn visible_owner_ids(
+    state: &AppState,
+    principal: &Principal,
+) -> ApiResult<Vec<String>> {
+    let policy = crate::routes::organizations::load_policy(state).await?;
+    let users = UserRepository::from_database(state.pool.clone())
+        .list_users(5000, 0)
+        .await?;
+    let mut owners: Vec<String> = match policy.data_scope(principal) {
+        DataScope::All => users.into_iter().map(|user| user.id).collect(),
+        DataScope::OrgSubtree(_) | DataScope::OrgSelf(_) => {
+            let visible = policy.visible_org_ids(principal);
+            users
+                .into_iter()
+                .filter(|user| {
+                    let org = user.org_id.trim();
+                    !org.is_empty() && visible.contains(org)
+                })
+                .map(|user| user.id)
+                .collect()
+        }
+        DataScope::Own => Vec::new(),
+    };
+    if !owners.iter().any(|id| id == &principal.user_id) {
+        owners.push(principal.user_id.clone());
+    }
+    Ok(owners)
+}
+
+fn task_visible_to(
+    policy: &fg_app::rbac::RbacPolicy,
+    principal: &Principal,
+    row: &TaskRow,
+) -> bool {
+    policy.can_see_task(principal, &row.user_id, Some(&row.org_id))
+}
+
 async fn task_models_json(state: &AppState, task_id: &str) -> Vec<Value> {
-    let rows = TaskRepository::new(state.pool.clone())
+    let rows = TaskRepository::from_database(state.pool.clone())
         .task_models_with_names(task_id)
         .await
         .unwrap_or_default();
@@ -108,7 +151,7 @@ async fn task_models_json(state: &AppState, task_id: &str) -> Vec<Value> {
 ///
 /// API 的 `model_id` 字段由它派生；无绑定返回空 id 与 `None` 名称。
 pub(crate) async fn primary_model(state: &AppState, task_id: &str) -> (String, Option<String>) {
-    let repo = TaskRepository::new(state.pool.clone());
+    let repo = TaskRepository::from_database(state.pool.clone());
     let id = repo
         .primary_model_id(task_id)
         .await
@@ -142,25 +185,57 @@ pub async fn list(
     let skip = q.skip.unwrap_or(0).max(0);
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
 
-    let (total, rows) = TaskRepository::new(state.pool.clone())
-        .list_tasks(
-            &user.id,
-            &fg_store::repo::TaskFilter {
-                status: q.status,
-                search: q.search,
-                task_type: q.task_type,
-                model_id: q.model_id,
-                description: q.description,
-                date_from: q.date_from,
-                date_to: q.date_to,
-            },
-            skip,
-            limit,
-        )
-        .await?;
+    let principal = AuthUser { user }.principal();
+    let policy = crate::routes::organizations::load_policy(&state).await?;
+    let owners = visible_owner_ids(&state, &principal).await?;
+
+    // 数据范围：All/Own 不按组织收窄；组织型范围只返回可见组织内的任务。
+    let org_ids = match policy.data_scope(&principal) {
+        DataScope::All | DataScope::Own => None,
+        DataScope::OrgSubtree(_) | DataScope::OrgSelf(_) => {
+            Some(policy.visible_org_ids(&principal).into_iter().collect())
+        }
+    };
+    let filter = fg_store::repo::TaskFilter {
+        status: q.status,
+        search: q.search,
+        task_type: q.task_type,
+        model_id: q.model_id,
+        description: q.description,
+        date_from: q.date_from,
+        date_to: q.date_to,
+        org_ids,
+    };
+    let repo = TaskRepository::from_database(state.pool.clone());
+
+    let (total, rows) = if owners.len() == 1 {
+        repo.list_tasks(&owners[0], &filter, skip, limit).await?
+    } else {
+        // 多属主：先取每个属主的前 skip+limit 条，再按创建时间归并。
+        // 该页之外的条目不可能进入全局前 skip+limit，因此结果与单条 SQL 一致。
+        let fetch = (skip + limit).clamp(1, 5000);
+        let mut merged: Vec<TaskRow> = Vec::new();
+        for owner in &owners {
+            let (_, rows) = repo.list_tasks(owner, &filter, 0, fetch).await?;
+            merged.extend(rows);
+        }
+        merged.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        merged.dedup_by(|a, b| a.id == b.id);
+        let total = merged.len() as i64;
+        let page = merged
+            .into_iter()
+            .skip(skip as usize)
+            .take(limit as usize)
+            .collect();
+        (total, page)
+    };
 
     let mut items = Vec::new();
     for row in rows {
+        // 详情/列表使用同一份可见性判断，避免组织范围下越权。
+        if !task_visible_to(&policy, &principal, &row) {
+            continue;
+        }
         let (model_id, model_name) = primary_model(&state, &row.id).await;
         let tms = task_models_json(&state, &row.id).await;
         items.push(task_to_json(&state, &row, &model_id, model_name, tms));
@@ -174,7 +249,16 @@ pub async fn get(
     AuthUser { user }: AuthUser,
     Path(task_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let row = load_task(&state, &task_id, &user.id).await?;
+    let row = TaskRepository::from_database(state.pool.clone())
+        .find(&task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Task not found"))?;
+    let principal = AuthUser { user }.principal();
+    let policy = crate::routes::organizations::load_policy(&state).await?;
+    if !task_visible_to(&policy, &principal, &row) {
+        // 不可见与不存在统一返回 404，避免泄露任务存在性。
+        return Err(ApiError::not_found("Task not found"));
+    }
     let (model_id, model_name) = primary_model(&state, &task_id).await;
     let tms = task_models_json(&state, &task_id).await;
     Ok(Json(task_to_json(&state, &row, &model_id, model_name, tms)))
