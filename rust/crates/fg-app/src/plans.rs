@@ -21,7 +21,7 @@ use fg_domain::ModelPlan;
 use fg_infer::fusion::ClassConfig;
 use fg_store::models::TaskRow;
 use fg_store::repo::TaskRepository;
-use fg_store::DbPool;
+use fg_store::Database;
 
 /// 任务未显式配置阈值时的统一默认值，避免 UI 0.6 / 引擎 0.25 双默认。
 const DEFAULT_THRESHOLD: f32 = 0.6;
@@ -67,11 +67,11 @@ impl From<fg_store::DbError> for PlanError {
 /// `gpu_auto` 来自运行时配置（存在 DirectML/CUDA 运行时即尝试 GPU），
 /// 与任务自身的 `use_gpu` 取或关系。
 pub async fn build_plans(
-    pool: &DbPool,
+    pool: &Database,
     task: &TaskRow,
     gpu_auto: bool,
 ) -> Result<Vec<ModelPlan>, PlanError> {
-    let repo = TaskRepository::new(pool.clone());
+    let repo = TaskRepository::from_database(pool.clone());
     let task_models = repo.task_models(&task.id).await?;
     if task_models.is_empty() {
         return Err(PlanError::NoModels);

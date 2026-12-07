@@ -23,10 +23,66 @@ use fg_contracts::config::Config;
 use fg_media::mediamtx::MediaServer;
 use fg_platform::profile::Profile;
 use fg_store::db;
+use fg_store::Database;
 
-use crate::bus::EventBus;
+use crate::bus::NotificationBus;
 use crate::engine::Engine;
 use crate::state::{AppState, Heartbeat};
+
+/// 数据库连接目标：`FIREGUARD_DATABASE_URL` 优先，否则用数据目录下的 SQLite。
+///
+/// 中心版通过该变量传入 `postgres://...`；便携版不设置时行为与旧版本完全一致。
+pub fn database_target(cfg: &Config) -> String {
+    match std::env::var("FIREGUARD_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
+        _ => format!("sqlite://{}", cfg.db_path.display()),
+    }
+}
+
+/// 校验当前二进制是否支持目标后端。
+///
+/// 便携版（未启用 `postgres` feature）配置 PG 连接串时必须在启动阶段明确失败，
+/// 而不是等到迁移阶段才报出难以理解的驱动错误。
+pub fn ensure_backend_supported(target: &str) -> Result<()> {
+    #[cfg(not(feature = "postgres"))]
+    {
+        let trimmed = target.trim_start();
+        if trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://") {
+            anyhow::bail!(
+                "检测到 PostgreSQL 连接串（FIREGUARD_DATABASE_URL），但当前为便携版二进制、\
+                 未启用 postgres feature；请改用中心版二进制 fg-platformd"
+            );
+        }
+    }
+    #[cfg(feature = "postgres")]
+    {
+        let _ = target;
+    }
+    Ok(())
+}
+
+/// 打开数据库并迁移到最新结构。
+///
+/// SQLite 额外执行上次异常退出的任务清理与旧库空间回收；PostgreSQL 由数据库
+/// 自身维护，跳过这两步。
+pub async fn open_database(cfg: &Config) -> Result<Database> {
+    let target = database_target(cfg);
+    ensure_backend_supported(&target)?;
+    let database = fg_store::init_database(&target)
+        .await
+        .context("初始化数据库失败")?;
+    if let Some(pool) = database.as_sqlite() {
+        // 上次关机/强杀遗留的 running/initializing/queued 任务在本进程里并不存在，
+        // 必须在这里改掉，否则前端会一直显示"运行中"。
+        match db::reconcile_stale_tasks(pool).await {
+            Ok(0) => {}
+            Ok(count) => tracing::warn!("检测到 {count} 个上次异常退出的残留任务，已标记为失败"),
+            Err(err) => tracing::error!("清理残留任务失败: {err:#}"),
+        }
+        db::compact_if_needed(pool).await;
+    }
+    Ok(database)
+}
 
 /// 装配参数。默认值保持便携桌面版语义；中心版必须显式指定 profile。
 #[derive(Debug, Clone)]
@@ -126,24 +182,16 @@ pub async fn boot(options: BootOptions) -> Result<BootHandles> {
         Duration::from_secs(idle_secs.max(10)),
     );
 
-    let pool = db::init_pool(&cfg.db_path)
-        .await
-        .context("初始化数据库失败")?;
-    // 上次关机/强杀遗留的 running/initializing/queued 任务在本进程里并不存在，
-    // 必须在这里改掉，否则前端会一直显示"运行中"。
-    match db::reconcile_stale_tasks(&pool).await {
-        Ok(0) => {}
-        Ok(count) => tracing::warn!("检测到 {count} 个上次异常退出的残留任务，已标记为失败"),
-        Err(err) => tracing::error!("清理残留任务失败: {err:#}"),
-    }
-    db::compact_if_needed(&pool).await;
+    let database = open_database(&cfg).await?;
 
-    let bus = EventBus::new();
+    let bus = NotificationBus::from_env()
+        .await
+        .context("初始化事件总线失败")?;
     let media = MediaServer::new(crate::media_config(&cfg));
     let onnxruntime = resolve_onnxruntime(&cfg);
     let engine = Engine::new(
         cfg.clone(),
-        pool.clone(),
+        database.clone(),
         bus.clone(),
         media.clone(),
         onnxruntime,
@@ -155,7 +203,7 @@ pub async fn boot(options: BootOptions) -> Result<BootHandles> {
 
     let state = AppState {
         cfg: cfg.clone(),
-        pool,
+        pool: database,
         bus,
         media: media.clone(),
         engine: engine.clone(),

@@ -162,6 +162,12 @@ fn sample_event(event_id: &str) -> Event {
             status: TaskStatus::Running,
             previous_status: None,
             message: None,
+            ws_type: None,
+            server_time: None,
+            hls_url: None,
+            annotated_hls_url: None,
+            watch_mode: None,
+            webrtc_url: None,
         }),
     )
 }
@@ -330,6 +336,12 @@ fn event_payloads() -> Vec<(EventPayload, &'static str)> {
                 status: TaskStatus::Running,
                 previous_status: Some(TaskStatus::Pending),
                 message: None,
+                ws_type: None,
+                server_time: None,
+                hls_url: None,
+                annotated_hls_url: None,
+                watch_mode: None,
+                webrtc_url: None,
             }),
             "task.task-1.status",
         ),
@@ -337,6 +349,7 @@ fn event_payloads() -> Vec<(EventPayload, &'static str)> {
             EventPayload::TaskDetection(TaskDetectionEvent {
                 task_id: "task-1".to_string(),
                 outputs: vec![demo_output()],
+                batch: Vec::new(),
             }),
             "task.task-1.detections",
         ),

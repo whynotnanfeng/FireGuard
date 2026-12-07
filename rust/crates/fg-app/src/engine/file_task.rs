@@ -270,7 +270,7 @@ pub async fn discard_result(engine: &Engine, user_id: &str, task_id: &str) {
             tracing::warn!("[FileTask] 清理结果目录失败 {}: {err}", dir.display());
         }
     }
-    let _ = fg_store::repo::RecordRepository::new(engine.pool.clone())
+    let _ = fg_store::repo::RecordRepository::from_database(engine.pool.clone())
         .delete_result(task_id)
         .await;
 }
@@ -284,7 +284,7 @@ pub async fn run_file_task(
     // 先做配置守卫：双光模型在文件任务里只会得到空结果，必须明确失败而不是"完成"。
     reject_rgbir_plans(&plans)?;
 
-    let row = fg_store::repo::TaskRepository::new(engine.pool.clone())
+    let row = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
         .find(&task_id)
         .await?
         .context("任务不存在")?;
@@ -376,7 +376,7 @@ pub async fn run_file_task(
     let detections_json = serde_json::to_string(&build_detection_index(&entries))?;
     let now = fmt_db(now_beijing());
 
-    fg_store::repo::RecordRepository::new(engine.pool.clone())
+    fg_store::repo::RecordRepository::from_database(engine.pool.clone())
         .save_result(
             &task_id,
             &result_dir.to_string_lossy(),
@@ -386,13 +386,24 @@ pub async fn run_file_task(
         .await?;
 
     // 写结果与置完成之间可能被停止：用状态守卫判断，0 行说明已被 pause 回退。
-    let affected = fg_store::repo::TaskRepository::new(engine.pool.clone())
+    let affected = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
         .mark_file_completed(&task_id, &now, resolution)
         .await?;
 
     if affected == 0 {
         discard_result(&engine, &row.user_id, &task_id).await;
         return Ok(());
+    }
+
+    // 结果文件也生成证据清单（无媒体时间轴，pts 统一 0/0）；失败只告警，
+    // 不影响任务完成状态——下载导出时还会再生成一次。
+    match crate::engine::write_file_evidence_manifest(&result_dir, &task_id, &row.session_id) {
+        Ok(manifest) => tracing::info!(
+            "[Evidence] task={task_id} 结果清单已生成：{} 个文件，chain_root={}",
+            manifest.segments.len(),
+            manifest.chain_root
+        ),
+        Err(err) => tracing::warn!("[Evidence] task={task_id} 生成结果清单失败: {err:#}"),
     }
 
     engine.broadcast_status(&task_id, "completed", "");
@@ -405,7 +416,7 @@ fn report(engine: &Arc<Engine>, task_id: &str, progress: i64) {
     let now = fmt_db(now_beijing());
     engine.tokio.spawn(async move {
         // 停止后 pause 已把状态改回 pending，这里不能再把进度写回去。
-        let _ = fg_store::repo::TaskRepository::new(pool)
+        let _ = fg_store::repo::TaskRepository::from_database(pool)
             .update_file_progress(&task_id, progress, &now)
             .await;
     });

@@ -1,10 +1,18 @@
 //! 任务仓储：集中任务/模型 SQL，避免路由与引擎各自拼接。
 //!
 //! 覆盖任务读写主路径；检测记录/事件的批量写入仍在引擎侧（有独立批量策略）。
+//!
+//! 双后端：`new(SqlitePool)` 保持便携版调用不变；中心版用
+//! `from_database(Database)` 注入 PostgreSQL。SQL 只写一份（`?` 占位符），
+//! PostgreSQL 分支由 [`crate::backend::RepoPool`] 改写成 `$n`。
 
+use crate::backend::{BindValue, RepoPool};
+use crate::Database;
 use sqlx::SqlitePool;
 
-use crate::models::{EventRow, ModelRow, RecordRow, TaskModelRow, TaskRow, UserRow};
+use crate::models::{
+    AlertRow, EventRow, ModelRow, OrgRow, RecordRow, RuleRow, TaskModelRow, TaskRow, UserRow,
+};
 use fg_domain::time::{fmt_db, now_beijing};
 
 /// 任务列表筛选条件；字段与前端查询参数一一对应。
@@ -17,6 +25,9 @@ pub struct TaskFilter {
     pub description: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
+    /// 组织数据范围：`None` 不限制；`Some(vec)` 只返回 `org_id IN (...)`；
+    /// `Some(空)` 只返回未归属组织（`org_id = ''`）的任务。
+    pub org_ids: Option<Vec<String>>,
 }
 
 /// 新任务写入参数；字段与 `tasks` 表一一对应。
@@ -33,6 +44,10 @@ pub struct NewTask<'a> {
     pub description: &'a str,
     pub detection_config: &'a str,
     pub use_gpu: i64,
+    /// 数据范围：任务所属组织；空字符串表示不归属任何组织。
+    pub org_id: &'a str,
+    /// 单租户预留字段；空字符串表示默认租户。
+    pub tenant_id: &'a str,
     pub created_at: &'a str,
 }
 
@@ -63,18 +78,27 @@ pub struct TaskModelEntry<'a> {
 
 #[derive(Clone)]
 pub struct TaskRepository {
-    pool: SqlitePool,
+    pool: RepoPool,
 }
 
 impl TaskRepository {
+    /// 便携版构造器：保持现有调用方不变。
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    /// 双后端构造器：按 [`Database`] 选择 SQLite / PostgreSQL。
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
     }
 
     pub async fn find(&self, task_id: &str) -> sqlx::Result<Option<TaskRow>> {
-        sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks WHERE id = ?")
-            .bind(task_id)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_as("SELECT * FROM tasks WHERE id = ?", &[task_id.into()])
             .await
     }
 
@@ -118,6 +142,15 @@ impl TaskRepository {
         if filter.date_to.is_some() {
             clauses.push("created_at <= ?".into());
         }
+        if let Some(org_ids) = &filter.org_ids {
+            if org_ids.is_empty() {
+                // 空集合表示“仅未归属组织”，不能退化成“不限制”。
+                clauses.push("org_id = ''".into());
+            } else {
+                let placeholders = vec!["?"; org_ids.len()].join(", ");
+                clauses.push(format!("org_id IN ({placeholders})"));
+            }
+        }
         if !clauses.is_empty() {
             let suffix = format!(" AND {}", clauses.join(" AND "));
             sql.push_str(&suffix);
@@ -125,47 +158,52 @@ impl TaskRepository {
         }
         sql.push_str(" ORDER BY created_at DESC LIMIT ? OFFSET ?");
 
-        let mut query = sqlx::query_as::<_, TaskRow>(&sql).bind(user_id);
-        let mut count_query = sqlx::query_as::<_, (i64,)>(&count_sql).bind(user_id);
+        let mut binds: Vec<BindValue> = vec![user_id.into()];
         if let Some(v) = &filter.status {
-            query = query.bind(v);
-            count_query = count_query.bind(v);
+            binds.push(v.clone().into());
         }
         if let Some(v) = &filter.search {
-            let like = format!("%{v}%");
-            query = query.bind(like.clone());
-            count_query = count_query.bind(like);
+            binds.push(format!("%{v}%").into());
         }
         if let Some(v) = &filter.task_type {
-            query = query.bind(v);
-            count_query = count_query.bind(v);
+            binds.push(v.clone().into());
         }
         if let Some(v) = &filter.model_id {
-            query = query.bind(v);
-            count_query = count_query.bind(v);
+            binds.push(v.clone().into());
         }
         if let Some(v) = &filter.description {
-            let like = format!("%{v}%");
-            query = query.bind(like.clone());
-            count_query = count_query.bind(like);
+            binds.push(format!("%{v}%").into());
         }
         if let Some(v) = &filter.date_from {
-            query = query.bind(v);
-            count_query = count_query.bind(v);
+            binds.push(v.clone().into());
         }
         if let Some(v) = &filter.date_to {
-            query = query.bind(v);
-            count_query = count_query.bind(v);
+            binds.push(v.clone().into());
         }
-        let rows = query.bind(limit).bind(skip).fetch_all(&self.pool).await?;
-        let total = count_query.fetch_one(&self.pool).await?.0;
+        if let Some(org_ids) = &filter.org_ids {
+            for org in org_ids {
+                binds.push(org.clone().into());
+            }
+        }
+        let count_binds = binds.clone();
+        let mut row_binds = binds;
+        row_binds.push(limit.into());
+        row_binds.push(skip.into());
+
+        let rows = self.pool.fetch_all_as::<TaskRow>(&sql, &row_binds).await?;
+        let total = self
+            .pool
+            .fetch_one_scalar::<i64>(&count_sql, &count_binds)
+            .await?;
         Ok((total, rows))
     }
 
     pub async fn model(&self, model_id: &str) -> sqlx::Result<Option<ModelRow>> {
-        sqlx::query_as::<_, ModelRow>("SELECT * FROM detection_models WHERE id = ?")
-            .bind(model_id)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_as(
+                "SELECT * FROM detection_models WHERE id = ?",
+                &[model_id.into()],
+            )
             .await
     }
 
@@ -181,22 +219,21 @@ impl TaskRepository {
     }
 
     pub async fn model_name(&self, model_id: &str) -> sqlx::Result<Option<String>> {
-        Ok(
-            sqlx::query_as::<_, (String,)>("SELECT name FROM detection_models WHERE id = ?")
-                .bind(model_id)
-                .fetch_optional(&self.pool)
-                .await?
-                .map(|row| row.0),
-        )
+        self.pool
+            .fetch_optional_scalar(
+                "SELECT name FROM detection_models WHERE id = ?",
+                &[model_id.into()],
+            )
+            .await
     }
 
     pub async fn task_models(&self, task_id: &str) -> sqlx::Result<Vec<TaskModelRow>> {
-        sqlx::query_as::<_, TaskModelRow>(
-            "SELECT * FROM task_models WHERE task_id = ? ORDER BY order_index ASC",
-        )
-        .bind(task_id)
-        .fetch_all(&self.pool)
-        .await
+        self.pool
+            .fetch_all_as(
+                "SELECT * FROM task_models WHERE task_id = ? ORDER BY order_index ASC",
+                &[task_id.into()],
+            )
+            .await
     }
 
     /// 模型关联 + 模型名称，供任务详情/列表直接映射 DTO。
@@ -217,87 +254,155 @@ impl TaskRepository {
     ///
     /// API 的 `model_id` 字段由这里派生，不再是 `tasks` 表上的列。
     pub async fn primary_model_id(&self, task_id: &str) -> sqlx::Result<Option<String>> {
-        sqlx::query_scalar(
-            "SELECT model_id FROM task_models WHERE task_id = ? ORDER BY order_index ASC LIMIT 1",
-        )
-        .bind(task_id)
-        .fetch_optional(&self.pool)
-        .await
+        self.pool
+            .fetch_optional_scalar(
+                "SELECT model_id FROM task_models WHERE task_id = ? ORDER BY order_index ASC LIMIT 1",
+                &[task_id.into()],
+            )
+            .await
     }
 
     /// 主模型名称；无绑定或模型已被删除时返回 `None`（调用方输出空名而不是报错）。
     pub async fn primary_model_name(&self, task_id: &str) -> sqlx::Result<Option<String>> {
-        sqlx::query_scalar(
-            "SELECT m.name FROM task_models tm JOIN detection_models m ON m.id = tm.model_id \
-             WHERE tm.task_id = ? ORDER BY tm.order_index ASC LIMIT 1",
-        )
-        .bind(task_id)
-        .fetch_optional(&self.pool)
-        .await
+        self.pool
+            .fetch_optional_scalar(
+                "SELECT m.name FROM task_models tm JOIN detection_models m ON m.id = tm.model_id \
+                 WHERE tm.task_id = ? ORDER BY tm.order_index ASC LIMIT 1",
+                &[task_id.into()],
+            )
+            .await
     }
 
     /// 运行中/初始化中/排队中的任务数；进程退出逻辑用它决定是否继续守护。
     pub async fn count_active(&self) -> sqlx::Result<i64> {
-        let (count,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM tasks WHERE status IN ('running','initializing','queued')",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(count)
+        self.pool
+            .fetch_one_scalar(
+                "SELECT COUNT(*) FROM tasks WHERE status IN ('running','initializing','queued')",
+                &[],
+            )
+            .await
     }
 
     /// 续存时从历史最大 track_id 之后继续编号，避免新旧会话 ID 冲突。
     pub async fn max_track_id(&self, task_id: &str) -> sqlx::Result<i64> {
-        sqlx::query_scalar(
-            "SELECT COALESCE(MAX(track_id), 0) FROM detection_events WHERE task_id = ?",
-        )
-        .bind(task_id)
-        .fetch_one(&self.pool)
-        .await
+        self.pool
+            .fetch_one_scalar(
+                "SELECT COALESCE(MAX(track_id), 0) FROM detection_events WHERE task_id = ?",
+                &[task_id.into()],
+            )
+            .await
     }
 
     pub async fn owner_id(&self, task_id: &str) -> sqlx::Result<Option<String>> {
-        sqlx::query_scalar("SELECT user_id FROM tasks WHERE id = ?")
-            .bind(task_id)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_scalar("SELECT user_id FROM tasks WHERE id = ?", &[task_id.into()])
             .await
+    }
+
+    /// 原子抢占会话归属：仅当无人持有或已由同一 owner 持有时成功。
+    ///
+    /// 单条 `UPDATE ... WHERE (session_owner = '' OR session_owner = ?)` 完成
+    /// 比较并交换（CAS），并发抢占只有一个能拿到 `true`，不需要先读后写。
+    pub async fn claim_session(
+        &self,
+        task_id: &str,
+        owner: &str,
+        session_id: &str,
+    ) -> sqlx::Result<bool> {
+        let affected = self
+            .pool
+            .execute(
+                "UPDATE tasks SET session_owner = ?, session_id = ? WHERE id = ? AND (session_owner = '' OR session_owner = ?)",
+                &[
+                    owner.into(),
+                    session_id.into(),
+                    task_id.into(),
+                    owner.into(),
+                ],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
+    /// 释放会话归属；只清除仍然由 `owner` 持有的会话，避免误清他人。
+    pub async fn release_session(&self, task_id: &str, owner: &str) -> sqlx::Result<()> {
+        self.pool
+            .execute(
+                "UPDATE tasks SET session_owner = '', session_id = '' WHERE id = ? AND session_owner = ?",
+                &[task_id.into(), owner.into()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 启动时清理上一个进程遗留的会话归属（跨进程续存）。
+    ///
+    /// 只清空非运行态任务：`open_database` 已把异常退出遗留的
+    /// running/initializing/queued 标记为 failed，因此这些行会落在这里；
+    /// 仍处于 running 的归属属于其他存活节点，不能抢。`own_owner` 是本进程
+    /// 刚启动时使用的标识，排除它是为了避免清掉启动瞬间新 claim 的会话。
+    pub async fn reconcile_stale_sessions(&self, own_owner: &str) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE tasks SET session_owner = '', session_id = '' \
+                 WHERE session_owner <> '' AND session_owner <> ? \
+                 AND status IN ('pending','failed','exception')",
+                &[own_owner.into()],
+            )
+            .await
+    }
+
+    /// 当前会话持有者；任务不存在或无人持有时返回 `None`。
+    pub async fn session_owner(&self, task_id: &str) -> sqlx::Result<Option<String>> {
+        let owner = self
+            .pool
+            .fetch_optional_scalar::<String>(
+                "SELECT session_owner FROM tasks WHERE id = ?",
+                &[task_id.into()],
+            )
+            .await?;
+        Ok(owner.filter(|value| !value.is_empty()))
     }
 
     pub async fn status_meta(
         &self,
         task_id: &str,
     ) -> sqlx::Result<Option<(String, f64, Option<String>)>> {
-        sqlx::query_as(
-            "SELECT status, cumulative_running_seconds, session_start_time FROM tasks WHERE id = ?",
-        )
-        .bind(task_id)
-        .fetch_optional(&self.pool)
-        .await
+        self.pool
+            .fetch_optional_as(
+                "SELECT status, cumulative_running_seconds, session_start_time FROM tasks WHERE id = ?",
+                &[task_id.into()],
+            )
+            .await
     }
 
     pub async fn list_retentions(&self) -> sqlx::Result<Vec<(String, String)>> {
-        sqlx::query_as("SELECT id, detection_config FROM tasks")
-            .fetch_all(&self.pool)
+        self.pool
+            .fetch_all_as("SELECT id, detection_config FROM tasks", &[])
             .await
     }
 
     pub async fn insert_task(&self, task: &NewTask<'_>) -> sqlx::Result<()> {
-        sqlx::query(
-            "INSERT INTO tasks (id, user_id, name, task_type, input_types, source_path, source_type, description, status, progress, error_msg, detection_config, use_gpu, has_history, cumulative_running_seconds, session_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, 'creating', 0, '', ?, ?, 0, 0.0, 0, ?, ?)",
-        )
-        .bind(task.id)
-        .bind(task.user_id)
-        .bind(task.name)
-        .bind(task.task_type)
-        .bind(task.input_types)
-        .bind(task.source_type)
-        .bind(task.description)
-        .bind(task.detection_config)
-        .bind(task.use_gpu)
-        .bind(task.created_at)
-        .bind(task.created_at)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "INSERT INTO tasks (id, user_id, name, task_type, input_types, source_path, source_type, description, status, progress, error_msg, detection_config, use_gpu, has_history, cumulative_running_seconds, session_count, org_id, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, 'creating', 0, '', ?, ?, 0, 0.0, 0, ?, ?, ?, ?)",
+                &[
+                    task.id.into(),
+                    task.user_id.into(),
+                    task.name.into(),
+                    task.task_type.into(),
+                    task.input_types.into(),
+                    task.source_type.into(),
+                    task.description.into(),
+                    task.detection_config.into(),
+                    task.use_gpu.into(),
+                    task.org_id.into(),
+                    task.tenant_id.into(),
+                    task.created_at.into(),
+                    task.created_at.into(),
+                ],
+            )
+            .await?;
         Ok(())
     }
 
@@ -313,19 +418,21 @@ impl TaskRepository {
         order_index: i64,
         created_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "INSERT INTO task_models (id, task_id, model_id, weight, per_class_thresholds, enabled_classes, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(task_id)
-        .bind(model_id)
-        .bind(weight)
-        .bind(per_class_thresholds)
-        .bind(enabled_classes)
-        .bind(order_index)
-        .bind(created_at)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "INSERT INTO task_models (id, task_id, model_id, weight, per_class_thresholds, enabled_classes, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                &[
+                    id.into(),
+                    task_id.into(),
+                    model_id.into(),
+                    weight.into(),
+                    per_class_thresholds.into(),
+                    enabled_classes.into(),
+                    order_index.into(),
+                    created_at.into(),
+                ],
+            )
+            .await?;
         Ok(())
     }
 
@@ -335,14 +442,12 @@ impl TaskRepository {
         source_path: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE tasks SET source_path = ?, status = 'pending', updated_at = ? WHERE id = ?",
-        )
-        .bind(source_path)
-        .bind(updated_at)
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE tasks SET source_path = ?, status = 'pending', updated_at = ? WHERE id = ?",
+                &[source_path.into(), updated_at.into(), task_id.into()],
+            )
+            .await?;
         Ok(())
     }
 
@@ -353,12 +458,16 @@ impl TaskRepository {
         description: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET name = ?, description = ?, updated_at = ? WHERE id = ?")
-            .bind(name)
-            .bind(description)
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+                &[
+                    name.into(),
+                    description.into(),
+                    updated_at.into(),
+                    task_id.into(),
+                ],
+            )
             .await?;
         Ok(())
     }
@@ -370,43 +479,44 @@ impl TaskRepository {
         detection_config: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET detection_config = ?, updated_at = ? WHERE id = ?")
-            .bind(detection_config)
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET detection_config = ?, updated_at = ? WHERE id = ?",
+                &[detection_config.into(), updated_at.into(), task_id.into()],
+            )
             .await?;
         Ok(())
     }
 
     /// 当前配置版本；任务不存在时返回 0，让热加载 watcher 安静退出而不是报错刷屏。
     pub async fn config_version(&self, task_id: &str) -> sqlx::Result<i64> {
-        Ok(
-            sqlx::query_scalar::<_, i64>("SELECT config_version FROM tasks WHERE id = ?")
-                .bind(task_id)
-                .fetch_optional(&self.pool)
-                .await?
-                .unwrap_or(0),
-        )
+        Ok(self
+            .pool
+            .fetch_optional_scalar::<i64>(
+                "SELECT config_version FROM tasks WHERE id = ?",
+                &[task_id.into()],
+            )
+            .await?
+            .unwrap_or(0))
     }
 
     /// 原子自增配置版本并返回新值。
     ///
-    /// UPDATE 已持有 SQLite 写锁，后续 SELECT 在同一事务里读到的一定是新值；
+    /// UPDATE 已持有写锁，后续 SELECT 在同一事务里读到的一定是新值；
     /// 并发变更不会互相覆盖成同一个版本号。
     pub async fn bump_config_version(&self, task_id: &str) -> sqlx::Result<i64> {
         let now = fmt_db(now_beijing());
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        tx.execute(
             "UPDATE tasks SET config_version = config_version + 1, updated_at = ? WHERE id = ?",
+            &[now.into(), task_id.into()],
         )
-        .bind(&now)
-        .bind(task_id)
-        .execute(&mut *tx)
         .await?;
-        let version = sqlx::query_scalar::<_, i64>("SELECT config_version FROM tasks WHERE id = ?")
-            .bind(task_id)
-            .fetch_one(&mut *tx)
+        let version = tx
+            .fetch_one_scalar::<i64>(
+                "SELECT config_version FROM tasks WHERE id = ?",
+                &[task_id.into()],
+            )
             .await?;
         tx.commit().await?;
         Ok(version)
@@ -420,23 +530,26 @@ impl TaskRepository {
     ) -> sqlx::Result<()> {
         let created_at = fmt_db(now_beijing());
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM task_models WHERE task_id = ?")
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
+        tx.execute(
+            "DELETE FROM task_models WHERE task_id = ?",
+            &[task_id.into()],
+        )
+        .await?;
         for entry in entries {
-            sqlx::query(
+            let id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
                 "INSERT INTO task_models (id, task_id, model_id, weight, per_class_thresholds, enabled_classes, order_index, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                &[
+                    id.into(),
+                    task_id.into(),
+                    entry.model_id.into(),
+                    entry.weight.into(),
+                    entry.per_class_thresholds.into(),
+                    entry.enabled_classes.into(),
+                    entry.order_index.into(),
+                    created_at.clone().into(),
+                ],
             )
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(task_id)
-            .bind(entry.model_id)
-            .bind(entry.weight)
-            .bind(entry.per_class_thresholds)
-            .bind(entry.enabled_classes)
-            .bind(entry.order_index)
-            .bind(&created_at)
-            .execute(&mut *tx)
             .await?;
         }
         tx.commit().await
@@ -452,7 +565,7 @@ impl TaskRepository {
             "DELETE FROM results WHERE task_id = ?",
             "DELETE FROM tasks WHERE id = ?",
         ] {
-            sqlx::query(sql).bind(task_id).execute(&mut *tx).await?;
+            tx.execute(sql, &[task_id.into()]).await?;
         }
         tx.commit().await
     }
@@ -463,12 +576,16 @@ impl TaskRepository {
         session_start_time: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET status = 'initializing', error_msg = '', session_start_time = ?, first_session_start_time = COALESCE(first_session_start_time, ?), updated_at = ? WHERE id = ?")
-            .bind(session_start_time)
-            .bind(session_start_time)
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'initializing', error_msg = '', session_start_time = ?, first_session_start_time = COALESCE(first_session_start_time, ?), updated_at = ? WHERE id = ?",
+                &[
+                    session_start_time.into(),
+                    session_start_time.into(),
+                    updated_at.into(),
+                    task_id.into(),
+                ],
+            )
             .await?;
         Ok(())
     }
@@ -479,11 +596,15 @@ impl TaskRepository {
         session_start_time: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET status = 'running', session_start_time = ?, session_count = session_count + 1, has_history = 1, updated_at = ? WHERE id = ?")
-            .bind(session_start_time)
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'running', session_start_time = ?, session_count = session_count + 1, has_history = 1, updated_at = ? WHERE id = ?",
+                &[
+                    session_start_time.into(),
+                    updated_at.into(),
+                    task_id.into(),
+                ],
+            )
             .await?;
         Ok(())
     }
@@ -494,31 +615,31 @@ impl TaskRepository {
         message: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE tasks SET status = 'exception', error_msg = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(message)
-        .bind(updated_at)
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'exception', error_msg = ?, updated_at = ? WHERE id = ?",
+                &[message.into(), updated_at.into(), task_id.into()],
+            )
+            .await?;
         Ok(())
     }
 
     pub async fn queue_file_task(&self, task_id: &str, updated_at: &str) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET status = 'queued', updated_at = ? WHERE id = ?")
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'queued', updated_at = ? WHERE id = ?",
+                &[updated_at.into(), task_id.into()],
+            )
             .await?;
         Ok(())
     }
 
     pub async fn mark_file_running(&self, task_id: &str, updated_at: &str) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET status = 'running', updated_at = ? WHERE id = ?")
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'running', updated_at = ? WHERE id = ?",
+                &[updated_at.into(), task_id.into()],
+            )
             .await?;
         Ok(())
     }
@@ -529,14 +650,12 @@ impl TaskRepository {
         message: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE tasks SET status = 'failed', error_msg = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(message)
-        .bind(updated_at)
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'failed', error_msg = ?, updated_at = ? WHERE id = ?",
+                &[message.into(), updated_at.into(), task_id.into()],
+            )
+            .await?;
         Ok(())
     }
 
@@ -547,11 +666,11 @@ impl TaskRepository {
         message: &str,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query("UPDATE tasks SET status = 'failed', error_msg = ?, updated_at = ? WHERE id = ? AND status IN ('running','initializing')")
-            .bind(message)
-            .bind(updated_at)
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'failed', error_msg = ?, updated_at = ? WHERE id = ? AND status IN ('running','initializing')",
+                &[message.into(), updated_at.into(), task_id.into()],
+            )
             .await?;
         Ok(())
     }
@@ -563,16 +682,17 @@ impl TaskRepository {
         updated_at: &str,
         resolution: Option<(i64, i64)>,
     ) -> sqlx::Result<u64> {
-        Ok(sqlx::query(
-            "UPDATE tasks SET status = 'completed', progress = 100, updated_at = ?, resolution_width = COALESCE(?, resolution_width), resolution_height = COALESCE(?, resolution_height) WHERE id = ? AND status IN ('running','initializing')",
-        )
-        .bind(updated_at)
-        .bind(resolution.map(|r| r.0))
-        .bind(resolution.map(|r| r.1))
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected())
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'completed', progress = 100, updated_at = ?, resolution_width = COALESCE(?, resolution_width), resolution_height = COALESCE(?, resolution_height) WHERE id = ? AND status IN ('running','initializing')",
+                &[
+                    updated_at.into(),
+                    resolution.map(|r| r.0).into(),
+                    resolution.map(|r| r.1).into(),
+                    task_id.into(),
+                ],
+            )
+            .await
     }
 
     pub async fn update_file_progress(
@@ -581,54 +701,60 @@ impl TaskRepository {
         progress: i64,
         updated_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE tasks SET progress = ?, updated_at = ? WHERE id = ? AND status IN ('running','initializing')",
-        )
-        .bind(progress)
-        .bind(updated_at)
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE tasks SET progress = ?, updated_at = ? WHERE id = ? AND status IN ('running','initializing')",
+                &[progress.into(), updated_at.into(), task_id.into()],
+            )
+            .await?;
         Ok(())
     }
 
     pub async fn stop_stream(&self, task_id: &str, updated_at: &str) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE tasks SET status = 'pending', session_start_time = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(updated_at)
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'pending', session_start_time = NULL, updated_at = ? WHERE id = ?",
+                &[updated_at.into(), task_id.into()],
+            )
+            .await?;
         Ok(())
     }
 
     pub async fn stop_file_task(&self, task_id: &str, updated_at: &str) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE tasks SET status = 'pending', progress = 0, error_msg = '', session_start_time = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(updated_at)
-        .bind(task_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'pending', progress = 0, error_msg = '', session_start_time = NULL, updated_at = ? WHERE id = ?",
+                &[updated_at.into(), task_id.into()],
+            )
+            .await?;
         Ok(())
     }
 }
 
 #[derive(Clone)]
 pub struct ModelRepository {
-    pool: SqlitePool,
+    pool: RepoPool,
 }
 
 impl ModelRepository {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
     }
 
     pub async fn model(&self, model_id: &str) -> sqlx::Result<Option<ModelRow>> {
-        sqlx::query_as::<_, ModelRow>("SELECT * FROM detection_models WHERE id = ?")
-            .bind(model_id)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_as(
+                "SELECT * FROM detection_models WHERE id = ?",
+                &[model_id.into()],
+            )
             .await
     }
 
@@ -638,40 +764,43 @@ impl ModelRepository {
         skip: i64,
         limit: i64,
     ) -> sqlx::Result<(i64, Vec<ModelRow>)> {
-        let items = sqlx::query_as::<_, ModelRow>(
-            "SELECT * FROM detection_models WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
-        )
-        .bind(user_id)
-        .bind(limit)
-        .bind(skip)
-        .fetch_all(&self.pool)
-        .await?;
-        let total: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM detection_models WHERE user_id = ?")
-                .bind(user_id)
-                .fetch_one(&self.pool)
-                .await?;
+        let items = self
+            .pool
+            .fetch_all_as::<ModelRow>(
+                "SELECT * FROM detection_models WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                &[user_id.into(), limit.into(), skip.into()],
+            )
+            .await?;
+        let total = self
+            .pool
+            .fetch_one_scalar::<i64>(
+                "SELECT COUNT(*) FROM detection_models WHERE user_id = ?",
+                &[user_id.into()],
+            )
+            .await?;
         Ok((total, items))
     }
 
     pub async fn insert_model(&self, model: &NewModel<'_>) -> sqlx::Result<()> {
-        sqlx::query(
-            "INSERT INTO detection_models (id, user_id, name, format, input_types, file_path, description, status, label_config, default_threshold, class_names, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(model.id)
-        .bind(model.user_id)
-        .bind(model.name)
-        .bind("onnx")
-        .bind(model.input_types)
-        .bind(model.file_path)
-        .bind(model.description)
-        .bind("completed")
-        .bind(model.label_config)
-        .bind(0.25f64)
-        .bind(model.class_names)
-        .bind(model.created_at)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "INSERT INTO detection_models (id, user_id, name, format, input_types, file_path, description, status, label_config, default_threshold, class_names, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                &[
+                    model.id.into(),
+                    model.user_id.into(),
+                    model.name.into(),
+                    "onnx".into(),
+                    model.input_types.into(),
+                    model.file_path.into(),
+                    model.description.into(),
+                    "completed".into(),
+                    model.label_config.into(),
+                    0.25f64.into(),
+                    model.class_names.into(),
+                    model.created_at.into(),
+                ],
+            )
+            .await?;
         Ok(())
     }
 
@@ -682,22 +811,26 @@ impl ModelRepository {
         description: &str,
         label_config: Option<&str>,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE detection_models SET name = ?, description = ?, label_config = ? WHERE id = ?",
-        )
-        .bind(name)
-        .bind(description)
-        .bind(label_config)
-        .bind(model_id)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "UPDATE detection_models SET name = ?, description = ?, label_config = ? WHERE id = ?",
+                &[
+                    name.into(),
+                    description.into(),
+                    label_config.into(),
+                    model_id.into(),
+                ],
+            )
+            .await?;
         Ok(())
     }
 
     pub async fn delete_model(&self, model_id: &str) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM detection_models WHERE id = ?")
-            .bind(model_id)
-            .execute(&self.pool)
+        self.pool
+            .execute(
+                "DELETE FROM detection_models WHERE id = ?",
+                &[model_id.into()],
+            )
             .await?;
         Ok(())
     }
@@ -705,14 +838,286 @@ impl ModelRepository {
     /// 模型删除守卫：任务的模型绑定只在 `task_models`（`tasks.model_id`
     /// 已由 P-B11 删除）。多模型任务的第 2..N 个模型同样会命中。
     pub async fn tasks_referencing_model(&self, model_id: &str) -> sqlx::Result<Vec<String>> {
-        let rows = sqlx::query_as::<_, (String,)>(
-            "SELECT DISTINCT task_id FROM task_models WHERE model_id = ?",
-        )
-        .bind(model_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = self
+            .pool
+            .fetch_all_as::<(String,)>(
+                "SELECT DISTINCT task_id FROM task_models WHERE model_id = ?",
+                &[model_id.into()],
+            )
+            .await?;
         Ok(rows.into_iter().map(|row| row.0).collect())
     }
+}
+
+/// 规则定义写入参数。
+///
+/// `config_json` 由调用方把 `RuleDefinition` 序列化后传入（`fg-store` 不依赖
+/// `fg-app`，保持依赖方向）；`enabled` 列与 JSON 内开关同步，读取时以列为准。
+pub struct RuleRecord<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub enabled: bool,
+    pub config_json: &'a str,
+}
+
+/// 规则定义仓储：只做持久化，规则求值在 `fg-app::rules`。
+#[derive(Clone)]
+pub struct RuleRepository {
+    pool: RepoPool,
+}
+
+impl RuleRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
+    }
+
+    /// 列出规则；`enabled_only` 供流会话启动/热加载只取启用项。
+    ///
+    /// 使用显式列名而不是 `SELECT *`：新表不需要在 `backend::to_pg_sql`
+    /// 里追加展开规则，两种后端行为一致。
+    pub async fn list(&self, enabled_only: bool) -> sqlx::Result<Vec<RuleRow>> {
+        let sql = if enabled_only {
+            "SELECT id, name, enabled, config_json, created_at, updated_at FROM rule_definitions \
+             WHERE enabled = 1 ORDER BY id ASC"
+        } else {
+            "SELECT id, name, enabled, config_json, created_at, updated_at FROM rule_definitions \
+             ORDER BY id ASC"
+        };
+        self.pool.fetch_all_as(sql, &[]).await
+    }
+
+    pub async fn get(&self, id: &str) -> sqlx::Result<Option<RuleRow>> {
+        self.pool
+            .fetch_optional_as(
+                "SELECT id, name, enabled, config_json, created_at, updated_at FROM rule_definitions \
+                 WHERE id = ?",
+                &[id.into()],
+            )
+            .await
+    }
+
+    /// 插入或覆盖规则；`created_at` 只在首次插入时写入，更新时保留原值。
+    pub async fn upsert(&self, rule: &RuleRecord<'_>) -> sqlx::Result<()> {
+        let now = fmt_db(now_beijing());
+        self.pool
+            .execute(
+                "INSERT INTO rule_definitions (id, name, enabled, config_json, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, enabled = excluded.enabled, \
+                 config_json = excluded.config_json, updated_at = excluded.updated_at",
+                &[
+                    rule.id.into(),
+                    rule.name.into(),
+                    if rule.enabled { 1i64 } else { 0i64 }.into(),
+                    rule.config_json.into(),
+                    now.clone().into(),
+                    now.into(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 删除规则，返回受影响行数（0 表示不存在）。
+    pub async fn delete(&self, id: &str) -> sqlx::Result<u64> {
+        self.pool
+            .execute("DELETE FROM rule_definitions WHERE id = ?", &[id.into()])
+            .await
+    }
+}
+
+/// 一条告警的完整写入参数。
+///
+/// 字段与 `alerts` 表一一对应；`severity` / `status` 用 snake_case 文本，
+/// `evidence_json` 是字符串数组 JSON，空串 / 0 表示未认领 / 未解决。
+#[derive(Debug, Clone, Default)]
+pub struct AlertRecord {
+    pub id: String,
+    pub dedupe_key: String,
+    pub rule_id: String,
+    pub task_id: String,
+    pub severity: String,
+    pub status: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub escalation_level: i64,
+    pub hit_count: i64,
+    pub evidence_json: String,
+    pub acked_by: String,
+    pub resolved_at_ms: i64,
+}
+
+/// 告警仓储：支持创建/覆盖、状态流转、分页查询与过期清理。
+#[derive(Clone)]
+pub struct AlertRepository {
+    pool: RepoPool,
+}
+
+impl AlertRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
+    }
+
+    /// 新建告警；主键冲突时返回错误（调用方应改用 [`Self::upsert`]）。
+    pub async fn insert(&self, alert: &AlertRecord) -> sqlx::Result<()> {
+        self.pool
+            .execute(
+                "INSERT INTO alerts (id, dedupe_key, rule_id, task_id, severity, status, \
+                 created_at_ms, updated_at_ms, escalation_level, hit_count, evidence_json, \
+                 acked_by, resolved_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                &alert_binds(alert),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 创建或整行覆盖；`created_at_ms` 保留首次写入值，其余字段以最新为准。
+    ///
+    /// 去重合并（hit_count/evidence/severity）与升级都走这里，
+    /// 保证内存状态与数据库最终一致。
+    pub async fn upsert(&self, alert: &AlertRecord) -> sqlx::Result<()> {
+        self.pool
+            .execute(
+                "INSERT INTO alerts (id, dedupe_key, rule_id, task_id, severity, status, \
+                 created_at_ms, updated_at_ms, escalation_level, hit_count, evidence_json, \
+                 acked_by, resolved_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(id) DO UPDATE SET dedupe_key = excluded.dedupe_key, \
+                 rule_id = excluded.rule_id, task_id = excluded.task_id, \
+                 severity = excluded.severity, status = excluded.status, \
+                 updated_at_ms = excluded.updated_at_ms, \
+                 escalation_level = excluded.escalation_level, hit_count = excluded.hit_count, \
+                 evidence_json = excluded.evidence_json, acked_by = excluded.acked_by, \
+                 resolved_at_ms = excluded.resolved_at_ms",
+                &alert_binds(alert),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 更新处警状态；返回受影响行数（0 表示告警不存在）。
+    pub async fn update_status(
+        &self,
+        id: &str,
+        status: &str,
+        acked_by: &str,
+        resolved_at_ms: i64,
+        updated_at_ms: i64,
+    ) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE alerts SET status = ?, acked_by = ?, resolved_at_ms = ?, updated_at_ms = ? \
+                 WHERE id = ?",
+                &[
+                    status.into(),
+                    acked_by.into(),
+                    resolved_at_ms.into(),
+                    updated_at_ms.into(),
+                    id.into(),
+                ],
+            )
+            .await
+    }
+
+    pub async fn get(&self, id: &str) -> sqlx::Result<Option<AlertRow>> {
+        self.pool
+            .fetch_optional_as(
+                "SELECT id, dedupe_key, rule_id, task_id, severity, status, created_at_ms, \
+                 updated_at_ms, escalation_level, hit_count, evidence_json, acked_by, \
+                 resolved_at_ms FROM alerts WHERE id = ?",
+                &[id.into()],
+            )
+            .await
+    }
+
+    /// 分页查询，返回 `(总数, 当前页)`；结果按更新时间倒序、同时间按 ID 升序。
+    pub async fn list(
+        &self,
+        status: Option<&str>,
+        task_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> sqlx::Result<(i64, Vec<AlertRow>)> {
+        let mut where_sql = String::new();
+        let mut binds: Vec<BindValue> = Vec::new();
+        if let Some(status) = status {
+            where_sql.push_str(" WHERE status = ?");
+            binds.push(status.into());
+        }
+        if let Some(task_id) = task_id {
+            where_sql.push_str(if where_sql.is_empty() {
+                " WHERE task_id = ?"
+            } else {
+                " AND task_id = ?"
+            });
+            binds.push(task_id.into());
+        }
+
+        let list_sql = format!(
+            "SELECT id, dedupe_key, rule_id, task_id, severity, status, created_at_ms, \
+             updated_at_ms, escalation_level, hit_count, evidence_json, acked_by, \
+             resolved_at_ms FROM alerts{where_sql} \
+             ORDER BY updated_at_ms DESC, id ASC LIMIT ? OFFSET ?"
+        );
+        let count_sql = format!("SELECT COUNT(*) FROM alerts{where_sql}");
+
+        let mut row_binds = binds.clone();
+        row_binds.push(limit.into());
+        row_binds.push(offset.into());
+
+        let rows = self
+            .pool
+            .fetch_all_as::<AlertRow>(&list_sql, &row_binds)
+            .await?;
+        let total = self
+            .pool
+            .fetch_one_scalar::<i64>(&count_sql, &binds)
+            .await?;
+        Ok((total, rows))
+    }
+
+    /// 删除创建时间早于 `cutoff_ms` 的告警，返回删除行数。
+    pub async fn purge_before(&self, cutoff_ms: i64) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "DELETE FROM alerts WHERE created_at_ms < ?",
+                &[cutoff_ms.into()],
+            )
+            .await
+    }
+}
+
+fn alert_binds(alert: &AlertRecord) -> [BindValue; 13] {
+    [
+        alert.id.clone().into(),
+        alert.dedupe_key.clone().into(),
+        alert.rule_id.clone().into(),
+        alert.task_id.clone().into(),
+        alert.severity.clone().into(),
+        alert.status.clone().into(),
+        alert.created_at_ms.into(),
+        alert.updated_at_ms.into(),
+        alert.escalation_level.into(),
+        alert.hit_count.into(),
+        alert.evidence_json.clone().into(),
+        alert.acked_by.clone().into(),
+        alert.resolved_at_ms.into(),
+    ]
 }
 
 #[derive(Debug, Clone, Default)]
@@ -738,7 +1143,7 @@ pub struct EventQuery<'a> {
 
 #[derive(Clone)]
 pub struct RecordRepository {
-    pool: SqlitePool,
+    pool: RepoPool,
 }
 
 /// 一条检测记录（批量写库用）。
@@ -787,7 +1192,15 @@ pub struct TrackWrite {
 
 impl RecordRepository {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
     }
 
     /// 批量写检测记录与跟踪事件：单事务提交，保留引擎侧 512 条/30ms 的批策略。
@@ -795,6 +1208,7 @@ impl RecordRepository {
     /// 单行失败不丢整批：检测记录是高吞吐遥测，一条坏行（磁盘瞬时错误、
     /// 主键/约束冲突）不应让同批最多 512 条正常记录一起回滚。这里逐条记录
     /// 失败并跳过，事务提交成功后返回首个错误，上层据此计数告警。
+    /// PostgreSQL 分支用保存点实现同样的“坏行跳过”语义（PG 语句失败会中止事务）。
     pub async fn write_batch(
         &self,
         detections: &[DetectionWrite],
@@ -804,23 +1218,26 @@ impl RecordRepository {
         let mut first_err: Option<sqlx::Error> = None;
 
         for row in detections {
-            if let Err(err) = sqlx::query(
+            let binds: [BindValue; 13] = [
+                row.id.clone().into(),
+                row.task_id.clone().into(),
+                row.class_name.clone().into(),
+                f64::from(row.confidence).into(),
+                row.bbox_json.clone().into(),
+                row.detected_at.clone().into(),
+                row.abs_ms.into(),
+                row.media_pts_ms.into(),
+                row.model_id.clone().into(),
+                row.model_version.clone().into(),
+                row.modality.clone().into(),
+                row.backend.clone().into(),
+                row.output_kind.clone().into(),
+            ];
+            if let Err(err) = crate::backend::write_row(
+                &mut tx,
                 "INSERT INTO detection_records (id, task_id, class_name, confidence, box, detected_at, abs_ms, media_pts_ms, model_id, model_version, modality, backend, output_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                &binds,
             )
-            .bind(&row.id)
-            .bind(&row.task_id)
-            .bind(&row.class_name)
-            .bind(row.confidence as f64)
-            .bind(&row.bbox_json)
-            .bind(&row.detected_at)
-            .bind(row.abs_ms)
-            .bind(row.media_pts_ms)
-            .bind(&row.model_id)
-            .bind(&row.model_version)
-            .bind(&row.modality)
-            .bind(&row.backend)
-            .bind(&row.output_kind)
-            .execute(&mut *tx)
             .await
             {
                 tracing::warn!(
@@ -838,23 +1255,26 @@ impl RecordRepository {
         for row in tracks {
             if row.event_type == "leave" {
                 // Leave 只更新 Enter 建立的那一行，保持“一目标一行”。
-                match sqlx::query(
+                let binds: [BindValue; 10] = [
+                    row.event_type.clone().into(),
+                    row.class_name.clone().into(),
+                    row.confidence.into(),
+                    row.bbox_json.clone().into(),
+                    row.left_at.clone().into(),
+                    row.duration_ms.into(),
+                    row.confidence.into(),
+                    row.avg_confidence.into(),
+                    row.update_count.into(),
+                    row.id.clone().into(),
+                ];
+                match crate::backend::write_row(
+                    &mut tx,
                     "UPDATE detection_events SET event_type = ?, class_name = ?, confidence = ?, box = ?, left_at = ?, duration_ms = ?, max_confidence = ?, avg_confidence = ?, update_count = ? WHERE id = ?",
+                    &binds,
                 )
-                .bind(&row.event_type)
-                .bind(&row.class_name)
-                .bind(row.confidence)
-                .bind(&row.bbox_json)
-                .bind(&row.left_at)
-                .bind(row.duration_ms)
-                .bind(row.confidence)
-                .bind(row.avg_confidence)
-                .bind(row.update_count)
-                .bind(&row.id)
-                .execute(&mut *tx)
                 .await
                 {
-                    Ok(outcome) if outcome.rows_affected() == 0 => tracing::warn!(
+                    Ok(0) => tracing::warn!(
                         task_id = %row.task_id,
                         event_id = %row.id,
                         track_id = row.track_id,
@@ -878,21 +1298,24 @@ impl RecordRepository {
             }
             if row.event_type == "update" {
                 // 活跃目标的周期采样：只刷新统计与时长，保留 event_type=enter。
-                match sqlx::query(
+                let binds: [BindValue; 8] = [
+                    row.class_name.clone().into(),
+                    row.confidence.into(),
+                    row.bbox_json.clone().into(),
+                    row.duration_ms.into(),
+                    row.confidence.into(),
+                    row.avg_confidence.into(),
+                    row.update_count.into(),
+                    row.id.clone().into(),
+                ];
+                match crate::backend::write_row(
+                    &mut tx,
                     "UPDATE detection_events SET class_name = ?, confidence = ?, box = ?, duration_ms = ?, max_confidence = ?, avg_confidence = ?, update_count = ? WHERE id = ?",
+                    &binds,
                 )
-                .bind(&row.class_name)
-                .bind(row.confidence)
-                .bind(&row.bbox_json)
-                .bind(row.duration_ms)
-                .bind(row.confidence)
-                .bind(row.avg_confidence)
-                .bind(row.update_count)
-                .bind(&row.id)
-                .execute(&mut *tx)
                 .await
                 {
-                    Ok(outcome) if outcome.rows_affected() == 0 => tracing::warn!(
+                    Ok(0) => tracing::warn!(
                         task_id = %row.task_id,
                         event_id = %row.id,
                         track_id = row.track_id,
@@ -914,29 +1337,32 @@ impl RecordRepository {
                 }
                 continue;
             }
-            if let Err(err) = sqlx::query(
+            let binds: [BindValue; 19] = [
+                row.id.clone().into(),
+                row.task_id.clone().into(),
+                row.track_id.into(),
+                row.event_type.clone().into(),
+                row.class_name.clone().into(),
+                row.confidence.into(),
+                row.bbox_json.clone().into(),
+                row.entered_at.clone().into(),
+                row.left_at.clone().into(),
+                row.duration_ms.into(),
+                row.confidence.into(),
+                row.avg_confidence.into(),
+                row.update_count.into(),
+                row.model_id.clone().into(),
+                row.model_version.clone().into(),
+                row.modality.clone().into(),
+                row.backend.clone().into(),
+                row.output_kind.clone().into(),
+                row.models.clone().into(),
+            ];
+            if let Err(err) = crate::backend::write_row(
+                &mut tx,
                 "INSERT INTO detection_events (id, task_id, track_id, event_type, class_name, confidence, box, entered_at, left_at, duration_ms, max_confidence, avg_confidence, update_count, model_id, model_version, modality, backend, output_kind, models) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                &binds,
             )
-            .bind(&row.id)
-            .bind(&row.task_id)
-            .bind(row.track_id)
-            .bind(&row.event_type)
-            .bind(&row.class_name)
-            .bind(row.confidence)
-            .bind(&row.bbox_json)
-            .bind(&row.entered_at)
-            .bind(&row.left_at)
-            .bind(row.duration_ms)
-            .bind(row.confidence)
-            .bind(row.avg_confidence)
-            .bind(row.update_count)
-            .bind(&row.model_id)
-            .bind(&row.model_version)
-            .bind(&row.modality)
-            .bind(&row.backend)
-            .bind(&row.output_kind)
-            .bind(&row.models)
-            .execute(&mut *tx)
             .await
             {
                 tracing::warn!(
@@ -970,12 +1396,10 @@ impl RecordRepository {
                 let sql = format!(
                     "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE task_id = ? AND {column} IS NOT NULL AND {column} < ? LIMIT 5000)"
                 );
-                let result = sqlx::query(&sql)
-                    .bind(task_id)
-                    .bind(cutoff)
-                    .execute(&self.pool)
+                let affected = self
+                    .pool
+                    .execute(&sql, &[task_id.into(), cutoff.into()])
                     .await?;
-                let affected = result.rows_affected();
                 deleted += affected;
                 if affected == 0 {
                     break;
@@ -985,17 +1409,21 @@ impl RecordRepository {
         Ok(deleted)
     }
 
-    /// 查询优化与增量回收。
+    /// 查询优化与增量回收（SQLite 专属）。
     ///
     /// 两者都是显式 best-effort：`PRAGMA optimize` 只影响后续查询计划，
     /// `incremental_vacuum` 仅在启用 `auto_vacuum=INCREMENTAL` 的库上有效；
     /// 失败不影响数据正确性，也不该让保洁流程报错，因此这里吞错仅记录日志。
+    /// PostgreSQL 由 autovacuum 维护，这里直接返回。
     pub async fn optimize(&self) {
-        if let Err(err) = sqlx::query("PRAGMA optimize").execute(&self.pool).await {
+        let Ok(pool) = self.pool.as_sqlite() else {
+            return;
+        };
+        if let Err(err) = sqlx::query("PRAGMA optimize").execute(pool).await {
             tracing::debug!("[DB] PRAGMA optimize 失败（忽略）: {err}");
         }
         if let Err(err) = sqlx::query("PRAGMA incremental_vacuum(512)")
-            .execute(&self.pool)
+            .execute(pool)
             .await
         {
             tracing::debug!("[DB] PRAGMA incremental_vacuum 失败（忽略）: {err}");
@@ -1003,13 +1431,12 @@ impl RecordRepository {
     }
 
     pub async fn recent_records(&self, task_id: &str, limit: i64) -> sqlx::Result<Vec<RecordRow>> {
-        sqlx::query_as::<_, RecordRow>(
-            "SELECT * FROM detection_records WHERE task_id = ? ORDER BY detected_at DESC LIMIT ?",
-        )
-        .bind(task_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
+        self.pool
+            .fetch_all_as(
+                "SELECT * FROM detection_records WHERE task_id = ? ORDER BY detected_at DESC LIMIT ?",
+                &[task_id.into(), limit.into()],
+            )
+            .await
     }
 
     pub async fn records_between(
@@ -1018,14 +1445,12 @@ impl RecordRepository {
         start: &str,
         end: &str,
     ) -> sqlx::Result<Vec<RecordRow>> {
-        sqlx::query_as::<_, RecordRow>(
-            "SELECT * FROM detection_records WHERE task_id = ? AND detected_at >= ? AND detected_at <= ? ORDER BY detected_at ASC",
-        )
-        .bind(task_id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(&self.pool)
-        .await
+        self.pool
+            .fetch_all_as(
+                "SELECT * FROM detection_records WHERE task_id = ? AND detected_at >= ? AND detected_at <= ? ORDER BY detected_at ASC",
+                &[task_id.into(), start.into(), end.into()],
+            )
+            .await
     }
 
     pub async fn records_page(
@@ -1045,17 +1470,16 @@ impl RecordRepository {
             " ORDER BY detected_at {direction} LIMIT ? OFFSET ?"
         ));
 
-        let mut q = sqlx::query_as::<_, RecordRow>(&sql).bind(task_id);
+        let mut binds: Vec<BindValue> = vec![task_id.into()];
         if let Some(v) = query.start_time {
-            q = q.bind(v.replace('T', " "));
+            binds.push(v.replace('T', " ").into());
         }
         if let Some(v) = query.end_time {
-            q = q.bind(v.replace('T', " "));
+            binds.push(v.replace('T', " ").into());
         }
-        q.bind(query.limit)
-            .bind(query.skip)
-            .fetch_all(&self.pool)
-            .await
+        binds.push(query.limit.into());
+        binds.push(query.skip.into());
+        self.pool.fetch_all_as(&sql, &binds).await
     }
 
     pub async fn events_page(
@@ -1099,26 +1523,29 @@ impl RecordRepository {
             " ORDER BY entered_at {direction} LIMIT ? OFFSET ?"
         ));
 
-        let mut q = sqlx::query_as::<_, EventRow>(&sql).bind(task_id);
-        let mut count_q = sqlx::query_scalar::<_, i64>(&count_sql).bind(task_id);
+        let mut binds: Vec<BindValue> = vec![task_id.into()];
+        let mut count_binds: Vec<BindValue> = vec![task_id.into()];
         if let Some(at) = query.at_time {
-            q = q.bind(at);
-            count_q = count_q.bind(at);
+            binds.push(at.into());
+            count_binds.push(at.into());
         }
         if let Some(v) = type_bind {
-            q = q.bind(v);
-            count_q = count_q.bind(v);
+            binds.push(v.into());
+            count_binds.push(v.into());
         }
         if let Some(v) = query.class_name {
-            q = q.bind(v);
-            count_q = count_q.bind(v);
+            binds.push(v.into());
+            count_binds.push(v.into());
         }
-        let rows = q
-            .bind(query.limit)
-            .bind(query.skip)
-            .fetch_all(&self.pool)
-            .await?;
-        let total = count_q.fetch_one(&self.pool).await.unwrap_or(0);
+        binds.push(query.limit.into());
+        binds.push(query.skip.into());
+
+        let rows = self.pool.fetch_all_as::<EventRow>(&sql, &binds).await?;
+        let total = self
+            .pool
+            .fetch_one_scalar::<i64>(&count_sql, &count_binds)
+            .await
+            .unwrap_or(0);
         Ok((total, rows))
     }
 
@@ -1131,13 +1558,19 @@ impl RecordRepository {
         task_id: &str,
         at_time: Option<&str>,
     ) -> sqlx::Result<(Vec<(String, i64, i64, f64)>, i64, i64)> {
+        // PostgreSQL 的 SUM(bigint) 返回 NUMERIC，需显式转回 BIGINT 才能映射 i64。
+        let sum_cast = if self.pool.is_postgres() {
+            "::BIGINT"
+        } else {
+            ""
+        };
         let time_filter = if at_time.is_some() {
             " AND entered_at <= ?"
         } else {
             ""
         };
         let stats_sql = format!(
-            "SELECT class_name, COUNT(*), COALESCE(SUM(duration_ms), 0), COALESCE(SUM(avg_confidence), 0) FROM detection_events WHERE task_id = ?{time_filter} GROUP BY class_name"
+            "SELECT class_name, COUNT(*), COALESCE(SUM(duration_ms), 0){sum_cast}, COALESCE(SUM(avg_confidence), 0) FROM detection_events WHERE task_id = ?{time_filter} GROUP BY class_name"
         );
         let total_sql =
             format!("SELECT COUNT(*) FROM detection_events WHERE task_id = ?{time_filter}");
@@ -1150,35 +1583,47 @@ impl RecordRepository {
                 .to_string()
         };
 
-        let mut stats_q = sqlx::query_as::<_, (String, i64, i64, f64)>(&stats_sql).bind(task_id);
-        let mut total_q = sqlx::query_scalar::<_, i64>(&total_sql).bind(task_id);
-        let mut active_q = sqlx::query_scalar::<_, i64>(&active_sql).bind(task_id);
+        let mut stats_binds: Vec<BindValue> = vec![task_id.into()];
+        let mut total_binds: Vec<BindValue> = vec![task_id.into()];
+        let mut active_binds: Vec<BindValue> = vec![task_id.into()];
         if let Some(at) = at_time {
-            stats_q = stats_q.bind(at);
-            total_q = total_q.bind(at);
-            active_q = active_q.bind(at);
+            stats_binds.push(at.into());
+            total_binds.push(at.into());
+            active_binds.push(at.into());
         }
         if at_time.is_some() {
-            active_q = active_q.bind(at_time);
+            active_binds.push(at_time.into());
         }
 
-        let rows = stats_q.fetch_all(&self.pool).await?;
-        let total_targets = total_q.fetch_one(&self.pool).await.unwrap_or(0);
-        let active_targets = active_q.fetch_one(&self.pool).await.unwrap_or(0);
+        let rows = self
+            .pool
+            .fetch_all_as::<(String, i64, i64, f64)>(&stats_sql, &stats_binds)
+            .await?;
+        let total_targets = self
+            .pool
+            .fetch_one_scalar::<i64>(&total_sql, &total_binds)
+            .await
+            .unwrap_or(0);
+        let active_targets = self
+            .pool
+            .fetch_one_scalar::<i64>(&active_sql, &active_binds)
+            .await
+            .unwrap_or(0);
         Ok((rows, total_targets, active_targets))
     }
 
     pub async fn result_detections(&self, task_id: &str) -> sqlx::Result<Option<(String, String)>> {
-        sqlx::query_as("SELECT id, detections FROM results WHERE task_id = ?")
-            .bind(task_id)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_as(
+                "SELECT id, detections FROM results WHERE task_id = ?",
+                &[task_id.into()],
+            )
             .await
     }
 
     pub async fn delete_result(&self, task_id: &str) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM results WHERE task_id = ?")
-            .bind(task_id)
-            .execute(&self.pool)
+        self.pool
+            .execute("DELETE FROM results WHERE task_id = ?", &[task_id.into()])
             .await?;
         Ok(())
     }
@@ -1190,29 +1635,37 @@ impl RecordRepository {
         detections_json: &str,
         created_at: &str,
     ) -> sqlx::Result<()> {
-        let existing: Option<(String,)> =
-            sqlx::query_as("SELECT id FROM results WHERE task_id = ?")
-                .bind(task_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        if let Some((id,)) = existing {
-            sqlx::query(
-                "UPDATE results SET result_path = ?, detections = ?, created_at = ? WHERE id = ?",
+        let existing = self
+            .pool
+            .fetch_optional_scalar::<String>(
+                "SELECT id FROM results WHERE task_id = ?",
+                &[task_id.into()],
             )
-            .bind(result_path)
-            .bind(detections_json)
-            .bind(created_at)
-            .bind(id)
-            .execute(&self.pool)
             .await?;
+        if let Some(id) = existing {
+            self.pool
+                .execute(
+                    "UPDATE results SET result_path = ?, detections = ?, created_at = ? WHERE id = ?",
+                    &[
+                        result_path.into(),
+                        detections_json.into(),
+                        created_at.into(),
+                        id.into(),
+                    ],
+                )
+                .await?;
         } else {
-            sqlx::query("INSERT INTO results (id, task_id, result_path, detections, created_at) VALUES (?, ?, ?, ?, ?)")
-                .bind(uuid::Uuid::new_v4().to_string())
-                .bind(task_id)
-                .bind(result_path)
-                .bind(detections_json)
-                .bind(created_at)
-                .execute(&self.pool)
+            self.pool
+                .execute(
+                    "INSERT INTO results (id, task_id, result_path, detections, created_at) VALUES (?, ?, ?, ?, ?)",
+                    &[
+                        uuid::Uuid::new_v4().to_string().into(),
+                        task_id.into(),
+                        result_path.into(),
+                        detections_json.into(),
+                        created_at.into(),
+                    ],
+                )
                 .await?;
         }
         Ok(())
@@ -1221,25 +1674,31 @@ impl RecordRepository {
 
 #[derive(Clone)]
 pub struct UserRepository {
-    pool: SqlitePool,
+    pool: RepoPool,
 }
 
 impl UserRepository {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
     }
 
     pub async fn find_by_username(&self, username: &str) -> sqlx::Result<Option<UserRow>> {
-        sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE username = ?")
-            .bind(username)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_as("SELECT * FROM users WHERE username = ?", &[username.into()])
             .await
     }
 
     pub async fn find_by_id(&self, id: &str) -> sqlx::Result<Option<UserRow>> {
-        sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
+        self.pool
+            .fetch_optional_as("SELECT * FROM users WHERE id = ?", &[id.into()])
             .await
     }
 
@@ -1250,28 +1709,142 @@ impl UserRepository {
         password_hash: &str,
         created_at: &str,
     ) -> sqlx::Result<()> {
-        sqlx::query(
-            "INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(username)
-        .bind(password_hash)
-        .bind(created_at)
-        .execute(&self.pool)
-        .await?;
+        self.pool
+            .execute(
+                "INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                &[
+                    id.into(),
+                    username.into(),
+                    password_hash.into(),
+                    created_at.into(),
+                ],
+            )
+            .await?;
         Ok(())
+    }
+
+    /// 更新用户的组织归属与角色集合（逗号分隔角色代码）。
+    ///
+    /// 角色/组织都在同一行上，单条 UPDATE 完成；返回受影响行数为 0 时不报错，
+    /// 由调用方按需判断用户是否存在。
+    pub async fn update_access(
+        &self,
+        user_id: &str,
+        org_id: &str,
+        roles: &str,
+    ) -> sqlx::Result<()> {
+        self.pool
+            .execute(
+                "UPDATE users SET org_id = ?, roles = ? WHERE id = ?",
+                &[org_id.into(), roles.into(), user_id.into()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 分页列出用户（按创建时间升序），供组织/角色管理页使用。
+    pub async fn list_users(&self, limit: i64, offset: i64) -> sqlx::Result<Vec<UserRow>> {
+        self.pool
+            .fetch_all_as(
+                "SELECT * FROM users ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?",
+                &[limit.into(), offset.into()],
+            )
+            .await
     }
 
     /// 用户总数；供首启管理员初始化判断“库是否为空”。
     pub async fn count_all(&self) -> sqlx::Result<i64> {
-        sqlx::query_scalar("SELECT COUNT(*) FROM users")
-            .fetch_one(&self.pool)
+        self.pool
+            .fetch_one_scalar("SELECT COUNT(*) FROM users", &[])
             .await
     }
 
     /// 是否还没有任何用户。语义等同于 `count_all() == 0`，单独暴露避免接口层写计数比较。
     pub async fn is_empty(&self) -> sqlx::Result<bool> {
         Ok(self.count_all().await? == 0)
+    }
+}
+
+/// 组织树仓储：只做持久化，树的环校验/深度限制由服务端负责。
+#[derive(Clone)]
+pub struct OrgRepository {
+    pool: RepoPool,
+}
+
+impl OrgRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self {
+            pool: RepoPool::Sqlite(pool),
+        }
+    }
+
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
+    }
+
+    /// 全部组织节点，按 id 升序；调用方自行组装树。
+    pub async fn list(&self) -> sqlx::Result<Vec<OrgRow>> {
+        self.pool
+            .fetch_all_as(
+                "SELECT id, name, parent_id, tenant_id, created_at FROM organizations ORDER BY id ASC",
+                &[],
+            )
+            .await
+    }
+
+    pub async fn get(&self, id: &str) -> sqlx::Result<Option<OrgRow>> {
+        self.pool
+            .fetch_optional_as(
+                "SELECT id, name, parent_id, tenant_id, created_at FROM organizations WHERE id = ?",
+                &[id.into()],
+            )
+            .await
+    }
+
+    /// 插入或整行覆盖；`created_at` 只在首次插入时写入，更新时保留原值。
+    pub async fn upsert(&self, org: &OrgRow) -> sqlx::Result<()> {
+        self.pool
+            .execute(
+                "INSERT INTO organizations (id, name, parent_id, tenant_id, created_at) \
+                 VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, \
+                 parent_id = excluded.parent_id, tenant_id = excluded.tenant_id",
+                &[
+                    org.id.clone().into(),
+                    org.name.clone().into(),
+                    org.parent_id.clone().into(),
+                    org.tenant_id.clone().into(),
+                    org.created_at.clone().into(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 删除组织；存在子节点时返回错误而不是静默失败。
+    ///
+    /// 返回 `Ok(false)` 表示节点不存在；有子节点时返回
+    /// `sqlx::Error::Protocol`，调用方应先把子节点移走或拒绝操作。
+    pub async fn delete(&self, id: &str) -> sqlx::Result<bool> {
+        let children = self
+            .pool
+            .fetch_one_scalar::<i64>(
+                "SELECT COUNT(*) FROM organizations WHERE parent_id = ?",
+                &[id.into()],
+            )
+            .await?;
+        if children > 0 {
+            return Err(sqlx::Error::Protocol(
+                "组织存在子节点，拒绝删除（请先移动或删除子节点）".to_string(),
+            ));
+        }
+        let affected = self
+            .pool
+            .execute("DELETE FROM organizations WHERE id = ?", &[id.into()])
+            .await?;
+        Ok(affected > 0)
     }
 }
 
@@ -1327,6 +1900,8 @@ mod tests {
                 description: "",
                 detection_config: "{}",
                 use_gpu: 0,
+                org_id: "",
+                tenant_id: "",
                 created_at: NOW,
             })
             .await
@@ -1735,5 +2310,436 @@ mod tests {
         let row = repo.find("t1").await.expect("查询").expect("任务存在");
         assert_eq!(row.status, "running", "热更不得改变任务状态");
         assert!(row.detection_config.contains("0.7"));
+    }
+
+    #[tokio::test]
+    async fn from_database_sqlite_matches_new() {
+        let (_dir, pool) = temp_pool().await;
+        seed_user(&pool).await;
+        seed_model(&pool, "m1").await;
+        seed_task(&pool, "t1").await;
+        let repo = TaskRepository::from_database(Database::Sqlite(pool));
+        assert_eq!(
+            repo.find("t1").await.expect("查询任务").unwrap().status,
+            "creating"
+        );
+        assert_eq!(repo.count_active().await.expect("活跃数"), 0);
+    }
+
+    fn rule_record<'a>(id: &'a str, name: &'a str, enabled: bool, json: &'a str) -> RuleRecord<'a> {
+        RuleRecord {
+            id,
+            name,
+            enabled,
+            config_json: json,
+        }
+    }
+
+    fn alert_record(id: &str, status: &str, task_id: &str, updated_at_ms: i64) -> AlertRecord {
+        AlertRecord {
+            id: id.to_string(),
+            dedupe_key: format!("r1|{task_id}|fire"),
+            rule_id: "r1".to_string(),
+            task_id: task_id.to_string(),
+            severity: "warning".to_string(),
+            status: status.to_string(),
+            created_at_ms: updated_at_ms,
+            updated_at_ms,
+            escalation_level: 0,
+            hit_count: 1,
+            evidence_json: "[\"track=1 class=fire\"]".to_string(),
+            acked_by: String::new(),
+            resolved_at_ms: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn rule_crud_and_enabled_filter() {
+        let (_dir, pool) = temp_pool().await;
+        let repo = RuleRepository::new(pool);
+
+        repo.upsert(&rule_record("r1", "火焰", true, r#"{"id":"r1"}"#))
+            .await
+            .expect("写入规则 r1");
+        repo.upsert(&rule_record("r2", "烟雾", false, r#"{"id":"r2"}"#))
+            .await
+            .expect("写入规则 r2");
+
+        let all = repo.list(false).await.expect("列出全部规则");
+        assert_eq!(all.len(), 2);
+        let enabled = repo.list(true).await.expect("列出启用规则");
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].id, "r1");
+        assert_eq!(enabled[0].enabled, 1);
+
+        // 覆盖更新：名称与开关生效，created_at 保留首值。
+        let created_at = repo.get("r1").await.expect("读取规则").unwrap().created_at;
+        repo.upsert(&rule_record("r1", "火焰-新", false, r#"{"id":"r1","v":2}"#))
+            .await
+            .expect("覆盖规则 r1");
+        let updated = repo.get("r1").await.expect("读取规则").unwrap();
+        assert_eq!(updated.name, "火焰-新");
+        assert_eq!(updated.enabled, 0);
+        assert_eq!(updated.created_at, created_at, "created_at 不应被覆盖");
+        assert!(updated.config_json.contains("\"v\":2"));
+        assert!(repo.list(true).await.expect("启用规则").is_empty());
+
+        assert_eq!(repo.delete("r1").await.expect("删除规则"), 1);
+        assert_eq!(repo.delete("r1").await.expect("重复删除"), 0);
+        assert!(repo.get("r1").await.expect("读取已删除规则").is_none());
+    }
+
+    #[tokio::test]
+    async fn alert_crud_filters_pagination_and_purge() {
+        let (_dir, pool) = temp_pool().await;
+        let repo = AlertRepository::new(pool);
+
+        repo.insert(&alert_record("a1", "new", "t1", 1_000))
+            .await
+            .expect("写入告警 a1");
+        // 主键冲突必须报错，避免调用方误用 insert 做去重覆盖。
+        assert!(repo
+            .insert(&alert_record("a1", "new", "t1", 2_000))
+            .await
+            .is_err());
+
+        let mut a2 = alert_record("a2", "acked", "t2", 2_000);
+        a2.acked_by = "alice".into();
+        repo.insert(&a2).await.expect("写入告警 a2");
+        repo.insert(&alert_record("a3", "resolved", "t1", 3_000))
+            .await
+            .expect("写入告警 a3");
+
+        // 按任务 + 状态过滤，分页总数不受 limit 影响。
+        let (total, rows) = repo
+            .list(None, Some("t1"), 10, 0)
+            .await
+            .expect("按任务过滤");
+        assert_eq!(total, 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "a3", "按更新时间倒序");
+        let (total, rows) = repo
+            .list(Some("new"), None, 10, 0)
+            .await
+            .expect("按状态过滤");
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].id, "a1");
+
+        let (total, page) = repo.list(None, None, 1, 1).await.expect("分页");
+        assert_eq!(total, 3);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, "a2");
+
+        // 状态流转。
+        let (_, read) = repo
+            .list(Some("acked"), None, 10, 0)
+            .await
+            .expect("读取已认领");
+        assert_eq!(read[0].acked_by, "alice");
+        assert_eq!(
+            repo.update_status("a1", "investigating", "bob", 0, 1_500)
+                .await
+                .expect("更新状态"),
+            1
+        );
+        let a1 = repo.get("a1").await.expect("读取 a1").unwrap();
+        assert_eq!(a1.status, "investigating");
+        assert_eq!(a1.acked_by, "bob");
+        assert_eq!(a1.resolved_at_ms, 0);
+        assert_eq!(
+            repo.update_status("missing", "acked", "", 0, 0)
+                .await
+                .expect("更新缺失告警"),
+            0
+        );
+
+        // upsert 覆盖：hit_count 与证据随合并更新。
+        let mut merged = alert_record("a1", "new", "t1", 5_000);
+        merged.hit_count = 4;
+        merged.evidence_json = "[\"track=1\",\"track=2\"]".into();
+        repo.upsert(&merged).await.expect("覆盖告警 a1");
+        let a1 = repo.get("a1").await.expect("读取 a1").unwrap();
+        assert_eq!(a1.hit_count, 4);
+        assert_eq!(a1.created_at_ms, 1_000, "created_at 不应被覆盖");
+        assert!(a1.evidence_json.contains("track=2"));
+
+        // 清理：只删创建时间早于截止点的行。
+        assert_eq!(repo.purge_before(2_500).await.expect("清理告警"), 2);
+        let (total, _) = repo.list(None, None, 10, 0).await.expect("清理后查询");
+        assert_eq!(total, 1);
+        assert!(repo.get("a3").await.expect("读取 a3").is_some());
+    }
+
+    #[tokio::test]
+    async fn user_defaults_and_access_update() {
+        let (_dir, pool) = temp_pool().await;
+        let repo = UserRepository::new(pool);
+        repo.insert("u1", "alice", "hash", NOW)
+            .await
+            .expect("创建用户");
+        let row = repo
+            .find_by_id("u1")
+            .await
+            .expect("查询")
+            .expect("用户存在");
+        assert_eq!(row.org_id, "", "新用户默认无组织");
+        assert_eq!(row.roles, "system_admin", "旧库/新用户默认不锁死");
+
+        repo.update_access("u1", "org-1", "system_admin,auditor")
+            .await
+            .expect("更新组织与角色");
+        let row = repo
+            .find_by_id("u1")
+            .await
+            .expect("查询")
+            .expect("用户存在");
+        assert_eq!(row.org_id, "org-1");
+        assert_eq!(row.roles, "system_admin,auditor");
+
+        repo.insert("u2", "bob", "hash", "2026-01-02 08:00:00")
+            .await
+            .expect("创建用户");
+        let all = repo.list_users(10, 0).await.expect("列出用户");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, "u1", "按创建时间升序");
+        let page = repo.list_users(1, 1).await.expect("分页列出用户");
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, "u2");
+    }
+
+    #[tokio::test]
+    async fn org_crud_and_delete_protection() {
+        let (_dir, pool) = temp_pool().await;
+        let repo = OrgRepository::new(pool);
+        let org = |id: &str, name: &str, parent: &str, created: &str| OrgRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            parent_id: parent.to_string(),
+            tenant_id: String::new(),
+            created_at: created.to_string(),
+        };
+        repo.upsert(&org("root", "总部", "", NOW))
+            .await
+            .expect("写入根组织");
+        repo.upsert(&org("child", "分部", "root", NOW))
+            .await
+            .expect("写入子组织");
+
+        let all = repo.list().await.expect("列出组织");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, "child");
+        assert_eq!(
+            repo.get("root").await.expect("读取组织").unwrap().name,
+            "总部"
+        );
+        assert!(repo.get("missing").await.expect("读取缺失").is_none());
+
+        // 覆盖更新名称，created_at 保留首值。
+        repo.upsert(&org("root", "总部-新", "", "2026-02-02 08:00:00"))
+            .await
+            .expect("更新根组织");
+        let root = repo.get("root").await.expect("读取根组织").unwrap();
+        assert_eq!(root.name, "总部-新");
+        assert_eq!(root.created_at, NOW, "created_at 不应被覆盖");
+
+        // 有子节点时拒绝删除。
+        assert!(repo.delete("root").await.is_err(), "存在子节点必须报错");
+        assert!(repo.delete("child").await.expect("删除子组织"));
+        assert!(!repo.delete("child").await.expect("重复删除返回 false"));
+        assert!(repo.delete("root").await.expect("子节点移除后可删除"));
+    }
+
+    async fn seed_task_with_org(pool: &SqlitePool, id: &str, org_id: &str) {
+        TaskRepository::new(pool.clone())
+            .insert_task(&NewTask {
+                id,
+                user_id: "u1",
+                name: id,
+                task_type: "stream",
+                input_types: "rgb",
+                source_type: "rtsp",
+                description: "",
+                detection_config: "{}",
+                use_gpu: 0,
+                org_id,
+                tenant_id: "tenant-1",
+                created_at: NOW,
+            })
+            .await
+            .expect("创建任务");
+    }
+
+    #[tokio::test]
+    async fn task_filter_org_ids_narrows_listing() {
+        let (_dir, pool) = temp_pool().await;
+        seed_user(&pool).await;
+        seed_task_with_org(&pool, "t1", "o1").await;
+        seed_task_with_org(&pool, "t2", "o2").await;
+        seed_task_with_org(&pool, "t3", "").await;
+        let repo = TaskRepository::new(pool);
+
+        let ids = |rows: Vec<TaskRow>| {
+            let mut ids: Vec<String> = rows.into_iter().map(|row| row.id).collect();
+            ids.sort();
+            ids
+        };
+
+        let (total, rows) = repo
+            .list_tasks("u1", &TaskFilter::default(), 0, 10)
+            .await
+            .expect("不限制组织");
+        assert_eq!(total, 3);
+        assert_eq!(ids(rows), vec!["t1", "t2", "t3"]);
+
+        let (total, rows) = repo
+            .list_tasks(
+                "u1",
+                &TaskFilter {
+                    org_ids: Some(vec!["o1".to_string()]),
+                    ..Default::default()
+                },
+                0,
+                10,
+            )
+            .await
+            .expect("单组织过滤");
+        assert_eq!(total, 1);
+        assert_eq!(ids(rows), vec!["t1"]);
+
+        let (total, rows) = repo
+            .list_tasks(
+                "u1",
+                &TaskFilter {
+                    org_ids: Some(vec!["o1".to_string(), "o2".to_string()]),
+                    ..Default::default()
+                },
+                0,
+                10,
+            )
+            .await
+            .expect("多组织过滤");
+        assert_eq!(total, 2);
+        assert_eq!(ids(rows), vec!["t1", "t2"]);
+
+        let (total, rows) = repo
+            .list_tasks(
+                "u1",
+                &TaskFilter {
+                    org_ids: Some(Vec::new()),
+                    ..Default::default()
+                },
+                0,
+                10,
+            )
+            .await
+            .expect("空组织过滤");
+        assert_eq!(total, 1);
+        assert_eq!(ids(rows), vec!["t3"]);
+
+        // insert_task 的 org/tenant 必须落库。
+        let row = repo.find("t1").await.expect("查询").expect("任务存在");
+        assert_eq!(row.org_id, "o1");
+        assert_eq!(row.tenant_id, "tenant-1");
+    }
+
+    #[tokio::test]
+    async fn claim_session_cas_semantics() {
+        let (_dir, pool) = temp_pool().await;
+        seed_user(&pool).await;
+        seed_task(&pool, "t1").await;
+        let repo = TaskRepository::new(pool);
+
+        assert!(repo.session_owner("t1").await.expect("读取归属").is_none());
+        assert!(repo
+            .claim_session("t1", "worker-a", "s1")
+            .await
+            .expect("首次抢占"));
+        assert_eq!(
+            repo.session_owner("t1").await.expect("读取归属"),
+            Some("worker-a".to_string())
+        );
+
+        // 他人抢占失败，不改变持有者。
+        assert!(!repo
+            .claim_session("t1", "worker-b", "s2")
+            .await
+            .expect("他人抢占"));
+        assert_eq!(
+            repo.session_owner("t1").await.expect("读取归属"),
+            Some("worker-a".to_string())
+        );
+
+        // 同一 owner 重复抢占成功（续存重入）。
+        assert!(repo
+            .claim_session("t1", "worker-a", "s1b")
+            .await
+            .expect("同主重入"));
+        let row = repo.find("t1").await.expect("查询").expect("任务存在");
+        assert_eq!(row.session_id, "s1b");
+
+        // 非持有者释放无效。
+        repo.release_session("t1", "worker-b")
+            .await
+            .expect("他人释放");
+        assert_eq!(
+            repo.session_owner("t1").await.expect("读取归属"),
+            Some("worker-a".to_string())
+        );
+        repo.release_session("t1", "worker-a")
+            .await
+            .expect("持有者释放");
+        assert!(repo.session_owner("t1").await.expect("读取归属").is_none());
+        assert!(repo
+            .claim_session("t1", "worker-b", "s2")
+            .await
+            .expect("释放后可重新抢占"));
+    }
+
+    #[tokio::test]
+    async fn claim_session_missing_task_is_safe() {
+        let (_dir, pool) = temp_pool().await;
+        let repo = TaskRepository::new(pool);
+        assert!(!repo
+            .claim_session("missing", "worker", "s1")
+            .await
+            .expect("抢占缺失任务"));
+        assert!(repo
+            .session_owner("missing")
+            .await
+            .expect("读取缺失任务归属")
+            .is_none());
+        repo.release_session("missing", "worker")
+            .await
+            .expect("释放缺失任务不报错");
+    }
+
+    #[tokio::test]
+    async fn org_filter_combines_with_status() {
+        let (_dir, pool) = temp_pool().await;
+        seed_user(&pool).await;
+        seed_task_with_org(&pool, "t1", "o1").await;
+        seed_task_with_org(&pool, "t2", "o2").await;
+        let repo = TaskRepository::new(pool);
+        repo.mark_file_running("t1", NOW).await.expect("标记运行");
+
+        let filter = TaskFilter {
+            status: Some("running".to_string()),
+            org_ids: Some(vec!["o1".to_string()]),
+            ..Default::default()
+        };
+        let (total, rows) = repo
+            .list_tasks("u1", &filter, 0, 10)
+            .await
+            .expect("组合过滤");
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].id, "t1");
+
+        let empty = TaskFilter {
+            status: Some("completed".to_string()),
+            org_ids: Some(vec!["o1".to_string()]),
+            ..Default::default()
+        };
+        let (total, _) = repo.list_tasks("u1", &empty, 0, 10).await.expect("无命中");
+        assert_eq!(total, 0);
     }
 }

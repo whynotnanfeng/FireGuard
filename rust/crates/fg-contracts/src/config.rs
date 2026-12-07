@@ -128,7 +128,8 @@ pub struct Config {
     pub default_threshold: f64,
     /// GPU 自动启用：只要运行时与显卡可用就用 GPU，不依赖任务里的勾选。
     pub gpu_auto: bool,
-    /// 是否同时录制原始（未标注）HLS。关闭可显著降低磁盘写入。
+    /// 视频流观看通道默认开启；显式设为 `false` 关闭原始 HLS 录制。
+    /// 标注通道不受该开关影响，当前默认 false 表示只录标注流。
     pub record_raw_hls: bool,
 }
 

@@ -134,6 +134,8 @@ impl EventPayload {
 }
 
 /// 任务状态机取值，与 API/数据库保持一致。
+///
+/// `Deleted` 只用于任务删除后的 WS 通知（前端据此关闭监控页），不写入数据库。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
@@ -144,6 +146,7 @@ pub enum TaskStatus {
     Completed,
     Failed,
     Exception,
+    Deleted,
 }
 
 /// 任务状态变更事件。
@@ -156,6 +159,23 @@ pub struct TaskStatusEvent {
     /// 面向用户的补充说明（失败原因等）；不得包含堆栈或密钥。
     #[serde(default)]
     pub message: Option<String>,
+    /// 原始 WS 消息类型。本地链路里 `type` 并不总等于状态值
+    /// （无流会话时固定为 `status`），跨进程还原必须保留原值，
+    /// 否则前端 `switch(message.type)` 会落到不同分支。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_type: Option<String>,
+    /// 服务端 UTC epoch 毫秒，供前端校准时钟。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_time: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hls_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotated_hls_url: Option<String>,
+    /// `raw` 表示前端自己叠框，`annotated` 表示画面已烧框。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc_url: Option<String>,
 }
 
 /// 任务检测结果事件。
@@ -169,6 +189,68 @@ pub struct TaskDetectionEvent {
     #[serde(default)]
     #[schemars(with = "Vec<serde_json::Value>")]
     pub outputs: Vec<InferenceOutput>,
+    /// 实时检测帧批次：WS `detection` 消息里的 `batch` 原样承载。
+    ///
+    /// `outputs` 面向落库/溯源，`batch` 面向实时画面叠加；两者可以只填其一。
+    #[serde(default)]
+    pub batch: Vec<DetectionFrame>,
+}
+
+/// 实时检测帧，字段与 WS `detection` 消息的 `batch` 元素一一对应。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DetectionFrame {
+    /// 会话内媒体时间（秒），前端用它对齐画面与检测框。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<f64>,
+    /// 绝对时间（UTC epoch 毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_pts_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_pts_ms: Option<i64>,
+    /// 框坐标系对应的采集分辨率，前端按它把框缩放到实际视频尺寸。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_height: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_clock: Option<f64>,
+    /// 即使没有目标也保留空数组：前端靠它判断检测链路存活。
+    #[serde(default)]
+    pub boxes: Vec<DetectionBox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_history: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<String>,
+}
+
+/// 画面叠加用的检测框（像素坐标，左上角 + 宽高）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DetectionBox {
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub w: f32,
+    #[serde(default)]
+    pub h: f32,
+    #[serde(default)]
+    pub conf: f32,
+    #[serde(default)]
+    pub label: String,
+    /// 跟踪器产出的目标 ID；未确认目标可以不携带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<u32>,
 }
 
 /// 任务时间线事件类别。

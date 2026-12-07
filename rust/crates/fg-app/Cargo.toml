@@ -12,13 +12,28 @@ fg-platform = { path = "../fg-platform" }
 fg-store = { path = "../fg-store" }
 fg-infer = { path = "../fg-infer" }
 fg-media = { path = "../fg-media" }
+# 中心版后端适配器：默认不编译任何 Redis/S3 客户端，按 feature 打开。
+fg-infra = { path = "../fg-infra", default-features = false }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 parking_lot = "0.12"
 rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
+
+[features]
+default = []
+# 中心版：Redis Streams 事件总线。
+redis-streams = ["fg-infra/redis-streams"]
+# 中心版：S3/MinIO 对象存储（URL 签发）。
+object-store = ["fg-infra/object-store"]
+# 中心版：PostgreSQL 仓储（透传 fg-store）。
+postgres = ["fg-store/postgres"]
+
+[dev-dependencies]
+tempfile = "3"

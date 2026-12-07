@@ -16,6 +16,12 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
+# 中心版可选后端：默认不编译，按 profile 打开 `postgres` feature。
+# 复用同一个 sqlx 依赖，通过 feature 转发开启 PostgreSQL 驱动，避免同一包被解析两次。
+[features]
+default = []
+postgres = ["sqlx/postgres", "sqlx/uuid", "sqlx/chrono"]
+
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
