@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, MutexGuard};
@@ -39,6 +40,40 @@ async fn gate() -> MutexGuard<'static, ()> {
 }
 
 const NOW: &str = "2026-01-01 00:00:00";
+
+/// 仅用于测试签名的 RSA 私钥（PKCS#8）；不得用于生产。
+const TEST_RSA_PRIVATE_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCoIc5l9LEbzeyW
+2PTYdv4jQ1NnihiRNatASWEQ/AuaOa0afrTHrGplCjhh7qPc0AnteHzJ+vnQhnA5
+IrMwuEkE1/ELbHbtOwO6K9vbQB4dxdquYLL3wFyoi809SKFeC866CTtIRys6P2IN
+f4xhDMFhgQqIDYush4aztW8rBz4cLx5Rl1iit4AzsyeCuGtw1sx9dus3paguB5pt
+D1JY3iB+klYxBrxcNC6M+Fq/fktLMTz697eRa1JJIThEHsFiZVkyRYNmnlc1C7XO
+TpjNPL8IVNYXIp2CM75w9+k57T6LGEG3uRC1yBa6gb00nyWKMmarm55tb8Ua0BiT
+k97KQ3KhAgMBAAECggEAAtCZE+TRjm4ncjw/jNG2Lhk0v+NPHLxAfxmou+fvr5/x
+qC5GS3WqoivWVzu6HNU9+06veSgKuhKMIFrBPlUxghjK7BvqDvf0V0/gFQw+YirO
+NH9BiSC8dGUYdS3pJ18iJtlxd4ObLh/CSJ38bSIGvqGyT1DkaB8B6BznIkS+EJWe
+6qm/ZoktqCgH11nfD1amBbO3zH43COq+ZHmElA8DHibEGThE67jMPpB9xEGapbBX
+T6kMCjJUA8TcIF6qstgk9S5YjfSt+eLDxPsq6jOaKYQ/ZCMC7fPjW06jhjbYc8ut
+eBQYAu4oc7Ohtd3TobpvzHdxWpVZDPAMx+EE0UzDaQKBgQDRXOWCTcvEPa5zS0u+
+Rg+RNrWXlr9R6rMt50XSH+iluao3sN9eKVX+2ZSxxyuTIyqIAhNpkE/JT0bSUip1
+36ZSe5Nm6Fpqjt4xiaNjs3WEIQOqHucqPetHdyMnp1MeAsttW3TQk6m27/dA4Txo
+pQdJ4c46ry/FyTsjjItnMsNKOQKBgQDNla+Es3SC+22wRJirDqJSYXZ6xGjh5LFR
+3Q9MswqmqcCK14Ych/WENEg8XsBX+te93gFzvEooy+sf2NzDKX/QTbCCtsVuvRWJ
+Oiyi7+myKRDu5+S3vp+2XTJxrPVpz3YdKhQbfxsCQMuBSz1yMOTMm3iPxDEDovKw
+20EyGF8LqQKBgQCjgGXoXjMM/ZK4jYwIe5R6tnwYd2zQX3cxGRVI5Qx+KEILngDC
++4siLO/X6pBYJzV25BAe98mnkFbht7NbPJ8aeVGDI2BBKXPSwgesvCDBYDsJZ3rm
+XVbaB+uXczARFuOhcrQGk9sNd9fjfkL8Ai1wAH1bDSdE0kNyHrdbj6Q92QKBgFtU
+FecDucy+WVom/xNuqtmiBno/asB/Ue6mH7fZCfBEFQ8Y87EVDRKwDy8SgKwU+WaV
+i1uY1/ELteYt9tSUSP2GpdVL0KWDRl/yAgZYQh8tcyJOziJ6goUHHfO1/EgHK9eE
+6+3TJ3J2ynEjtaZW5i2nG4XyiDuvVdUPcgUJIqARAoGBAI7Mk7bz3RGpguk3IPsm
+XFLZsBEQWsKCbL4Ui/JjmmtVTDowGZQIjtqIjNwIIUB6wYERaHDWo14SqN6KCHEt
+pdWZaq75FD5+dxzW6bN28rHZd5JuwCXgZsJlgxHV4en+h50WWT8P7XNdo5u+u3pO
+lx/2sVG0mBxllZcs8iKvbv9N
+-----END PRIVATE KEY-----"#;
+
+/// 与上面的测试私钥配对的公钥 JWKS（kid = `test-key`）。
+const TEST_JWKS_JSON: &str = r#"{"keys":[{"kty":"RSA","kid":"test-key","use":"sig","alg":"RS256","n":"qCHOZfSxG83sltj02Hb-I0NTZ4oYkTWrQElhEPwLmjmtGn60x6xqZQo4Ye6j3NAJ7Xh8yfr50IZwOSKzMLhJBNfxC2x27TsDuivb20AeHcXarmCy98BcqIvNPUihXgvOugk7SEcrOj9iDX-MYQzBYYEKiA2LrIeGs7VvKwc-HC8eUZdYoreAM7MngrhrcNbMfXbrN6WoLgeabQ9SWN4gfpJWMQa8XDQujPhav35LSzE8-ve3kWtSSSE4RB7BYmVZMkWDZp5XNQu1zk6YzTy_CFTWFyKdgjO-cPfpOe0-ixhBt7kQtcgWuoG9NJ8lijJmq5uebW_FGtAYk5PeykNyoQ","e":"AQAB"}]}"#;
+const TEST_KEY_ID: &str = "test-key";
 
 fn test_config(root: &Path) -> Config {
     std::env::set_var(
@@ -591,6 +626,12 @@ struct MockIdp {
 
 impl MockIdp {
     fn start(email: &str) -> Self {
+        Self::start_with_token(email, None)
+    }
+
+    /// `/token` 返回的 id_token 由共享槽位动态提供：测试在拿到 `/start` 下发的 nonce
+    /// 之后才写入签名好的 token，因此不能在启动 mock 时固定。
+    fn start_with_token(email: &str, id_token: Option<Arc<StdMutex<Option<String>>>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("绑定 mock IdP");
         listener.set_nonblocking(true).expect("设置非阻塞");
         let issuer = format!("http://{}", listener.local_addr().expect("本地地址"));
@@ -635,11 +676,24 @@ impl MockIdp {
                                 "authorization_endpoint": format!("{issuer_for_thread}/authorize"),
                                 "token_endpoint": format!("{issuer_for_thread}/token"),
                                 "userinfo_endpoint": format!("{issuer_for_thread}/userinfo"),
+                                "jwks_uri": format!("{issuer_for_thread}/jwks"),
                                 "token_endpoint_auth_methods_supported": ["client_secret_post"],
                             })
                             .to_string()
+                        } else if path.starts_with("/jwks") {
+                            TEST_JWKS_JSON.to_string()
                         } else if path.starts_with("/token") {
-                            json!({"access_token": "mock-access-token"}).to_string()
+                            let token = id_token.as_ref().and_then(|slot| {
+                                slot.lock().unwrap_or_else(|err| err.into_inner()).clone()
+                            });
+                            match token {
+                                Some(token) => json!({
+                                    "access_token": "mock-access-token",
+                                    "id_token": token,
+                                })
+                                .to_string(),
+                                None => json!({"access_token": "mock-access-token"}).to_string(),
+                            }
                         } else if path.starts_with("/userinfo") {
                             json!({
                                 "sub": "external-1",
@@ -722,6 +776,7 @@ async fn oidc_login_flow_against_mock_idp() {
         ("OIDC_CLIENT_SECRET", Some("fg-secret")),
         ("OIDC_REDIRECT_URI", Some("http://127.0.0.1/callback")),
         ("OIDC_AUTO_PROVISION", Some("1")),
+        ("OIDC_REQUIRE_ID_TOKEN", None),
     ]);
 
     // start：匿名拿到 302 与 state。
@@ -804,5 +859,224 @@ async fn oidc_login_flow_against_mock_idp() {
             .iter()
             .any(|entry| entry.action == "login" && entry.detail == "sso"),
         "SSO 登录必须写审计"
+    );
+}
+
+// ------------------------------------------------------- OIDC id_token 验签
+
+fn test_claims(issuer: &str, nonce: &str) -> Value {
+    let now = chrono::Utc::now().timestamp();
+    json!({
+        "iss": issuer,
+        "aud": "fg-client",
+        "sub": "external-1",
+        "email": "alice@example.com",
+        "preferred_username": "alice",
+        "nonce": nonce,
+        "iat": now,
+        "exp": now + 300,
+    })
+}
+
+fn sign_rs256(claims: &Value, kid: &str) -> String {
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(kid.to_string());
+    let key =
+        EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes()).expect("加载测试 RSA 私钥");
+    encode(&header, claims, &key).expect("签名 id_token")
+}
+
+fn sign_hs256(claims: &Value, kid: &str) -> String {
+    let mut header = Header::new(Algorithm::HS256);
+    header.kid = Some(kid.to_string());
+    let key = EncodingKey::from_secret(b"test-secret");
+    encode(&header, claims, &key).expect("签名 HS256 id_token")
+}
+
+fn tamper_signature(token: &str) -> String {
+    let mut parts: Vec<String> = token.split('.').map(str::to_string).collect();
+    if let Some(signature) = parts.get_mut(2) {
+        if let Some(last) = signature.pop() {
+            signature.push(if last == 'A' { 'B' } else { 'A' });
+        }
+    }
+    parts.join(".")
+}
+
+fn set_oidc_env(idp: &MockIdp, require_id_token: bool) -> EnvGuard {
+    EnvGuard::set(&[
+        ("OIDC_ISSUER", Some(idp.issuer.as_str())),
+        ("OIDC_CLIENT_ID", Some("fg-client")),
+        ("OIDC_CLIENT_SECRET", Some("fg-secret")),
+        ("OIDC_REDIRECT_URI", Some("http://127.0.0.1/callback")),
+        ("OIDC_AUTO_PROVISION", Some("1")),
+        (
+            "OIDC_REQUIRE_ID_TOKEN",
+            if require_id_token { Some("1") } else { None },
+        ),
+    ])
+}
+
+/// 发起 `/start` 并从 302 Location 中取出 state 与 nonce。
+async fn oidc_start_state_nonce(router: &Router) -> (String, String) {
+    let (status, headers, body) =
+        call(router, request("GET", "/api/auth/oidc/start", None, None)).await;
+    assert_eq!(status, StatusCode::FOUND, "{body}");
+    let location = headers
+        .get(header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .expect("缺少 Location")
+        .to_string();
+    let state = query_param(&location, "state").expect("缺少 state");
+    let nonce = query_param(&location, "nonce").expect("缺少 nonce");
+    (state, nonce)
+}
+
+async fn oidc_callback_with_state(router: &Router, state: &str) -> (StatusCode, String) {
+    let (status, _headers, body) = call(
+        router,
+        request(
+            "GET",
+            &format!("/api/auth/oidc/callback?code=abc&state={state}"),
+            None,
+            None,
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+/// 用 `build(issuer, nonce)` 生成 token，写入 mock 的 token 槽位并完成一次回调；
+/// 断言被 401 拒绝且错误码稳定。
+async fn rejected_login(
+    router: &Router,
+    idp: &MockIdp,
+    token_slot: &Arc<StdMutex<Option<String>>>,
+    build: impl FnOnce(&str, &str) -> String,
+) -> String {
+    let (state_param, nonce) = oidc_start_state_nonce(router).await;
+    *token_slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(build(&idp.issuer, &nonce));
+    let (status, body) = oidc_callback_with_state(router, &state_param).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("oidc_invalid_id_token"), "{body}");
+    body
+}
+
+#[tokio::test]
+async fn oidc_id_token_valid_login_uses_verified_claims() {
+    let _gate = gate().await;
+    ratelimit::install(RatelimitPolicy::disabled());
+    let (_dir, state) = new_state().await;
+    let router = build_router(state.clone());
+
+    let token_slot = Arc::new(StdMutex::new(None));
+    // userinfo 故意返回不同邮箱：身份必须来自已验签的 id_token。
+    let idp = MockIdp::start_with_token("userinfo@example.com", Some(token_slot.clone()));
+    let _env = set_oidc_env(&idp, false);
+
+    let (state_param, nonce) = oidc_start_state_nonce(&router).await;
+    let token = sign_rs256(&test_claims(&idp.issuer, &nonce), TEST_KEY_ID);
+    *token_slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(token);
+
+    let (status, body) = oidc_callback_with_state(&router, &state_param).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["result"], "sso");
+    assert_eq!(value["username"], "alice@example.com");
+    let local = value["access_token"].as_str().expect("缺少 access_token");
+    let local_claims = decode_token(local, &state.cfg.secret_key).expect("本地 token 可解析");
+    assert_eq!(local_claims.roles, vec!["viewer".to_string()]);
+}
+
+#[tokio::test]
+async fn oidc_id_token_rejects_invalid_tokens() {
+    let _gate = gate().await;
+    ratelimit::install(RatelimitPolicy::disabled());
+    let (_dir, state) = new_state().await;
+    let router = build_router(state.clone());
+
+    let token_slot = Arc::new(StdMutex::new(None));
+    let idp = MockIdp::start_with_token("userinfo@example.com", Some(token_slot.clone()));
+    let _env = set_oidc_env(&idp, false);
+
+    // 签名被篡改。
+    rejected_login(&router, &idp, &token_slot, |issuer, nonce| {
+        tamper_signature(&sign_rs256(&test_claims(issuer, nonce), TEST_KEY_ID))
+    })
+    .await;
+    // kid 不在 JWKS 中。
+    rejected_login(&router, &idp, &token_slot, |issuer, nonce| {
+        sign_rs256(&test_claims(issuer, nonce), "unknown-kid")
+    })
+    .await;
+    // aud 不匹配。
+    rejected_login(&router, &idp, &token_slot, |issuer, nonce| {
+        let mut claims = test_claims(issuer, nonce);
+        claims["aud"] = json!("other-client");
+        sign_rs256(&claims, TEST_KEY_ID)
+    })
+    .await;
+    // 已过期（超出 60s skew）。
+    rejected_login(&router, &idp, &token_slot, |issuer, nonce| {
+        let mut claims = test_claims(issuer, nonce);
+        claims["exp"] = json!(chrono::Utc::now().timestamp() - 3_600);
+        sign_rs256(&claims, TEST_KEY_ID)
+    })
+    .await;
+    // nonce 不匹配。
+    rejected_login(&router, &idp, &token_slot, |issuer, _nonce| {
+        sign_rs256(&test_claims(issuer, "forged-nonce"), TEST_KEY_ID)
+    })
+    .await;
+    // iss 不匹配。
+    rejected_login(&router, &idp, &token_slot, |_issuer, nonce| {
+        sign_rs256(&test_claims("https://evil.example", nonce), TEST_KEY_ID)
+    })
+    .await;
+    // 不支持的算法（HS256）。
+    rejected_login(&router, &idp, &token_slot, |issuer, nonce| {
+        sign_hs256(&test_claims(issuer, nonce), TEST_KEY_ID)
+    })
+    .await;
+
+    let entries = AuditRepository::from_database(state.pool.clone())
+        .list(200, 0)
+        .await
+        .expect("读取审计");
+    let denied = entries
+        .iter()
+        .filter(|entry| entry.action == "login" && entry.result == "sso_denied")
+        .count();
+    assert_eq!(denied, 7, "每个被拒绝的 id_token 都要写审计");
+}
+
+#[tokio::test]
+async fn oidc_require_id_token_rejects_userinfo_fallback() {
+    let _gate = gate().await;
+    ratelimit::install(RatelimitPolicy::disabled());
+    let (_dir, state) = new_state().await;
+    let router = build_router(state.clone());
+
+    // token 槽位保持为空：mock 的 /token 不返回 id_token。
+    let token_slot = Arc::new(StdMutex::new(None));
+    let idp = MockIdp::start_with_token("alice@example.com", Some(token_slot));
+    let _env = set_oidc_env(&idp, true);
+
+    let (state_param, _nonce) = oidc_start_state_nonce(&router).await;
+    let (status, body) = oidc_callback_with_state(&router, &state_param).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("oidc_invalid_id_token"), "{body}");
+
+    let entries = AuditRepository::from_database(state.pool.clone())
+        .list(20, 0)
+        .await
+        .expect("读取审计");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.action == "login"
+                && entry.result == "sso_denied"
+                && entry.detail.contains("missing_id_token")
+        }),
+        "缺少 id_token 时必须记录原因类别"
     );
 }
