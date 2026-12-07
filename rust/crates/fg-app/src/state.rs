@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use sqlx::SqlitePool;
 
 use crate::bus::EventBus;
 use fg_contracts::config::Config;
 use fg_media::mediamtx::MediaServer;
+use fg_platform::profile::Profile;
+use fg_store::DbPool;
 
 use crate::engine::Engine;
 
@@ -20,21 +21,31 @@ use crate::engine::Engine;
 /// 所以用两级判定：
 /// - 页面卸载时上报一次"leaving"，之后再无心跳 → 15 秒后退出（快速响应）
 /// - 常规心跳 15 秒一次，超过 120 秒没有心跳 → 退出（浏览器被强杀/断电）
+///
+/// 只有便携桌面版启用"关浏览器即退出"；边缘版/平台版必须常驻（5.4），
+/// 它们的 `should_exit()` 恒为 false。
 pub struct Heartbeat {
     last: Mutex<Instant>,
     leaving: Mutex<Option<Instant>>,
     /// `--keep-alive`：常驻模式，完全不看心跳（服务/自启场景）。
     keep_alive: bool,
+    profile: Profile,
     pub idle_timeout: Duration,
     pub leave_grace: Duration,
 }
 
 impl Heartbeat {
+    /// 默认按便携桌面版语义构造（保留旧调用点）。
     pub fn new(keep_alive: bool, idle_timeout: Duration) -> Arc<Self> {
+        Self::with_profile(Profile::default(), keep_alive, idle_timeout)
+    }
+
+    pub fn with_profile(profile: Profile, keep_alive: bool, idle_timeout: Duration) -> Arc<Self> {
         Arc::new(Self {
             last: Mutex::new(Instant::now()),
             leaving: Mutex::new(None),
             keep_alive,
+            profile,
             idle_timeout,
             leave_grace: Duration::from_secs(15),
         })
@@ -42,6 +53,10 @@ impl Heartbeat {
 
     pub fn keep_alive(&self) -> bool {
         self.keep_alive
+    }
+
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     /// 收到心跳：刷新时间并取消"正在离开"标记（刷新页面会走到这里）。
@@ -56,7 +71,7 @@ impl Heartbeat {
     }
 
     pub fn should_exit(&self) -> bool {
-        if self.keep_alive {
+        if self.keep_alive || !self.profile.idle_exit_enabled() {
             return false;
         }
         let idle = self.last.lock().elapsed();
@@ -70,7 +85,7 @@ impl Heartbeat {
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<Config>,
-    pub pool: SqlitePool,
+    pub pool: DbPool,
     pub bus: Arc<EventBus>,
     pub media: Arc<MediaServer>,
     pub engine: Arc<Engine>,

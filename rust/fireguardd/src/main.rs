@@ -23,21 +23,21 @@ use fg_app::engine::Engine;
 use fg_app::state::{AppState, Heartbeat};
 use fg_contracts::config::Config;
 use fg_media::mediamtx::MediaServer;
+use fg_platform::process;
+use fg_platform::secret::SecretStatus;
 use fg_server::routes::build_router;
 use fg_store::db;
 
 fn main() {
     // 进程退出（包括被强杀）时，Windows Job 会连带结束所有 FFmpeg/MediaMTX 子进程，
     // 避免残留的录制进程继续写盘。自动化/调试场景可用 FIREGUARD_NO_JOB=1 关闭。
-    #[cfg(windows)]
-    if std::env::var("FIREGUARD_NO_JOB").ok().as_deref() != Some("1") {
-        install_kill_on_close_job();
-    }
+    // 守卫必须绑定到 `main` 的局部变量，保证 Job 句柄活到进程退出。
+    let _job = process::JobGuard::install();
 
     if let Err(err) = run() {
         let detail = format!("{err:#}");
         tracing::error!("FireGuard 启动失败: {detail}");
-        notify_user("FireGuard 启动失败", &detail);
+        process::show_error_dialog("FireGuard 启动失败", &detail);
         std::process::exit(1);
     }
 }
@@ -70,26 +70,38 @@ async fn async_main() -> Result<()> {
     let (file_writer, _guard) = tracing_appender::non_blocking(file_appender);
     std::mem::forget(_guard);
 
+    // 结构化日志（P-C11）：`LOG_FORMAT=json` 时输出 JSON 行；默认保持原文本格式，
+    // 不改变现有日志的阅读与采集方式。
+    let json_logs = std::env::var("LOG_FORMAT")
+        .map(|value| value.trim().eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+    let env_filter = || {
+        EnvFilter::try_from_env("FIREGUARD_LOG")
+            .unwrap_or_else(|_| EnvFilter::new("info,fireguardd=info"))
+    };
+
     // 图形子系统下 stdout 不可见，日志只写文件；显式 `--console` 时同时输出到控制台。
     if args.iter().any(|a| a == "--console") {
-        attach_console();
-        tracing_subscriber::fmt()
-            .with_env_filter(
-                EnvFilter::try_from_env("FIREGUARD_LOG")
-                    .unwrap_or_else(|_| EnvFilter::new("info,fireguardd=info")),
-            )
+        process::attach_console();
+        let builder = tracing_subscriber::fmt()
+            .with_env_filter(env_filter())
             .with_target(false)
-            .with_writer(std::io::stdout)
-            .init();
+            .with_writer(std::io::stdout);
+        if json_logs {
+            builder.json().init();
+        } else {
+            builder.init();
+        }
     } else {
-        tracing_subscriber::fmt()
-            .with_env_filter(
-                EnvFilter::try_from_env("FIREGUARD_LOG")
-                    .unwrap_or_else(|_| EnvFilter::new("info,fireguardd=info")),
-            )
+        let builder = tracing_subscriber::fmt()
+            .with_env_filter(env_filter())
             .with_target(false)
-            .with_writer(file_writer)
-            .init();
+            .with_writer(file_writer);
+        if json_logs {
+            builder.json().init();
+        } else {
+            builder.init();
+        }
     }
 
     let started_at = Instant::now();
@@ -98,16 +110,35 @@ async fn async_main() -> Result<()> {
         env!("CARGO_PKG_VERSION")
     );
 
+    // profile 在 Config::load 中已严格校验；非法值会在这里之前就启动失败。
+    let profile = cfg.profile;
+    tracing::info!(
+        "生命周期 profile: {profile}（idle_exit={}，ui={}，自动打开浏览器={}）",
+        profile.idle_exit_enabled(),
+        profile.ui_enabled(),
+        profile.auto_open_browser()
+    );
+    match cfg.secret_status {
+        SecretStatus::Migrated => {
+            tracing::warn!("检测到 instance.json 中的明文 JWT 密钥，已加密重写（P-A08）")
+        }
+        SecretStatus::Generated => tracing::info!("已生成新的 JWT 签名密钥（密文存储）"),
+        SecretStatus::Explicit => tracing::info!("JWT 密钥来自 SECRET_KEY 环境变量（不落盘）"),
+        SecretStatus::Existing => {}
+    }
+
     // 关键资源缺失时必须在启动阶段就说清楚，而不是等用户建了任务才在日志里报错。
     verify_runtime(&cfg)?;
 
     // 桌面默认"关掉浏览器 = 关掉服务"：靠前端心跳判定。`--keep-alive` 常驻（服务/自启）。
-    let keep_alive = args.iter().any(|a| a == "--keep-alive");
+    // 边缘/平台 profile 必须常驻，因此同样忽略心跳自动退出（5.4）。
+    let keep_alive = args.iter().any(|a| a == "--keep-alive") || !profile.idle_exit_enabled();
     let idle_secs = std::env::var("FIREGUARD_IDLE_TIMEOUT")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(120);
-    let heartbeat = Heartbeat::new(
+    let heartbeat = Heartbeat::with_profile(
+        profile,
         keep_alive,
         std::time::Duration::from_secs(idle_secs.max(10)),
     );
@@ -168,7 +199,9 @@ async fn async_main() -> Result<()> {
     );
 
     // 发布版双击即用：默认启动后自动打开浏览器；`--no-open` 可关闭，便于脚本/服务方式运行。
-    let auto_open = cfg!(not(debug_assertions)) || args.iter().any(|a| a == "--open");
+    // 只有便携桌面版需要自动拉起浏览器，边缘/平台 profile 不弹窗。
+    let auto_open = profile.auto_open_browser()
+        && (cfg!(not(debug_assertions)) || args.iter().any(|a| a == "--open"));
     if auto_open && !args.iter().any(|a| a == "--no-open") {
         open_browser(cfg.host.clone(), cfg.port);
     }
@@ -286,13 +319,14 @@ async fn shutdown_signal(shutdown: Arc<tokio::sync::Notify>) {
 }
 
 /// 是否存在需要保护的任务（运行中/初始化/排队）。有任务时即使浏览器关闭也不退出。
-async fn has_active_tasks(pool: &sqlx::SqlitePool) -> bool {
-    let row: Result<(i64,), sqlx::Error> = sqlx::query_as(
-        "SELECT COUNT(*) FROM tasks WHERE status IN ('running','initializing','queued')",
-    )
-    .fetch_one(pool)
-    .await;
-    matches!(row, Ok((n,)) if n > 0)
+///
+/// SQL 只允许出现在 `fg-store`，这里通过仓储查询，避免业务层绕过分层。
+async fn has_active_tasks(pool: &fg_store::DbPool) -> bool {
+    fg_store::repo::TaskRepository::new(pool.clone())
+        .count_active()
+        .await
+        .map(|n| n > 0)
+        .unwrap_or(false)
 }
 
 fn pid_path(cfg: &Config) -> std::path::PathBuf {
@@ -317,11 +351,10 @@ fn stop_instance(cfg: &Config) {
             } else {
                 #[cfg(windows)]
                 {
-                    use std::os::windows::process::CommandExt;
-                    let _ = std::process::Command::new("taskkill")
-                        .args(["/PID", &pid, "/F"])
-                        .creation_flags(0x0800_0000)
-                        .status();
+                    let mut cmd = std::process::Command::new("taskkill");
+                    cmd.args(["/PID", &pid, "/F"]);
+                    process::hide_console(&mut cmd);
+                    let _ = cmd.status();
                 }
                 #[cfg(not(windows))]
                 let _ = std::process::Command::new("kill")
@@ -334,7 +367,7 @@ fn stop_instance(cfg: &Config) {
         Err(_) => "FireGuard 后台服务未在运行".to_string(),
     };
     tracing::info!("{message}");
-    notify_user("FireGuard", &message);
+    process::show_error_dialog("FireGuard", &message);
 }
 
 /// 探测端口上是否已经运行着我们自己的实例。
@@ -373,85 +406,6 @@ fn open_browser(host: String, port: u16) {
         }
         let url = format!("http://{probe}:{port}/");
         tracing::info!("打开界面 {url}");
-        #[cfg(windows)]
-        {
-            // 以 GUI 子系统启动时，控制台子进程仍可能短暂闪出一个窗口。
-            use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("rundll32")
-                .args(["url.dll,FileProtocolHandler", &url])
-                .creation_flags(0x0800_0000)
-                .spawn();
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-        }
+        process::open_browser(&url);
     });
-}
-
-/// 发布版是图形子系统，没有控制台：失败/停止结果必须用消息框告知，
-/// 否则用户只会看到"双击了但什么都没发生"。
-fn notify_user(title: &str, message: &str) {
-    // 仅发布版弹窗：debug 构建保留控制台输出，避免自动化测试被模态框卡住。
-    #[cfg(all(windows, not(debug_assertions)))]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
-        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-        let (t, m) = (wide(title), wide(message));
-        unsafe {
-            // HWND 是 `*mut c_void`，这里没有父窗口，必须传空指针而不是字面量 0。
-            MessageBoxW(
-                std::ptr::null_mut(),
-                m.as_ptr(),
-                t.as_ptr(),
-                MB_OK | MB_ICONINFORMATION,
-            );
-        }
-    }
-    #[cfg(not(all(windows, not(debug_assertions))))]
-    println!("{title}: {message}");
-}
-
-/// `--console`：附着到启动它的控制台（或新开一个），让日志能看到。
-fn attach_console() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Console::{
-            AllocConsole, AttachConsole, ATTACH_PARENT_PROCESS,
-        };
-        unsafe {
-            if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
-                let _ = AllocConsole();
-            }
-        }
-    }
-}
-
-/// 创建 Job Object 并把自己放进去：本进程结束时系统自动清理全部子进程。
-#[cfg(windows)]
-fn install_kill_on_close_job() {
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return;
-        }
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            &info as *const _ as *const core::ffi::c_void,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        AssignProcessToJobObject(job, GetCurrentProcess());
-        // 句柄必须随进程存活到退出，故意不关闭（关闭即触发 KILL_ON_JOB_CLOSE）。
-        let _ = job;
-    }
 }

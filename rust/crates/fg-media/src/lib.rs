@@ -5,6 +5,7 @@
 pub mod config;
 pub mod ffmpeg;
 pub mod mediamtx;
+pub mod netguard;
 pub mod onvif;
 
 pub mod annotate;

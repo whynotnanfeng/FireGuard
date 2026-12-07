@@ -6,9 +6,9 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,15 +18,11 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::config::Config;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 pub fn ffmpeg_cmd(cfg: &Config) -> Command {
     let mut cmd = Command::new(&cfg.ffmpeg_path);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    // 发布版是 GUI 子系统：控制台子进程不加 CREATE_NO_WINDOW 会闪黑窗，
+    // 该平台差异统一收敛在 fg-platform。
+    fg_platform::process::hide_console(&mut cmd);
     cmd
 }
 
@@ -458,6 +454,12 @@ fn spawn_frame_reader(
 
 // ── 标注 HLS 写入器 ──────────────────────────────────────────────────────────
 
+enum QueuePop {
+    Frame(Vec<u8>),
+    Timeout,
+    Closed,
+}
+
 struct LatestQueue {
     inner: Mutex<VecDeque<Vec<u8>>>,
     cv: Condvar,
@@ -485,16 +487,22 @@ impl LatestQueue {
         self.cv.notify_one();
     }
 
-    fn pop(&self) -> Option<Vec<u8>> {
+    /// 带超时的取帧：编码器看门狗需要在没有新帧时也能发现子进程退出。
+    fn pop_timeout(&self, timeout: Duration) -> QueuePop {
         let mut q = self.inner.lock();
-        loop {
-            if *self.closed.lock() {
-                return q.pop_front();
-            }
-            if let Some(frame) = q.pop_front() {
-                return Some(frame);
-            }
-            self.cv.wait(&mut q);
+        if let Some(frame) = q.pop_front() {
+            return QueuePop::Frame(frame);
+        }
+        if *self.closed.lock() {
+            return QueuePop::Closed;
+        }
+        self.cv.wait_for(&mut q, timeout);
+        if let Some(frame) = q.pop_front() {
+            QueuePop::Frame(frame)
+        } else if *self.closed.lock() {
+            QueuePop::Closed
+        } else {
+            QueuePop::Timeout
         }
     }
 
@@ -529,11 +537,70 @@ fn pipe_stderr_to_log(stderr: ChildStderr, label: String) {
     });
 }
 
+/// 标注编码器的健康状态。上层可据此把“编码器重试耗尽”映射到任务状态并展示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncoderState {
+    Running,
+    Restarting { attempts: u32, last_error: String },
+    Failed { attempts: u32, last_error: String },
+    Stopped,
+}
+
+/// 编码器重启策略：指数退避 + 上限，避免硬件编码器初始化失败时高频重启拖垮 CPU。
+#[derive(Debug, Clone, Copy)]
+struct RestartPolicy {
+    max_restarts: u32,
+    base_delay: Duration,
+    max_delay: Duration,
+}
+
+impl Default for RestartPolicy {
+    fn default() -> Self {
+        Self {
+            max_restarts: 5,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(8),
+        }
+    }
+}
+
+impl RestartPolicy {
+    fn delay(&self, attempt: u32) -> Duration {
+        let factor = 1u32 << attempt.min(5);
+        (self.base_delay * factor).min(self.max_delay)
+    }
+}
+
+/// 一次编码会话的固定参数；重启时只改变起始分片号和 append 语义。
+struct EncoderSpec {
+    cfg: Config,
+    m3u8_path: PathBuf,
+    output_dir: PathBuf,
+    channel: String,
+    width: i32,
+    height: i32,
+    fps: f64,
+    segment_secs: f64,
+    list_size: u32,
+    encoder: String,
+    is_hw: bool,
+    bitrate: String,
+    resume: bool,
+}
+
+type SpawnEncoder = Arc<dyn Fn(&EncoderSpec, u32, bool) -> Result<Child> + Send + Sync>;
+
+const HLS_FLAGS_APPEND: &str =
+    "append_list+program_date_time+omit_endlist+independent_segments+delete_segments";
+const HLS_FLAGS_FRESH: &str = "program_date_time+omit_endlist+independent_segments+delete_segments";
+
 pub struct AnnotatedHlsWriter {
     queue: Arc<LatestQueue>,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
     handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    state: Arc<Mutex<EncoderState>>,
+    restarts: Arc<AtomicU32>,
 }
 
 impl AnnotatedHlsWriter {
@@ -554,180 +621,51 @@ impl AnnotatedHlsWriter {
         let (segment_secs, list_size) = hls_window(cfg, retention_hours);
         // 按实际输出分辨率/帧率给码率，避免 320x180 也用 3M、4K 也只有 3M。
         let bitrate = bitrate_arg(target_bitrate(width, height, fps));
+        let spec = EncoderSpec {
+            cfg: cfg.clone(),
+            m3u8_path,
+            output_dir: output_dir.to_path_buf(),
+            channel: channel.to_string(),
+            width,
+            height,
+            fps,
+            segment_secs,
+            list_size,
+            encoder,
+            is_hw,
+            bitrate,
+            resume,
+        };
+        Self::start_inner(spec, Arc::new(spawn_encoder), RestartPolicy::default())
+    }
 
-        let mut cmd = ffmpeg_cmd(cfg);
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "bgr24",
-            "-s",
-            &format!("{width}x{height}"),
-            "-r",
-            &format!("{fps}"),
-            "-i",
-            "pipe:0",
-        ]);
-
-        let gop = (fps * 1.0).round().max(1.0) as i32;
-        if is_hw && encoder.contains("nvenc") {
-            cmd.args([
-                "-c:v",
-                &encoder,
-                "-preset",
-                "p1",
-                "-tune",
-                "ll",
-                "-rc",
-                "cbr",
-                "-b:v",
-                &bitrate,
-                "-maxrate",
-                &bitrate,
-                "-bufsize",
-                &bitrate,
-                "-g",
-                &gop.to_string(),
-                "-pix_fmt",
-                "nv12",
-                "-bf",
-                "0",
-                "-r",
-                &format!("{fps}"),
-            ]);
-        } else if is_hw && encoder.contains("qsv") {
-            cmd.args([
-                "-c:v",
-                &encoder,
-                "-preset",
-                "veryfast",
-                "-b:v",
-                &bitrate,
-                "-g",
-                &gop.to_string(),
-                "-pix_fmt",
-                "nv12",
-                "-bf",
-                "0",
-                "-r",
-                &format!("{fps}"),
-            ]);
-        } else if is_hw && encoder.contains("amf") {
-            cmd.args([
-                "-c:v",
-                &encoder,
-                "-quality",
-                "speed",
-                "-rc",
-                "cbr",
-                "-b:v",
-                &bitrate,
-                "-maxrate",
-                &bitrate,
-                "-bufsize",
-                &bitrate,
-                "-g",
-                &gop.to_string(),
-                "-pix_fmt",
-                "nv12",
-                "-bf",
-                "0",
-                "-r",
-                &format!("{fps}"),
-            ]);
-        } else {
-            cmd.args([
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-tune",
-                "zerolatency",
-                "-rc",
-                "cbr",
-                "-b:v",
-                &bitrate,
-                "-maxrate",
-                &bitrate,
-                "-bufsize",
-                &bitrate,
-                "-g",
-                &gop.to_string(),
-                "-keyint_min",
-                &gop.to_string(),
-                "-sc_threshold",
-                "0",
-                "-pix_fmt",
-                "yuv420p",
-                "-bf",
-                "0",
-                "-r",
-                &format!("{fps}"),
-            ]);
-        }
-
-        let start_num = if resume {
-            next_segment_number(&m3u8_path)
+    /// 首次 spawn 仍在调用线程完成：启动失败要立刻返回 Err（调用方按任务失败处理），
+    /// 之后的异常退出才交给看门狗线程按退避策略重启。
+    fn start_inner(
+        spec: EncoderSpec,
+        spawner: SpawnEncoder,
+        policy: RestartPolicy,
+    ) -> Result<Self> {
+        let start_num = if spec.resume {
+            next_segment_number(&spec.m3u8_path)
         } else {
             0
         };
-        let flags = if resume {
-            "append_list+program_date_time+omit_endlist+independent_segments+delete_segments"
-        } else {
-            "program_date_time+omit_endlist+independent_segments+delete_segments"
-        };
-        cmd.args([
-            "-fflags",
-            "+genpts",
-            "-avoid_negative_ts",
-            "make_zero",
-            "-max_muxing_queue_size",
-            "4096",
-            "-f",
-            "hls",
-            "-hls_time",
-            &format!("{segment_secs}"),
-            "-hls_list_size",
-            &list_size.to_string(),
-            "-hls_flags",
-            flags,
-            "-hls_segment_type",
-            "mpegts",
-            "-start_number",
-            &start_num.to_string(),
-            "-hls_segment_filename",
-            &output_dir
-                .join(format!("stream_{channel}%d.ts"))
-                .to_string_lossy(),
-            &m3u8_path.to_string_lossy(),
-        ]);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().context("启动标注 HLS 编码器失败")?;
-        if let Some(stderr) = child.stderr.take() {
-            pipe_stderr_to_log(stderr, channel.to_string());
-        }
-        let mut stdin: ChildStdin = child.stdin.take().context("编码器 stdin 不可用")?;
-        let child = Arc::new(Mutex::new(Some(child)));
-        let queue = LatestQueue::new(cfg.hls_queue_frames);
+        let first = spawner(&spec, start_num, spec.resume)?;
+        let queue = LatestQueue::new(spec.cfg.hls_queue_frames);
         let stop = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(Some(first)));
+        let state = Arc::new(Mutex::new(EncoderState::Running));
+        let restarts = Arc::new(AtomicU32::new(0));
 
         let handle = {
             let queue = queue.clone();
             let stop = stop.clone();
+            let child = child.clone();
+            let state = state.clone();
+            let restarts = restarts.clone();
             std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    let Some(frame) = queue.pop() else { break };
-                    if !stop.load(Ordering::Relaxed) && stdin.write_all(&frame).is_err() {
-                        break;
-                    }
-                }
-                let _ = stdin.flush();
+                supervise_encoder(spec, queue, stop, child, state, restarts, spawner, policy)
             })
         };
 
@@ -736,11 +674,38 @@ impl AnnotatedHlsWriter {
             stop,
             child,
             handle: Mutex::new(Some(handle)),
+            state,
+            restarts,
         })
     }
 
     pub fn push_frame(&self, frame: Vec<u8>) {
         self.queue.push(frame);
+    }
+
+    /// 编码器进程当前是否存活（正在退避等待重启或已放弃时为 false）。
+    pub fn is_alive(&self) -> bool {
+        let mut slot = self.child.lock();
+        match slot.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    pub fn restart_count(&self) -> u32 {
+        self.restarts.load(Ordering::Relaxed)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        match &*self.state.lock() {
+            EncoderState::Restarting { last_error, .. }
+            | EncoderState::Failed { last_error, .. } => Some(last_error.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn state(&self) -> EncoderState {
+        self.state.lock().clone()
     }
 
     pub fn stop(&self) {
@@ -765,6 +730,329 @@ impl AnnotatedHlsWriter {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+fn build_encoder_command(spec: &EncoderSpec, start_num: u32, append: bool) -> Command {
+    let width = spec.width;
+    let height = spec.height;
+    let fps = spec.fps;
+    let mut cmd = ffmpeg_cmd(&spec.cfg);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        &format!("{width}x{height}"),
+        "-r",
+        &format!("{fps}"),
+        "-i",
+        "pipe:0",
+    ]);
+
+    let gop = (fps * 1.0).round().max(1.0) as i32;
+    if spec.is_hw && spec.encoder.contains("nvenc") {
+        cmd.args([
+            "-c:v",
+            &spec.encoder,
+            "-preset",
+            "p1",
+            "-tune",
+            "ll",
+            "-rc",
+            "cbr",
+            "-b:v",
+            &spec.bitrate,
+            "-maxrate",
+            &spec.bitrate,
+            "-bufsize",
+            &spec.bitrate,
+            "-g",
+            &gop.to_string(),
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+            "-r",
+            &format!("{fps}"),
+        ]);
+    } else if spec.is_hw && spec.encoder.contains("qsv") {
+        cmd.args([
+            "-c:v",
+            &spec.encoder,
+            "-preset",
+            "veryfast",
+            "-b:v",
+            &spec.bitrate,
+            "-g",
+            &gop.to_string(),
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+            "-r",
+            &format!("{fps}"),
+        ]);
+    } else if spec.is_hw && spec.encoder.contains("amf") {
+        cmd.args([
+            "-c:v",
+            &spec.encoder,
+            "-quality",
+            "speed",
+            "-rc",
+            "cbr",
+            "-b:v",
+            &spec.bitrate,
+            "-maxrate",
+            &spec.bitrate,
+            "-bufsize",
+            &spec.bitrate,
+            "-g",
+            &gop.to_string(),
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+            "-r",
+            &format!("{fps}"),
+        ]);
+    } else {
+        cmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-rc",
+            "cbr",
+            "-b:v",
+            &spec.bitrate,
+            "-maxrate",
+            &spec.bitrate,
+            "-bufsize",
+            &spec.bitrate,
+            "-g",
+            &gop.to_string(),
+            "-keyint_min",
+            &gop.to_string(),
+            "-sc_threshold",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-bf",
+            "0",
+            "-r",
+            &format!("{fps}"),
+        ]);
+    }
+
+    let flags = if append {
+        HLS_FLAGS_APPEND
+    } else {
+        HLS_FLAGS_FRESH
+    };
+    cmd.args([
+        "-fflags",
+        "+genpts",
+        "-avoid_negative_ts",
+        "make_zero",
+        "-max_muxing_queue_size",
+        "4096",
+        "-f",
+        "hls",
+        "-hls_time",
+        &format!("{}", spec.segment_secs),
+        "-hls_list_size",
+        &spec.list_size.to_string(),
+        "-hls_flags",
+        flags,
+        "-hls_segment_type",
+        "mpegts",
+        "-start_number",
+        &start_num.to_string(),
+        "-hls_segment_filename",
+        &spec
+            .output_dir
+            .join(format!("stream_{}%d.ts", spec.channel))
+            .to_string_lossy(),
+        &spec.m3u8_path.to_string_lossy(),
+    ]);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn spawn_encoder(spec: &EncoderSpec, start_num: u32, append: bool) -> Result<Child> {
+    let mut cmd = build_encoder_command(spec, start_num, append);
+    let mut child = cmd.spawn().context("启动标注 HLS 编码器失败")?;
+    if let Some(stderr) = child.stderr.take() {
+        pipe_stderr_to_log(stderr, spec.channel.clone());
+    }
+    Ok(child)
+}
+
+/// 编码器看门狗：写帧、发现子进程退出、按策略重启。
+#[allow(clippy::too_many_arguments)]
+fn supervise_encoder(
+    spec: EncoderSpec,
+    queue: Arc<LatestQueue>,
+    stop: Arc<AtomicBool>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    state: Arc<Mutex<EncoderState>>,
+    restarts: Arc<AtomicU32>,
+    spawner: SpawnEncoder,
+    policy: RestartPolicy,
+) {
+    let mut attempts: u32 = 0;
+
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if child_slot.lock().is_some() {
+            *state.lock() = EncoderState::Running;
+        }
+
+        let mut stdin = take_stdin(&child_slot);
+        let mut last_error = String::new();
+        let mut died = false;
+
+        if let Some(stdin) = stdin.as_mut() {
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                // 先看进程是否还活着：没有新帧时也必须能发现退出。
+                let exited = {
+                    let mut slot = child_slot.lock();
+                    match slot.as_mut() {
+                        Some(child) => match child.try_wait() {
+                            Ok(None) => None,
+                            Ok(Some(status)) => Some(format!("编码器退出: {status}")),
+                            Err(err) => Some(format!("等待编码器失败: {err}")),
+                        },
+                        None => Some("编码器进程句柄丢失".to_string()),
+                    }
+                };
+                if let Some(reason) = exited {
+                    last_error = reason;
+                    died = true;
+                    break;
+                }
+                match queue.pop_timeout(Duration::from_millis(200)) {
+                    QueuePop::Frame(frame) => {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if let Err(err) = stdin.write_all(&frame) {
+                            last_error = format!("写入编码器 stdin 失败: {err}");
+                            died = true;
+                            break;
+                        }
+                    }
+                    QueuePop::Timeout => continue,
+                    QueuePop::Closed => break,
+                }
+            }
+        } else {
+            // stdin 拿不到说明进程已异常（或测试桩没有管道），按退出处理。
+            died = true;
+            last_error = "编码器 stdin 不可用".to_string();
+        }
+
+        // 回收本轮子进程：kill 失败不致命，wait 释放句柄即可。
+        if let Some(mut child) = child_slot.lock().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        if stop.load(Ordering::Relaxed) || !died {
+            break;
+        }
+        if attempts >= policy.max_restarts {
+            tracing::error!(
+                channel = %spec.channel,
+                attempts,
+                error = %last_error,
+                "[HLS] 标注编码器重试耗尽，停止重启"
+            );
+            *state.lock() = EncoderState::Failed {
+                attempts,
+                last_error,
+            };
+            break;
+        }
+        attempts += 1;
+        restarts.store(attempts, Ordering::Relaxed);
+        let delay = policy.delay(attempts - 1);
+        tracing::warn!(
+            channel = %spec.channel,
+            attempt = attempts,
+            delay_ms = delay.as_millis() as u64,
+            error = %last_error,
+            "[HLS] 标注编码器异常退出，准备重启"
+        );
+        *state.lock() = EncoderState::Restarting {
+            attempts,
+            last_error: last_error.clone(),
+        };
+        sleep_interruptible(delay, &stop);
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+
+        // 重启必须续写分片号并 append 到现有播放列表，否则重启前的历史会从列表里消失。
+        let start_num = next_segment_number(&spec.m3u8_path);
+        match spawner(&spec, start_num, true) {
+            Ok(child) => {
+                *child_slot.lock() = Some(child);
+                tracing::info!(
+                    channel = %spec.channel,
+                    attempt = attempts,
+                    start_number = start_num,
+                    "[HLS] 标注编码器已重启"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    channel = %spec.channel,
+                    attempt = attempts,
+                    error = %err,
+                    "[HLS] 标注编码器重启失败"
+                );
+                // 下一轮取不到 stdin → died；attempts 已累加，仍受上限约束。
+            }
+        }
+    }
+
+    if let Some(mut child) = child_slot.lock().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // 失败态保留给上层读取最后错误；其余情况表示正常停止。
+    if !matches!(*state.lock(), EncoderState::Failed { .. }) {
+        *state.lock() = EncoderState::Stopped;
+    }
+}
+
+fn take_stdin(slot: &Mutex<Option<Child>>) -> Option<ChildStdin> {
+    slot.lock().as_mut().and_then(|child| child.stdin.take())
+}
+
+fn sleep_interruptible(duration: Duration, stop: &AtomicBool) {
+    let deadline = Instant::now() + duration;
+    while !stop.load(Ordering::Relaxed) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
     }
 }
 
@@ -895,11 +1183,115 @@ impl RawHlsRecorder {
 mod tests {
     use super::*;
 
+    fn test_config() -> Config {
+        Config {
+            data_dir: std::env::temp_dir(),
+            logs_dir: std::env::temp_dir(),
+            stream_frame_width: 320,
+            stream_frame_height: 180,
+            capture_fps: 10.0,
+            hls_segment_seconds: 1.0,
+            stream_retention_hours: 1.0,
+            hls_queue_frames: 4,
+            ffmpeg_path: PathBuf::from("ffmpeg"),
+            mediamtx_path: PathBuf::from("mediamtx"),
+            mediamtx_rtsp_port: 8554,
+            mediamtx_api_port: 9997,
+            mediamtx_hls_port: 8888,
+            mediamtx_webrtc_port: 8889,
+            mediamtx_webrtc_udp_port: 8189,
+        }
+    }
+
+    fn test_spec(dir: &Path) -> EncoderSpec {
+        EncoderSpec {
+            cfg: test_config(),
+            m3u8_path: dir.join("stream_test.m3u8"),
+            output_dir: dir.to_path_buf(),
+            channel: "test".to_string(),
+            width: 320,
+            height: 180,
+            fps: 5.0,
+            segment_secs: 1.0,
+            list_size: 60,
+            encoder: "libx264".to_string(),
+            is_hw: false,
+            bitrate: "1M".to_string(),
+            resume: false,
+        }
+    }
+
     #[test]
     fn target_bitrate_follows_resolution_and_clamps() {
         assert_eq!(target_bitrate(1920, 1080, 30.0), 6_000_000);
         assert!(target_bitrate(320, 180, 10.0) >= 1_000_000);
         assert_eq!(target_bitrate(7680, 4320, 60.0), 16_000_000);
         assert!(target_bitrate(1280, 720, 10.0) < target_bitrate(1920, 1080, 10.0));
+    }
+
+    #[test]
+    fn restart_backoff_grows_and_is_capped() {
+        let policy = RestartPolicy::default();
+        assert!(policy.delay(0) < policy.delay(2));
+        assert_eq!(policy.delay(10), policy.max_delay);
+    }
+
+    #[test]
+    fn restart_command_appends_playlist_and_continues_numbering() {
+        let dir = std::env::temp_dir().join("fg-hls-command-test");
+        let cmd = build_encoder_command(&test_spec(&dir), 42, true);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let flag_value = |key: &str| {
+            args.iter()
+                .position(|arg| arg == key)
+                .and_then(|idx| args.get(idx + 1))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert!(flag_value("-hls_flags").contains("append_list"));
+        assert_eq!(flag_value("-start_number"), "42");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn annotated_encoder_watchdog_restarts_then_reports_failure() {
+        let dir = std::env::temp_dir().join(format!("fg-hls-watchdog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        let spec = test_spec(&dir);
+        // 用系统命令模拟“编码器启动后立即退出”，测试不依赖真实 ffmpeg.exe。
+        let spawner: SpawnEncoder = Arc::new(|_spec, _start_num, _append| {
+            Command::new("cmd")
+                .args(["/c", "exit", "1"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(anyhow::Error::from)
+        });
+        let policy = RestartPolicy {
+            max_restarts: 2,
+            base_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(20),
+        };
+        let writer =
+            AnnotatedHlsWriter::start_inner(spec, spawner, policy).expect("首次 spawn 应成功");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(writer.state(), EncoderState::Failed { .. }) {
+            assert!(
+                Instant::now() < deadline,
+                "看门狗未在 5 秒内进入失败态: {:?}",
+                writer.state()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(writer.restart_count(), 2);
+        assert!(!writer.is_alive());
+        assert!(writer.last_error().is_some());
+        writer.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

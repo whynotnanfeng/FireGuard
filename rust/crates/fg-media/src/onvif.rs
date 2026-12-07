@@ -16,6 +16,8 @@ use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use serde::Serialize;
 
+use crate::netguard::{validate_outbound_url, OutboundPolicy};
+
 const DISCOVERY_ADDR: &str = "239.255.255.250:3702";
 const WSSE_NS: &str =
     "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd";
@@ -48,6 +50,14 @@ pub fn discover(timeout: Duration) -> Result<Vec<DiscoveredDevice>> {
         .send_to(probe.as_bytes(), DISCOVERY_ADDR)
         .context("发送 WS-Discovery 探测失败（可能被防火墙拦截）")?;
 
+    // 设备返回的 XAddr 是网络输入：被控设备可以把它指向云元数据或本机服务。
+    // 接收循环里不做阻塞 DNS（会让发现变慢），只校验字面量 IP；真正发请求前
+    // resolve_stream_uri 还会用默认策略（含 DNS 检查）再校验一次。
+    let policy = OutboundPolicy {
+        check_dns: false,
+        ..OutboundPolicy::web()
+    };
+
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 16 * 1024];
     let mut found: Vec<DiscoveredDevice> = Vec::new();
@@ -58,6 +68,15 @@ pub fn discover(timeout: Duration) -> Result<Vec<DiscoveredDevice>> {
             Ok((len, _)) => {
                 let text = String::from_utf8_lossy(&buf[..len]).to_string();
                 if let Some(device) = parse_discovery_response(&text) {
+                    if let Err(err) = validate_outbound_url(&device.xaddr, &policy) {
+                        // 只记录 host:port，避免把可能带凭据的原始 URL 写进日志。
+                        tracing::warn!(
+                            "[ONVIF] 丢弃不可信设备地址 {}:{}: {err}",
+                            device.host,
+                            device.port
+                        );
+                        continue;
+                    }
                     if seen.insert(device.xaddr.clone(), ()).is_none() {
                         found.push(device);
                     }
@@ -84,8 +103,12 @@ pub async fn resolve_stream_uri(
     password: &str,
     profile_token: Option<&str>,
 ) -> Result<StreamUri> {
+    let policy = OutboundPolicy::web();
+    validate_outbound_url(xaddr, &policy).map_err(|err| anyhow!("拒绝的 ONVIF 设备地址: {err}"))?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        // 不跟随重定向：3xx 可以把请求带去未校验的地址，是绕过出口白名单的经典手法。
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("初始化 HTTP 客户端失败")?;
     let user = if username.is_empty() {
@@ -96,7 +119,12 @@ pub async fn resolve_stream_uri(
 
     let media_url = match soap_call(&client, xaddr, &get_capabilities_body(user), user).await {
         Ok(resp) => {
-            nested_tag_text(&resp, "Media", "XAddr").unwrap_or_else(|| derive_media_url(xaddr))
+            let candidate =
+                nested_tag_text(&resp, "Media", "XAddr").unwrap_or_else(|| derive_media_url(xaddr));
+            // GetCapabilities 返回的 XAddr 同样来自设备，发请求前必须重新校验。
+            validate_outbound_url(&candidate, &policy)
+                .map_err(|err| anyhow!("拒绝的 ONVIF 媒体服务地址: {err}"))?;
+            candidate
         }
         Err(_) => derive_media_url(xaddr),
     };
@@ -557,10 +585,10 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);

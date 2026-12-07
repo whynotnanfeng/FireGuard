@@ -1,6 +1,6 @@
 //! 统一的 API 错误类型：输出 `{"detail": "..."}`，与前端 axios 拦截器约定一致。
 
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
@@ -9,6 +9,8 @@ use serde_json::json;
 pub struct ApiError {
     pub status: StatusCode,
     pub detail: String,
+    /// 限流/锁定时的建议重试秒数；同时写入 `Retry-After` 头与响应体。
+    pub retry_after_secs: Option<u64>,
 }
 
 impl ApiError {
@@ -16,6 +18,7 @@ impl ApiError {
         Self {
             status,
             detail: detail.into(),
+            retry_after_secs: None,
         }
     }
 
@@ -25,6 +28,21 @@ impl ApiError {
 
     pub fn unauthorized(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, detail)
+    }
+
+    /// 频率超限（429）：`retry_after_secs` 供前端/客户端退避。
+    pub fn too_many(detail: impl Into<String>, retry_after_secs: u64) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, detail).with_retry_after(retry_after_secs)
+    }
+
+    /// 账号锁定（423）：与限流区分，前端可提示“稍后再试”。
+    pub fn locked(detail: impl Into<String>, retry_after_secs: u64) -> Self {
+        Self::new(StatusCode::LOCKED, detail).with_retry_after(retry_after_secs)
+    }
+
+    fn with_retry_after(mut self, secs: u64) -> Self {
+        self.retry_after_secs = Some(secs.max(1));
+        self
     }
 
     pub fn not_found(detail: impl Into<String>) -> Self {
@@ -46,12 +64,23 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "detail": self.detail }))).into_response()
+        let retry = self.retry_after_secs;
+        let mut body = json!({ "detail": self.detail });
+        if let Some(secs) = retry {
+            body["retry_after_secs"] = json!(secs);
+        }
+        let mut response = (self.status, Json(body)).into_response();
+        if let Some(secs) = retry {
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+        }
+        response
     }
 }
 
-impl From<sqlx::Error> for ApiError {
-    fn from(err: sqlx::Error) -> Self {
+impl From<fg_store::DbError> for ApiError {
+    fn from(err: fg_store::DbError) -> Self {
         tracing::error!("数据库错误: {err}");
         ApiError::internal("数据库操作失败")
     }
