@@ -5,26 +5,31 @@ on:
     branches: [main, "release/**"]
   pull_request:
 
-# NOTE on pending items:
-# - Cross-platform layering gate: add once task P-C06 lands (rust/check-deps.ps1
-#   is currently Windows-only; a cross-platform implementation is required).
-# - Licence / advisory scan: add once task M0-05 lands (deny.toml + SBOM).
-# - Container build: add once the platform edition is containerised (M1-04).
+# 口径与 windows-build.yml 保持一致：
+#   - 工具链固定为 MSRV 1.92.0（ort 2.0.0-rc.15 要求），避免 stable 漂移引入破坏性变更。
+#   - fmt / clippy / test / 依赖门禁 与 windows-build.yml 使用相同 command。
+#   - windows-build.yml 只做发布构建（tag 触发），不重复跑完整测试是可接受的：
+#     代码质量在同一提交的 CI 中已由本文件的 rust-windows job 覆盖。
+#
+# Linux 构建前提：fg-infer 的 ort features 按 target 条件编译（Windows 保留 DirectML，
+# Linux 走 CUDA/TensorRT），该改动由并行任务 P-C05 落地；本 workflow 按此前编写。
+
+permissions:
+  contents: read
 
 jobs:
-  rust:
-    name: rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+  rust-linux:
+    name: rust (ubuntu)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
     steps:
       - uses: actions/checkout@v4
 
-      # MSRV is 1.92 (required by ort 2.0.0-rc.15); stable satisfies it.
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.92.0
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -33,15 +38,48 @@ jobs:
 
       - name: fmt
         run: cargo fmt --all -- --check
-        working-directory: rust
 
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-        working-directory: rust
 
       - name: test
         run: cargo test --workspace
+
+      - name: dependency direction gate
+        working-directory: .
+        run: bash rust/check-deps.sh
+
+  rust-windows:
+    name: rust (windows)
+    runs-on: windows-latest
+    defaults:
+      run:
         working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.92.0
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --workspace
+
+      - name: dependency direction gate
+        working-directory: .
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File rust\check-deps.ps1
 
   frontend:
     name: frontend
@@ -62,3 +100,32 @@ jobs:
       - name: type check and build
         run: npm run build
         working-directory: frontend
+
+  security:
+    name: licence / SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # scan.ps1 依赖 cargo metadata；GitHub 托管 ubuntu runner 自带 pwsh。
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.92.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: generate licence inventory and SBOM
+        shell: pwsh
+        run: ./tools/license-scan/scan.ps1 -Check -MarkdownFile tools/license-scan/out/THIRD_PARTY_LICENSES.generated.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: licence-sbom
+          if-no-files-found: error
+          path: |
+            SBOM.json
+            tools/license-scan/out/THIRD_PARTY_LICENSES.generated.md
+            NOTICE
+            THIRD_PARTY_LICENSES.md

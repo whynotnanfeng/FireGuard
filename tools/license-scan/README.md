@@ -1,42 +1,50 @@
-# 许可证扫描与 SBOM
+# 许可证扫描与 SBOM（M0-05 / P-A11）
 
-> **骨架目录。** 由任务 **M0-05** 创建。
+产出可重复的第三方许可证清单与软件物料清单（SBOM），纳入 CI 的 `security` job。
 
-## 用途
+## 产物位置
 
-产出并持续维护第三方许可证清单与软件物料清单。
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| SBOM | 仓库根 `SBOM.json` | **基线**，SPDX 2.3 简化结构（`packages` + `relationships`），提交入库 |
+| 生成式清单 | `tools/license-scan/out/THIRD_PARTY_LICENSES.generated.md` | 自动产出、按许可证分组的完整依赖表（不手改） |
+| 手工组件清单 | 仓库根 `THIRD_PARTY_LICENSES.md` | FFmpeg / MediaMTX / ONNX Runtime / CUDA 等非包管理器组件 |
+| 声明 | 仓库根 `NOTICE` | 分发声明与义务摘要 |
 
-## 产物
+`-OutFile` / `-MarkdownFile` 可覆盖默认路径；CI 使用默认值。
 
-| 文件 | 说明 |
-|---|---|
-| `NOTICE` | 项目声明与第三方组件提示 |
-| `THIRD_PARTY_LICENSES.md` | 组件清单与许可证义务 |
-| SBOM | 机器可读物料清单（随版本产出） |
+## 用法
 
-## 工具建议
+```powershell
+# 生成 / 刷新 SBOM 与 Markdown 清单
+powershell -ExecutionPolicy Bypass -File tools\license-scan\scan.ps1
 
-- Rust：`cargo deny check licenses advisories`（需 `deny.toml`）
-- 前端：`license-checker` 或 `npx license-checker --production`
-- 容器镜像：随镜像产出 SBOM
+# 与已提交基线做差异检查（有新增/删除依赖则退出码 2，需重新生成并提交 SBOM.json）
+powershell -ExecutionPolicy Bypass -File tools\license-scan\scan.ps1 -Check
 
-## 待确认项（当前标为 TO VERIFY）
+# 离线（registry 缓存已就绪时）
+powershell -ExecutionPolicy Bypass -File tools\license-scan\scan.ps1 -Offline
 
-| 组件 | 问题 |
-|---|---|
-| FFmpeg | LGPL/GPL 取决于**构建选项**，需确认 `bin/ffmpeg.exe` 的实际配置与再分发义务 |
-| DirectML | Microsoft 许可的再分发条款 |
-| CUDA / cuDNN / cuBLAS | NVIDIA EULA，多数情况不可再分发 |
-| Redis | 许可随版本变化（BSD / RSALv2 / SSPLv1）——Python 已清理，若不再使用可移除 |
+# 无 cargo 的环境：读取预生成的 cargo metadata JSON
+powershell -ExecutionPolicy Bypass -File tools\license-scan\scan.ps1 -MetadataFile path/to/metadata.json
+```
+
+退出码：`0` 成功；`1` 缺工具/文件（会打印明确错误，不静默成功）；`2` 差异检查不通过。
+
+## 覆盖口径
+
+- **Rust**：`cargo metadata`（整个 workspace，含传递依赖），取每个包的 `license` 字段；缺失时记为 `NOASSERTION`。共约 298 个包。
+- **前端**：解析 `frontend/package-lock.json`（lockfileVersion 3 自带 `license` 字段），覆盖约 153 个包。
+  - 仅当 lockfile 缺失时才退回读 `node_modules/*/package.json`；两者都缺失会在报告里显式 WARN 并排除。
+- **未覆盖**（由手工清单负责）：`bin/` 下的 FFmpeg / MediaMTX 二进制、ONNX Runtime / DirectML / CUDA 运行库、模型权重。见 `THIRD_PARTY_LICENSES.md`。
 
 ## 约束
 
-- 仓库保持 **MIT**，不引入 GPL/AGPL 代码。
-- 模型权重**不随平台分发**；每个注册模型自带许可证元数据（SPDX + 权重来源）。
-- CI 应阻断高危漏洞与违规许可证。
+- 仓库保持 **MIT**，不引入 GPL/AGPL 代码（`r-efi` 等为 `MIT OR Apache-2.0 OR LGPL` 三选一，取宽松项即可）。
+- 模型权重不随平台分发；每个注册模型自带许可证元数据。
+- 依赖变化后必须重跑本脚本并提交更新后的 `SBOM.json`，否则 CI 的 `-Check` 会失败。
 
 ## 参考
 
-- M0-05：内部开发文档第 6 章（不入库，向团队索取）
-- 安全与合规：第 7 章
-- `THIRD_PARTY_LICENSES.md`
+- 任务：开发文档第 6 章 M0-05、第 5 章 P-A11
+- 合规产物：9.5

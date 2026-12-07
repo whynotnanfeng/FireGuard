@@ -134,6 +134,10 @@ skills-lock.json
 # --- Local artefacts (training outputs, backups; never published) ---
 artifacts/
 
+# --- Generated benchmark / license scan reports (reproducible; not versioned) ---
+tools/bench/out/
+tools/license-scan/out/
+
 # --- Ad-hoc local verification scripts ---
 _verify*.py
 
