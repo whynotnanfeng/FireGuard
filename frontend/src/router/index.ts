@@ -11,6 +11,7 @@ const Alerts = () => import('@/views/Alerts.vue')
 const Rules = () => import('@/views/Rules.vue')
 const Users = () => import('@/views/Users.vue')
 const Organizations = () => import('@/views/Organizations.vue')
+const AuditLogs = () => import('@/views/AuditLogs.vue')
 const Workers = () => import('@/views/Workers.vue')
 
 const router = createRouter({
@@ -33,6 +34,7 @@ const router = createRouter({
         { path: 'rules', component: Rules },
         { path: 'users', component: Users },
         { path: 'organizations', component: Organizations },
+        { path: 'audit-logs', component: AuditLogs },
         { path: 'workers', component: Workers },
       ],
     },
