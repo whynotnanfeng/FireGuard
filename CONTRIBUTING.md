@@ -73,20 +73,39 @@ powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 [-KeepData]
 - All SQL lives in `fg-store`. Other crates must go through repositories.
 - Frontend: no new `any`. Types are generated from the backend schema.
 
-## Commit and authorship conventions
+## Branch model
 
-Current repository convention:
+- `main` is the single source of truth and must always be green.
+- Release preparation happens on `release/<version>` branches; hotfixes are cherry-picked back to `main`.
+- No long-lived feature branches forked from archived copies — `fireguard-github` / `gitlab` / `ruanzhu` are archives only.
 
-- **Commit messages are left empty.** Do not author commit messages.
-- Author and committer must both be `NanFeng <swmayifan@163.com>`.
-- Pushes go through the system proxy and only from the `fireguard-github` working copy.
+## Commit messages — Conventional Commits
 
-> Migrating to Conventional Commits is under evaluation (task `M0-03`). If this changes, this section will be updated first.
+Use [Conventional Commits](https://www.conventionalcommits.org/). **Empty commit messages are forbidden.**
+
+```
+<type>(<scope>): <subject>
+```
+
+- `type` — one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`.
+- `scope` — the affected area: `portable`, `platform`, or `core`. Use `docs` / `ci` only for documentation-only or tooling-only changes.
+- `subject` — imperative, concise, in Chinese (project convention).
+
+Examples:
+
+```
+feat(portable): 关闭匿名注册并改为首启管理员初始化
+fix(core): 续存时 track_id 从历史最大值继续
+docs(core): 补充契约版本兼容说明
+chore(ci): 固定 Rust 工具链到 1.92.0
+```
+
+A breaking change must be called out in the commit footer (`BREAKING CHANGE: ...`) and in the PR.
 
 ## Pull requests
 
 - Target `main`; use `release/*` branches for release preparation.
-- State the affected scope in the PR description: `core` / `portable` / `platform` / `docs`.
+- **State the affected scope** in the PR description using the checkboxes: `core` / `portable` / `platform` (plus `docs` / `ci` when relevant).
 - CI must be green on both Linux and Windows.
 - If you change a contract (result envelope, model contract, pipeline/recipe, fusion policy, port interfaces, event schema, configuration), say so explicitly — contract changes require review.
 

@@ -2,13 +2,15 @@
 
 <!-- What does this change do, and why? -->
 
-## Scope
+## Scope (affected area)
+
+<!-- Tick every area this change touches. Used as the Conventional Commits scope. -->
 
 - [ ] `core` — shared kernel (contracts, inference, fusion, storage, media)
 - [ ] `portable` — portable / edge edition
 - [ ] `platform` — platform / center edition
 - [ ] `docs` — documentation only
-- [ ] `ci` / `tooling`
+- [ ] `ci` — CI, tooling, licensing/SBOM, benchmarks
 
 ## Contract impact
 
@@ -27,6 +29,7 @@
 
 ## Checklist
 
+- [ ] Commit messages follow Conventional Commits (`type(scope): subject`, scope ∈ `core` / `portable` / `platform`)
 - [ ] No new `unwrap()` / `expect()` outside tests
 - [ ] No errors swallowed with `let _ =`
 - [ ] SQL changes are in `fg-store` only
