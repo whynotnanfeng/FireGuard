@@ -7,10 +7,26 @@ description = "FireGuard 推理：ONNX 前后处理、融合、跟踪"
 
 [dependencies]
 fg-domain = { path = "../fg-domain" }
+fg-contracts = { path = "../fg-contracts" }
 anyhow = "1"
+async-trait = "0.1"
 ndarray = "0.17"
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24", "cuda", "directml"] }
 parking_lot = "0.12"
 rayon = "1.10"
 serde_json = "1"
 tracing = "0.1"
+
+# ort 版本精确锁定：rc.15 修复了 30+ UB 与内存泄漏，禁止降级。
+# 执行提供者按 target 编译（P-C05）：
+# - Windows：DirectML（任意 DX12 显卡开箱即用）+ CUDA（可选 cuda_runtime 覆盖包，
+#   安装后 onnxruntime.dll 换成 GPU 构建，DirectML EP 不可用时回退 CUDA）；
+# - 其他平台：仅 CUDA。
+# 不在非 Windows 目标上编译 DirectML，避免依赖 Windows 专有运行时。
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24", "directml", "cuda"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24", "cuda"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

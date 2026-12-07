@@ -1,21 +1,25 @@
 //! ONNX 推理：与 Python 版 `detector.py` 完全一致的前后处理。
 //!
 //! - Letterbox 到 640x640、padding=114、BGR→RGB、/255、NCHW
-//! - 兼容 YOLOv5/v8 的 `[cx,cy,w,h,cls...]`、`[x1,y1,x2,y2,conf,cls]` 与 RT-DETR 多输出
-//! - NMS IoU=0.45（与 `cv2.dnn.NMSBoxes` 一致，类别无关）
+//! - 兼容 YOLOv8（`4+nc`）、YOLOv5（`5+nc`，含 objectness）、6 列旧格式与 RT-DETR 多输出
+//! - NMS 采用 **per-class** 贪心（IoU=0.45）：火与烟天然重叠，类别无关 NMS 会把
+//!   smoke 框压掉，是实际漏报来源。没有选 soft-NMS，因为 soft-NMS 会改写置信度，
+//!   下游阈值/融合都依赖置信度语义，per-class 贪心更确定、行为可预测。
 //!
 //! 本模块已从 `fireguardd` 迁入 `fg-infer`，只依赖 `fg-domain` 的检测值对象。
+//! 所有 `ort` 调用收敛在 [`crate::ort_backend`] 薄封装层内。
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use ndarray::{ArrayView4, ArrayViewD, Axis};
-use ort::session::Session;
-use ort::value::TensorRef;
 use parking_lot::Mutex;
 
 use fg_domain::Detection;
+
+use crate::breaker::{BreakerState, InferenceBreaker};
+use crate::ort_backend::{self, Environment, Provider, Session, SessionOutputs};
 
 pub const INPUT_SIZE: usize = 640;
 const PLANE_LEN: usize = 3 * INPUT_SIZE * INPUT_SIZE;
@@ -26,6 +30,8 @@ pub struct Detector {
     pub is_rgbir: bool,
     pub class_names: Vec<String>,
     pub label_map: HashMap<String, String>,
+    /// 连续推理失败计数与健康状态（P-B05）；重建会话由 `InferenceRuntime` 负责。
+    breaker: InferenceBreaker,
 }
 
 /// 会话与预处理缓冲放在一起：缓冲按帧复用，避免每帧重新分配 4.9MB 并全量写 padding。
@@ -35,133 +41,103 @@ struct SessionState {
     ir_plane: Vec<f32>,
 }
 
-#[derive(Clone, Copy)]
-enum Provider {
-    Cpu,
-    Cuda,
-    DirectMl,
-}
-
-/// CPU 推理只用一半核心，避免和采集/编码抢满 CPU。
-fn cpu_threads() -> usize {
-    (std::thread::available_parallelism()
-        .map(|v| v.get())
-        .unwrap_or(4)
-        / 2)
-    .max(1)
-}
-
-fn ort_err<E: std::fmt::Display>(err: E) -> anyhow::Error {
-    anyhow::anyhow!("{err}")
-}
-
-fn build_session(
-    env: &ort::environment::Environment,
-    model: &Path,
-    provider: Provider,
-) -> Result<Session> {
-    // ort 的 builder 错误携带内部指针，不能直接 `?` 转 anyhow，统一转成字符串。
-    let builder = Session::builder(env).map_err(ort_err)?;
-    let mut builder = match provider {
-        Provider::Cpu => builder.with_intra_threads(cpu_threads()).map_err(ort_err)?,
-        Provider::Cuda => builder
-            .with_execution_providers([ort::ep::CUDA::default().build()])
-            .map_err(ort_err)?
-            .with_intra_threads(1)
-            .map_err(ort_err)?,
-        Provider::DirectMl => builder
-            .with_execution_providers([ort::ep::DirectML::default().build()])
-            .map_err(ort_err)?
-            .with_intra_threads(1)
-            .map_err(ort_err)?,
-    };
-    builder
-        .commit_from_file(model)
-        .with_context(|| format!("加载模型失败: {}", model.display()))
-}
-
 impl Detector {
-    pub fn load(
-        env: &ort::environment::Environment,
-        model_path: &Path,
-        use_gpu: bool,
-    ) -> Result<Self> {
-        // Windows 上 DirectML 不依赖 CUDA Toolkit，兼容性最好；CUDA 作为次选。
+    pub fn load(env: &Environment, model_path: &Path, use_gpu: bool) -> Result<Self> {
+        // Windows 优先 DirectML（基础包内置，不依赖 CUDA Toolkit）；安装可选
+        // cuda_runtime 覆盖包后 DirectML EP 不可用，自动回退 CUDA；两者都失败用 CPU。
+        // 其他平台只有 CUDA 可用。
         let session = if use_gpu {
-            match build_session(env, model_path, Provider::DirectMl) {
-                Ok(session) => {
-                    tracing::info!("[Infer] 使用 DirectML 推理: {}", model_path.display());
-                    session
-                }
-                Err(dml_err) => match build_session(env, model_path, Provider::Cuda) {
+            #[cfg(target_os = "windows")]
+            {
+                match ort_backend::build_session(env, model_path, Provider::DirectMl) {
                     Ok(session) => {
-                        tracing::info!("[Infer] 使用 CUDA 推理: {}", model_path.display());
+                        tracing::info!("[Infer] 使用 DirectML 推理: {}", model_path.display());
                         session
                     }
-                    Err(cuda_err) => {
-                        tracing::warn!(
-                            "[Infer] GPU 不可用（DirectML: {dml_err}; CUDA: {cuda_err}），回退 CPU"
-                        );
-                        build_session(env, model_path, Provider::Cpu)?
+                    Err(dml_err) => {
+                        match ort_backend::build_session(env, model_path, Provider::Cuda) {
+                            Ok(session) => {
+                                tracing::info!("[Infer] 使用 CUDA 推理: {}", model_path.display());
+                                session
+                            }
+                            Err(cuda_err) => {
+                                tracing::warn!(
+                                "[Infer] GPU 不可用（DirectML: {dml_err}; CUDA: {cuda_err}），回退 CPU"
+                            );
+                                ort_backend::build_session(env, model_path, Provider::Cpu)?
+                            }
+                        }
                     }
-                },
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let gpu = Provider::Cuda;
+                match ort_backend::build_session(env, model_path, gpu) {
+                    Ok(session) => {
+                        tracing::info!(
+                            "[Infer] 使用 {} 推理: {}",
+                            gpu.name(),
+                            model_path.display()
+                        );
+                        session
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            "[Infer] GPU({}) 不可用（{err}），回退 CPU: {}",
+                            gpu.name(),
+                            model_path.display()
+                        );
+                        ort_backend::build_session(env, model_path, Provider::Cpu)?
+                    }
+                }
             }
         } else {
-            build_session(env, model_path, Provider::Cpu)?
+            ort_backend::build_session(env, model_path, Provider::Cpu)?
         };
 
-        let input_names: Vec<String> = session
-            .inputs()
-            .iter()
-            .map(|i| i.name().to_string())
-            .collect();
-        let output_names: Vec<String> = session
-            .outputs()
-            .iter()
-            .map(|o| o.name().to_string())
-            .collect();
+        let input_names = ort_backend::input_names(&session);
+        let output_names = ort_backend::output_names(&session);
         let is_rgbir = input_names.len() == 2
             && input_names.iter().any(|n| n == "rgb")
             && input_names.iter().any(|n| n == "ir");
 
         let mut class_names = Vec::new();
         let mut label_map = HashMap::new();
-        if let Ok(meta) = session.metadata() {
-            for key in ["names", "classes", "categories", "category_map"] {
-                if let Some(raw) = meta.custom(key) {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        match &value {
-                            serde_json::Value::Object(map) => {
-                                label_map = map
-                                    .iter()
-                                    .map(|(k, v)| {
-                                        (k.clone(), v.as_str().unwrap_or_default().to_string())
-                                    })
-                                    .collect();
-                                let mut keys: Vec<&String> = map.keys().collect();
-                                keys.sort_by_key(|k| k.parse::<i64>().unwrap_or(i64::MAX));
-                                class_names = keys
-                                    .iter()
-                                    .map(|k| map[*k].as_str().unwrap_or_default().to_string())
-                                    .collect();
-                            }
-                            serde_json::Value::Array(items) => {
-                                class_names = items
-                                    .iter()
-                                    .map(|v| v.as_str().unwrap_or_default().to_string())
-                                    .collect();
-                                label_map = class_names
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, v)| (i.to_string(), v.clone()))
-                                    .collect();
-                            }
-                            _ => {}
-                        }
-                        break;
-                    }
+        for key in ["names", "classes", "categories", "category_map"] {
+            let Some(raw) = ort_backend::custom_metadata(&session, key) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            match &value {
+                serde_json::Value::Object(map) => {
+                    label_map = map
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                        .collect();
+                    let mut keys: Vec<&String> = map.keys().collect();
+                    keys.sort_by_key(|k| k.parse::<i64>().unwrap_or(i64::MAX));
+                    class_names = keys
+                        .iter()
+                        .map(|k| map[*k].as_str().unwrap_or_default().to_string())
+                        .collect();
                 }
+                serde_json::Value::Array(items) => {
+                    class_names = items
+                        .iter()
+                        .map(|v| v.as_str().unwrap_or_default().to_string())
+                        .collect();
+                    label_map = class_names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| (i.to_string(), v.clone()))
+                        .collect();
+                }
+                _ => {}
             }
+            break;
         }
 
         Ok(Self {
@@ -174,10 +150,14 @@ impl Detector {
             is_rgbir,
             class_names,
             label_map,
+            breaker: InferenceBreaker::default(),
         })
     }
 
     /// 单帧推理。`ir` 为 RGBIR 双光模型的红外帧。
+    ///
+    /// 推理失败时保持原行为：记录日志并返回空结果，同时累加熔断计数（P-B05）。
+    /// 需要错误传播时使用 [`Detector::detect_checked`]。
     pub fn detect(
         &self,
         bgr: &[u8],
@@ -187,6 +167,55 @@ impl Detector {
         conf: f32,
         label_mapping: &HashMap<String, String>,
     ) -> Vec<Detection> {
+        match self.run_detect(bgr, width, height, ir, conf, label_mapping) {
+            Ok(detections) => {
+                self.breaker.record_success();
+                detections
+            }
+            Err(err) => {
+                let failures = self.breaker.record_failure();
+                tracing::warn!("推理失败（连续 {failures} 次）: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// 与 [`Detector::detect`] 相同，但把推理错误作为 `Err` 返回，供熔断重建路径使用。
+    pub fn detect_checked(
+        &self,
+        bgr: &[u8],
+        width: usize,
+        height: usize,
+        ir: Option<(&[u8], usize, usize)>,
+        conf: f32,
+        label_mapping: &HashMap<String, String>,
+    ) -> Result<Vec<Detection>> {
+        let result = self.run_detect(bgr, width, height, ir, conf, label_mapping);
+        if result.is_ok() {
+            self.breaker.record_success();
+        } else {
+            self.breaker.record_failure();
+        }
+        result
+    }
+
+    pub fn health(&self) -> BreakerState {
+        self.breaker.health()
+    }
+
+    pub fn consecutive_failures(&self) -> u32 {
+        self.breaker.consecutive_failures()
+    }
+
+    fn run_detect(
+        &self,
+        bgr: &[u8],
+        width: usize,
+        height: usize,
+        ir: Option<(&[u8], usize, usize)>,
+        conf: f32,
+        label_mapping: &HashMap<String, String>,
+    ) -> Result<Vec<Detection>> {
         let mut guard = self.state.lock();
         // 解构出互不重叠的字段借用：MutexGuard 的字段访问会借走整个 guard，
         // 那样就没法在借用预处理缓冲的同时可变借用 session。
@@ -198,34 +227,22 @@ impl Detector {
 
         if self.is_rgbir {
             let Some((ir_buf, iw, ih)) = ir else {
-                return Vec::new();
+                // 双光模型缺 IR 帧属于调用方配置问题（文件任务 IR 配对另行处理），
+                // 不是会话故障，保持返回空结果而不是计入熔断。
+                return Ok(Vec::new());
             };
             let (ratio, pad) = fill_plane(bgr, width, height, Norm::Rgb, rgb_plane);
             fill_plane(ir_buf, iw, ih, Norm::Ir, ir_plane);
 
-            let Ok(rgb_view) =
-                ArrayView4::from_shape((1, 3, INPUT_SIZE, INPUT_SIZE), &rgb_plane[..])
-            else {
-                return Vec::new();
-            };
-            let Ok(ir_view) = ArrayView4::from_shape((1, 3, INPUT_SIZE, INPUT_SIZE), &ir_plane[..])
-            else {
-                return Vec::new();
-            };
-            let (Ok(rgb_value), Ok(ir_value)) = (
-                TensorRef::from_array_view(rgb_view),
-                TensorRef::from_array_view(ir_view),
-            ) else {
-                return Vec::new();
-            };
-            let outputs = match session.run(ort::inputs! { "rgb" => rgb_value, "ir" => ir_value }) {
-                Ok(o) => o,
-                Err(err) => {
-                    tracing::warn!("RGBIR 推理失败: {err}");
-                    return Vec::new();
-                }
-            };
-            return postprocess_rgbir(
+            let rgb_view = ArrayView4::from_shape((1, 3, INPUT_SIZE, INPUT_SIZE), &rgb_plane[..])
+                .context("RGBIR 可见光预处理形状错误")?;
+            let ir_view = ArrayView4::from_shape((1, 3, INPUT_SIZE, INPUT_SIZE), &ir_plane[..])
+                .context("RGBIR 红外预处理形状错误")?;
+            let rgb_value = ort_backend::tensor_from_view(rgb_view.into_dyn())?;
+            let ir_value = ort_backend::tensor_from_view(ir_view.into_dyn())?;
+            let outputs = ort_backend::run_dual(session, rgb_value, ir_value)
+                .context("RGBIR 双输入推理失败")?;
+            return Ok(postprocess_rgbir(
                 &outputs,
                 &self.output_names,
                 width,
@@ -235,27 +252,16 @@ impl Detector {
                 conf,
                 &self.class_names,
                 label_mapping,
-            );
+            ));
         }
 
         let (ratio, pad) = fill_plane(bgr, width, height, Norm::Unit, rgb_plane);
-        let Ok(view) = ArrayView4::from_shape((1, 3, INPUT_SIZE, INPUT_SIZE), &rgb_plane[..])
-        else {
-            return Vec::new();
-        };
-        let input_value = match TensorRef::from_array_view(view) {
-            Ok(v) => v,
-            Err(_) => return Vec::new(),
-        };
-        let outputs = match session.run(ort::inputs![input_value]) {
-            Ok(o) => o,
-            Err(err) => {
-                tracing::warn!("推理失败: {err}");
-                return Vec::new();
-            }
-        };
+        let view = ArrayView4::from_shape((1, 3, INPUT_SIZE, INPUT_SIZE), &rgb_plane[..])
+            .context("预处理形状错误")?;
+        let input_value = ort_backend::tensor_from_view(view.into_dyn())?;
+        let outputs = ort_backend::run_single(session, input_value).context("单输入推理失败")?;
 
-        postprocess_yolo(
+        Ok(postprocess_yolo(
             &outputs,
             &self.output_names,
             width,
@@ -265,7 +271,7 @@ impl Detector {
             conf,
             &self.class_names,
             label_mapping,
-        )
+        ))
     }
 }
 
@@ -354,7 +360,7 @@ fn fill_plane(
 
 #[allow(clippy::too_many_arguments)]
 fn postprocess_yolo(
-    outputs: &ort::session::SessionOutputs<'_>,
+    outputs: &SessionOutputs<'_>,
     output_names: &[String],
     orig_w: usize,
     orig_h: usize,
@@ -364,13 +370,13 @@ fn postprocess_yolo(
     class_names: &[String],
     label_mapping: &HashMap<String, String>,
 ) -> Vec<Detection> {
-    let view: ArrayViewD<f32> = match outputs[0].try_extract_array::<f32>() {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    let Some(view) = ort_backend::extract_output_f32(outputs, 0) else {
+        return Vec::new();
     };
     let _ = output_names;
 
-    let Some((rows, cols, transposed)) = matrix_shape(&view) else {
+    let num_classes = class_names.len();
+    let Some((rows, cols, transposed)) = matrix_shape(&view, num_classes) else {
         return Vec::new();
     };
     let mut scratch = Vec::new();
@@ -386,40 +392,7 @@ fn postprocess_yolo(
         slice
     };
 
-    let is_six_col = cols == 6;
-    let mut candidates: Vec<(i32, [f32; 4], f32)> = Vec::new(); // class_id, xyxy, conf
-    for n in 0..rows {
-        let row = &data[n * cols..(n + 1) * cols];
-        if is_six_col {
-            let conf = row[4];
-            if !conf.is_finite() || conf < conf_thresh {
-                continue;
-            }
-            candidates.push((row[5] as i32, [row[0], row[1], row[2], row[3]], conf));
-        } else {
-            let mut best = 0f32;
-            let mut best_idx = 0usize;
-            for (i, v) in row[4..].iter().enumerate() {
-                if *v > best {
-                    best = *v;
-                    best_idx = i;
-                }
-            }
-            if !best.is_finite() || best < conf_thresh {
-                continue;
-            }
-            let cx = row[0];
-            let cy = row[1];
-            let bw = row[2];
-            let bh = row[3];
-            candidates.push((
-                best_idx as i32,
-                [cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0],
-                best,
-            ));
-        }
-    }
-
+    let candidates = parse_yolo_candidates(data, rows, cols, conf_thresh, num_classes);
     let keep = nms(&candidates, 0.45);
     let (pad_x, pad_y) = (pad.0 as f32, pad.1 as f32);
     let mut detections = Vec::with_capacity(keep.len());
@@ -436,34 +409,55 @@ fn postprocess_yolo(
             bbox: [bx1, by1, bx2, by2],
             confidence: conf,
             class_name: class_name_for(class_id, class_names, label_mapping),
-            track_id: None,
         });
     }
     detections
 }
 
 /// 把模型输出归一成 `[N, C]` 语义，返回 `(rows, cols, 是否需要转置)`。
-fn matrix_shape(view: &ArrayViewD<f32>) -> Option<(usize, usize, bool)> {
+///
+/// 关键：通道数由模型声明的类别数推断，而不是用 "较小的一维且 ≤100" 的经验阈值。
+/// 类别数 >100 的模型（例如 102 类的火焰细分模型）通道数会超过 100，旧启发式会把它
+/// 误判成已转置，导致坐标和类别全部错位且不报错。
+fn matrix_shape(view: &ArrayViewD<f32>, num_classes: usize) -> Option<(usize, usize, bool)> {
     let shape = view.shape();
-    match shape.len() {
-        3 => {
-            let (a, b) = (shape[1], shape[2]);
-            // 单 batch，维度较小的一侧是通道数（YOLOv8 导出为 [1,84,8400]）。
-            if a < b && a <= 100 {
-                Some((b, a, true))
-            } else {
-                Some((a, b, false))
-            }
+    let (a, b) = match shape.len() {
+        3 => (shape[1], shape[2]),
+        2 => (shape[0], shape[1]),
+        _ => return None,
+    };
+    // 期望的“属性列数”候选：YOLOv8 4+nc、YOLOv5 5+nc、6 列旧格式。
+    // 6 列旧格式只在它不与 4+nc / 5+nc 冲突时加入（例如 nc=2 时 4+nc 也是 6，
+    // 必须优先当成 YOLOv8，否则坐标会被当成 x1,y1,x2,y2 解析）。
+    let mut expected: Vec<usize> = Vec::new();
+    if num_classes > 0 {
+        expected.push(4 + num_classes);
+        expected.push(5 + num_classes);
+        if 4 + num_classes != 6 && 5 + num_classes != 6 {
+            expected.push(6);
         }
-        2 => {
-            let (a, b) = (shape[0], shape[1]);
-            if a < b && b > 100 {
-                Some((b, a, true))
-            } else {
-                Some((a, b, false))
-            }
-        }
-        _ => None,
+    }
+    let a_match = expected.contains(&a);
+    let b_match = expected.contains(&b);
+    if a_match && !b_match {
+        return Some((b, a, true));
+    }
+    if b_match && !a_match {
+        return Some((a, b, false));
+    }
+    if a_match && b_match {
+        // 样本数恰好等于属性列数（通常只在极小输入下出现）：把较大的一维当样本数。
+        return if a >= b {
+            Some((a, b, false))
+        } else {
+            Some((b, a, true))
+        };
+    }
+    // 无类别信息或都不匹配：安全回退，较小的一维当通道数。
+    if a < b {
+        Some((b, a, true))
+    } else {
+        Some((a, b, false))
     }
 }
 
@@ -483,9 +477,87 @@ fn blocked_transpose(src: &[f32], rows: usize, cols: usize, dst: &mut [f32]) {
     }
 }
 
+/// 把 `[N, C]` 输出解析成候选框。
+///
+/// 支持三种布局：
+/// - YOLOv5（`C = 5 + nc`）：`[cx,cy,w,h,objectness,cls...]`，score = objectness × 最大类别分数；
+/// - 6 列旧格式（无法由类别数推断时）：`[x1,y1,x2,y2,conf,cls]`；
+/// - YOLOv8 / 其它（`C = 4 + nc` 或未声明）：`[cx,cy,w,h,cls...]`，score = 最大类别分数。
+fn parse_yolo_candidates(
+    data: &[f32],
+    rows: usize,
+    cols: usize,
+    conf_thresh: f32,
+    num_classes: usize,
+) -> Vec<(i32, [f32; 4], f32)> {
+    let is_v5 = num_classes > 0 && cols == 5 + num_classes;
+    let is_v8 = num_classes > 0 && cols == 4 + num_classes && !is_v5;
+    // 只有类别数未知时才把 6 列当成旧格式；否则 nc=1 的 YOLOv5 会被误解析。
+    let is_legacy_six = cols == 6 && !is_v5 && !is_v8;
+
+    let mut candidates = Vec::new();
+    for n in 0..rows {
+        let row = &data[n * cols..(n + 1) * cols];
+        if is_legacy_six {
+            let conf = row[4];
+            if !conf.is_finite() || conf < conf_thresh {
+                continue;
+            }
+            candidates.push((row[5] as i32, [row[0], row[1], row[2], row[3]], conf));
+            continue;
+        }
+        if is_v5 {
+            let objectness = row[4];
+            if !objectness.is_finite() || objectness < conf_thresh {
+                continue;
+            }
+            let mut best = 0f32;
+            let mut best_idx = 0usize;
+            for (i, v) in row[5..5 + num_classes].iter().enumerate() {
+                if *v > best {
+                    best = *v;
+                    best_idx = i;
+                }
+            }
+            let score = objectness * best;
+            if !score.is_finite() || score < conf_thresh {
+                continue;
+            }
+            candidates.push((
+                best_idx as i32,
+                cxcywh_to_xyxy(row[0], row[1], row[2], row[3]),
+                score,
+            ));
+            continue;
+        }
+        // YOLOv8 或未声明类别数：[cx,cy,w,h,cls...]
+        let mut best = 0f32;
+        let mut best_idx = 0usize;
+        for (i, v) in row[4..].iter().enumerate() {
+            if *v > best {
+                best = *v;
+                best_idx = i;
+            }
+        }
+        if !best.is_finite() || best < conf_thresh {
+            continue;
+        }
+        candidates.push((
+            best_idx as i32,
+            cxcywh_to_xyxy(row[0], row[1], row[2], row[3]),
+            best,
+        ));
+    }
+    candidates
+}
+
+fn cxcywh_to_xyxy(cx: f32, cy: f32, w: f32, h: f32) -> [f32; 4] {
+    [cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn postprocess_rgbir(
-    outputs: &ort::session::SessionOutputs<'_>,
+    outputs: &SessionOutputs<'_>,
     output_names: &[String],
     orig_w: usize,
     orig_h: usize,
@@ -511,17 +583,17 @@ fn postprocess_rgbir(
     let (Some(bi), Some(si)) = (boxes_idx, scores_idx) else {
         return Vec::new();
     };
-    let Ok(boxes) = outputs[bi].try_extract_array::<f32>() else {
+    let Some(boxes) = ort_backend::extract_output_f32(outputs, bi) else {
         return Vec::new();
     };
-    let Ok(scores) = outputs[si].try_extract_array::<f32>() else {
+    let Some(scores) = ort_backend::extract_output_f32(outputs, si) else {
         return Vec::new();
     };
     let boxes = boxes.index_axis(Axis(0), 0).to_owned();
     let mut scores = scores.index_axis(Axis(0), 0).to_owned();
 
     if let Some(ii) = ious_idx {
-        if let Ok(ious) = outputs[ii].try_extract_array::<f32>() {
+        if let Some(ious) = ort_backend::extract_output_f32(outputs, ii) {
             let ious = ious.index_axis(Axis(0), 0).to_owned();
             for q in 0..scores.shape()[0].min(ious.shape()[0]) {
                 let v = ious[[q, 0]];
@@ -569,7 +641,6 @@ fn postprocess_rgbir(
             // class_names。只查 label_config 会让双光模型输出 "Class 0"，
             // 与融合里另一模型的 "smoke" 对不上，同一目标会被拆成两个框。
             class_name: class_name_for(best_idx as i32, class_names, label_mapping),
-            track_id: None,
         });
     }
     detections
@@ -589,7 +660,10 @@ fn class_name_for(
         .unwrap_or_else(|| format!("Class {class_id}"))
 }
 
-/// 类别无关的贪心 NMS，与 `cv2.dnn.NMSBoxes` 的默认行为一致。
+/// per-class 贪心 NMS。
+///
+/// 只抑制同类别框：火焰与烟雾天然重叠，类别无关 NMS 会把后出现的 smoke 框压掉。
+/// 返回保留下来的候选下标（按置信度降序处理，同分按输入下标稳定排序）。
 fn nms(candidates: &[(i32, [f32; 4], f32)], iou_threshold: f32) -> Vec<usize> {
     let mut order: Vec<usize> = (0..candidates.len()).collect();
     order.sort_by(|a, b| {
@@ -597,6 +671,7 @@ fn nms(candidates: &[(i32, [f32; 4], f32)], iou_threshold: f32) -> Vec<usize> {
             .2
             .partial_cmp(&candidates[*a].2)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(b))
     });
     let mut keep = Vec::new();
     let mut suppressed = vec![false; candidates.len()];
@@ -605,9 +680,13 @@ fn nms(candidates: &[(i32, [f32; 4], f32)], iou_threshold: f32) -> Vec<usize> {
             continue;
         }
         keep.push(idx);
+        let class_id = candidates[idx].0;
         let a = candidates[idx].1;
         for &other in &order {
             if suppressed[other] || other == idx {
+                continue;
+            }
+            if candidates[other].0 != class_id {
                 continue;
             }
             if iou(a, candidates[other].1) > iou_threshold {
@@ -642,7 +721,7 @@ mod tests {
     fn matrix_shape_detects_yolov8_layout() {
         let data = vec![0f32; 84 * 8400];
         let view = ArrayViewD::from_shape(ndarray::IxDyn(&[1, 84, 8400]), &data).unwrap();
-        let (rows, cols, transposed) = matrix_shape(&view).unwrap();
+        let (rows, cols, transposed) = matrix_shape(&view, 80).unwrap();
         assert_eq!((rows, cols, transposed), (8400, 84, true));
     }
 
@@ -650,8 +729,38 @@ mod tests {
     fn matrix_shape_keeps_row_major_layout() {
         let data = vec![0f32; 8400 * 84];
         let view = ArrayViewD::from_shape(ndarray::IxDyn(&[1, 8400, 84]), &data).unwrap();
-        let (rows, cols, transposed) = matrix_shape(&view).unwrap();
+        let (rows, cols, transposed) = matrix_shape(&view, 80).unwrap();
         assert_eq!((rows, cols, transposed), (8400, 84, false));
+    }
+
+    /// 类别数 >100 时旧的 `a <= 100` 阈值会误判；改读类别数后两个方向都正确。
+    #[test]
+    fn matrix_shape_handles_more_than_100_classes() {
+        let nc = 150usize;
+        let cols = 4 + nc;
+        let data = vec![0f32; cols * 5000];
+        let transposed_view =
+            ArrayViewD::from_shape(ndarray::IxDyn(&[1, cols, 5000]), &data).unwrap();
+        assert_eq!(
+            matrix_shape(&transposed_view, nc).unwrap(),
+            (5000, cols, true)
+        );
+        let row_major_view =
+            ArrayViewD::from_shape(ndarray::IxDyn(&[1, 5000, cols]), &data).unwrap();
+        assert_eq!(
+            matrix_shape(&row_major_view, nc).unwrap(),
+            (5000, cols, false)
+        );
+    }
+
+    /// 没有类别元数据时保留安全回退：较小的一维视为通道数。
+    #[test]
+    fn matrix_shape_falls_back_without_class_info() {
+        let data = vec![0f32; 84 * 8400];
+        let view = ArrayViewD::from_shape(ndarray::IxDyn(&[1, 84, 8400]), &data).unwrap();
+        assert_eq!(matrix_shape(&view, 0).unwrap(), (8400, 84, true));
+        let view = ArrayViewD::from_shape(ndarray::IxDyn(&[1, 8400, 84]), &data).unwrap();
+        assert_eq!(matrix_shape(&view, 0).unwrap(), (8400, 84, false));
     }
 
     #[test]
@@ -689,6 +798,56 @@ mod tests {
         let (_, pad2) = fill_plane(&src, width, height, Norm::Unit, &mut plane);
         assert_eq!(pad2, (0, 140));
         assert!((plane[0] - 114.0 / 255.0).abs() < 1e-6);
+    }
+
+    /// 火与烟是不同类别，同一位置的框都必须保留。
+    #[test]
+    fn nms_keeps_overlapping_different_classes() {
+        let candidates = vec![
+            (0i32, [0f32, 0.0, 100.0, 100.0], 0.9f32),
+            (1i32, [0f32, 0.0, 100.0, 100.0], 0.8f32),
+        ];
+        assert_eq!(nms(&candidates, 0.45).len(), 2);
+    }
+
+    #[test]
+    fn nms_suppresses_same_class_overlap() {
+        let candidates = vec![
+            (0i32, [0f32, 0.0, 100.0, 100.0], 0.9f32),
+            (0i32, [2f32, 2.0, 102.0, 102.0], 0.8f32),
+        ];
+        assert_eq!(nms(&candidates, 0.45), vec![0]);
+    }
+
+    #[test]
+    fn yolo_v8_candidates_use_class_scores() {
+        // 4 + nc = 6，nc = 2：行 = [cx,cy,w,h,cls0,cls1]
+        let data = vec![100.0, 100.0, 20.0, 20.0, 0.1, 0.9];
+        let candidates = parse_yolo_candidates(&data, 1, 6, 0.5, 2);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, 1);
+        assert_eq!(candidates[0].2, 0.9);
+        assert_eq!(candidates[0].1, [90.0, 90.0, 110.0, 110.0]);
+    }
+
+    #[test]
+    fn yolo_v5_candidates_multiply_objectness() {
+        // 5 + nc = 6，nc = 1：行 = [cx,cy,w,h,objectness,cls0]
+        let data = vec![100.0, 100.0, 20.0, 20.0, 0.8, 0.9];
+        let candidates = parse_yolo_candidates(&data, 1, 6, 0.5, 1);
+        assert_eq!(candidates.len(), 1);
+        assert!((candidates[0].2 - 0.72).abs() < 1e-6);
+        assert_eq!(candidates[0].0, 0);
+        assert_eq!(candidates[0].1, [90.0, 90.0, 110.0, 110.0]);
+    }
+
+    #[test]
+    fn legacy_six_column_without_class_info() {
+        let data = vec![10.0, 20.0, 30.0, 40.0, 0.7, 3.0];
+        let candidates = parse_yolo_candidates(&data, 1, 6, 0.5, 0);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, 3);
+        assert_eq!(candidates[0].1, [10.0, 20.0, 30.0, 40.0]);
     }
 
     /// 旧实现的等价写法，仅用于量化对比（不要在业务代码里使用）。
@@ -757,7 +916,7 @@ mod tests {
 
         let data = vec![0.5f32; 84 * 8400];
         let view = ArrayViewD::from_shape(ndarray::IxDyn(&[1, 84, 8400]), &data).unwrap();
-        let (rows, cols, _) = matrix_shape(&view).unwrap();
+        let (rows, cols, _) = matrix_shape(&view, 80).unwrap();
         let mut scratch = vec![0f32; rows * cols];
         let start = std::time::Instant::now();
         for _ in 0..rounds {

@@ -1,0 +1,30 @@
+[package]
+name = "fg-infra"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FireGuard 中心版基础设施适配器：PostgreSQL / Redis Streams / 对象存储"
+
+[dependencies]
+fg-contracts = { path = "../fg-contracts" }
+fg-domain = { path = "../fg-domain" }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+# 可选后端：默认不编译，中心版按 profile 打开。
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "derive"], optional = true }
+redis = { version = "0.27", features = ["tokio-comp", "streams", "script"], optional = true }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "behavior-version-latest"], optional = true }
+
+[features]
+default = []
+postgres = ["dep:sqlx"]
+redis-streams = ["dep:redis"]
+object-store = ["dep:aws-sdk-s3"]
+
+[dev-dependencies]
+tempfile = "3"
