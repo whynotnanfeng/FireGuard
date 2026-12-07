@@ -120,7 +120,9 @@ $sqlTargets = @(
 )
 foreach ($target in $sqlTargets) {
     if (-not (Test-Path $target.Dir)) { continue }
+    # 只扫描生产代码：tests/ 下的用例允许直写 SQL（如故意篡改审计行验证检测）。
     $hits = @(Get-ChildItem -Path $target.Dir -Recurse -Filter *.rs -File |
+        Where-Object { $_.FullName -notmatch '[\\/]tests[\\/]' } |
         Select-String -CaseSensitive -Pattern 'sqlx::|"\s*(SELECT|INSERT INTO|UPDATE\s+[A-Za-z_]+\s+SET|DELETE FROM)')
     if ($hits.Count -gt 0) {
         foreach ($h in $hits) {
