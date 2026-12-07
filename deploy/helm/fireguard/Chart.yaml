@@ -1,0 +1,7 @@
+apiVersion: v2
+name: fireguard
+description: FireGuard 中心版（M 档，50–500 路）：control 多副本 + media/inference/fusion worker 独立部署
+type: application
+version: 0.1.0
+appVersion: "3.0.0"
+kubeVersion: ">=1.27.0-0"

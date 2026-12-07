@@ -1,0 +1,180 @@
+# FireGuard S 档部署（≤50 路）
+#
+# ⚠️ 目标态清单：M1-05 的 PG / Redis / MinIO 适配器尚未接入 control 启动装配。
+# 当前 control 仍使用 SQLite（/data）与本地磁盘；下面声明的 postgres/redis/minio
+# 服务是为后续切换准备的，不影响现有启动。
+#
+# 用法（在 deploy/compose 目录）：
+#   docker compose up -d --build
+#   docker compose logs -f fireguard-control
+#
+# 镜像构建上下文是仓库根（../..），前端需先执行 npm run build。
+
+name: fireguard
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fireguard
+      POSTGRES_USER: fireguard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fireguard-change-me}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fireguard -d fireguard"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fireguard
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - fireguard
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-fireguard}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-fireguard-change-me}
+    volumes:
+      - minio-data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      # MinIO 官方镜像内置 mc；EC 单节点部署下 local 别名指向本机。
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fireguard
+
+  fireguard-control:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    image: fireguard:${FIREGUARD_VERSION:-3.0.0}
+    restart: unless-stopped
+    command: ["--role", "control", "--bind", "0.0.0.0:8000"]
+    environment:
+      FIREGUARD_PROFILE: platform-control
+      FIREGUARD_DATA_DIR: /data
+      FIREGUARD_RESOURCE_DIR: /app
+      FIREGUARD_HOST: 0.0.0.0
+      FIREGUARD_PORT: "8000"
+      FIREGUARD_LOG: info,fg_platformd=info
+      # 以下三项为 M1-05 预留：当前 control 不读取，仍用 SQLite/本地盘。
+      DATABASE_URL: postgresql://fireguard:${POSTGRES_PASSWORD:-fireguard-change-me}@postgres:5432/fireguard
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-fireguard}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-fireguard-change-me}
+      S3_BUCKET: fireguard
+    volumes:
+      - fireguard-data:/data
+      # MediaMTX 需要 Linux 二进制并放在 PATH（Config 找不到 .exe 时按 PATH 解析）。
+      # 未提供时 control 会在日志中提示启动失败，HTTP 服务不受影响。
+      # - /path/to/linux/mediamtx:/usr/local/bin/mediamtx:ro
+    ports:
+      - "8000:8000"
+      - "8554:8554"
+      - "8888:8888"
+      - "8889:8889"
+      - "9997:9997"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - fireguard
+
+  fireguard-media-worker:
+    image: fireguard:${FIREGUARD_VERSION:-3.0.0}
+    restart: unless-stopped
+    command: ["--role", "media-worker", "--bind", "0.0.0.0:8081"]
+    environment:
+      FIREGUARD_PROFILE: platform-worker
+      FIREGUARD_DATA_DIR: /data
+      FIREGUARD_RESOURCE_DIR: /app
+      FIREGUARD_LOG: info,fg_platformd=info
+    volumes:
+      - worker-media-data:/data
+    depends_on:
+      fireguard-control:
+        condition: service_healthy
+    healthcheck:
+      # 调度协议未接入前 /health/ready 恒为 503，这里只探活进程。
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fireguard
+
+  fireguard-inference-worker:
+    image: fireguard:${FIREGUARD_VERSION:-3.0.0}
+    restart: unless-stopped
+    command: ["--role", "inference-worker", "--bind", "0.0.0.0:8082"]
+    environment:
+      FIREGUARD_PROFILE: platform-worker
+      FIREGUARD_DATA_DIR: /data
+      FIREGUARD_RESOURCE_DIR: /app
+      FIREGUARD_LOG: info,fg_platformd=info
+      # 模型权重由 control 下发/共享卷提供；镜像本身不含权重。
+    volumes:
+      - worker-inference-data:/data
+    depends_on:
+      fireguard-control:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    # 需要 GPU 时取消注释；宿主机需安装 NVIDIA Container Toolkit。
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    networks:
+      - fireguard
+
+volumes:
+  pg-data:
+  redis-data:
+  minio-data:
+  fireguard-data:
+  worker-media-data:
+  worker-inference-data:
+
+networks:
+  fireguard:
+    driver: bridge

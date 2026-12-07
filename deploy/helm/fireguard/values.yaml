@@ -1,0 +1,129 @@
+# FireGuard 中心版 Helm values（M 档，50–500 路）。
+#
+# 现状（M1-03）：worker 只暴露健康端点，调度协议未接入，/health/ready 恒为 503。
+# 因此 worker Deployment 会长期处于 NotReady；这符合"不伪造可接任务"的约束。
+# 接入 M1-01 后无需改 Chart，只需让 worker 的 readiness 返回 200。
+#
+# M1-05 之前 control 仍用 SQLite + 本地盘：persistence 必须开启，否则重建 Pod 丢数据。
+
+image:
+  repository: fireguard
+  tag: "3.0.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: false
+  name: ""
+
+control:
+  replicas: 2
+  port: 8000
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  persistence:
+    enabled: true
+    size: 100Gi
+    storageClassName: ""
+    accessModes:
+      - ReadWriteOnce
+
+workers:
+  media:
+    enabled: true
+    role: media-worker
+    replicas: 1
+    port: 8081
+    resources:
+      requests:
+        cpu: "2"
+        memory: "2Gi"
+      limits:
+        cpu: "4"
+        memory: "4Gi"
+    nodeSelector: {}
+    tolerations: []
+  inference:
+    enabled: true
+    role: inference-worker
+    replicas: 1
+    port: 8082
+    resources:
+      requests:
+        cpu: "1"
+        memory: "4Gi"
+      limits:
+        cpu: "4"
+        memory: "16Gi"
+        # GPU 调度：节点需安装 NVIDIA device plugin。
+        nvidia.com/gpu: 1
+    nodeSelector:
+      # 示例：只调度到有 GPU 的节点
+      # nvidia.com/gpu.present: "true"
+    tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+  fusion:
+    enabled: true
+    role: fusion-worker
+    replicas: 1
+    port: 8083
+    resources:
+      requests:
+        cpu: "500m"
+        memory: "512Mi"
+      limits:
+        cpu: "2"
+        memory: "2Gi"
+    nodeSelector: {}
+    tolerations: []
+
+config:
+  # control/worker 共用的非敏感配置；连接串与凭据放 secret。
+  profile: platform-control
+  logFilter: "info,fg_platformd=info"
+  dataDir: /data
+  resourceDir: /app
+  host: 0.0.0.0
+  idleTimeoutSecs: "120"
+  extraEnv: {}
+
+secrets:
+  # 推荐由运维预先创建 Secret（数据库/Redis/对象存储凭据），Chart 只引用。
+  existingSecret: fireguard-secrets
+  # 仅用于本地演示：create=true 时用 values.secrets.values 创建 Secret。
+  # 生产禁止把明文写进 values/仓库。
+  create: false
+  values: {}
+
+service:
+  type: ClusterIP
+  port: 8000
+  annotations: {}
+
+autoscaling:
+  control:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  inference:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+
+podAnnotations: {}

@@ -1,0 +1,50 @@
+# HPA 需要集群安装 metrics-server；默认关闭，按容量实测数据再开。
+#
+# 注意：worker 在调度协议接入前 readiness 恒为 503，HPA 可能把副本缩到最小值；
+# 这是预期行为，不要用 HPA 指标掩盖"worker 还不能接任务"的事实。
+
+# {{- if .Values.autoscaling.control.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: '{{ include "fireguard.fullname" . }}-control'
+  labels:
+  # {{- include "fireguard.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: '{{ include "fireguard.fullname" . }}-control'
+# {{- printf "  minReplicas: %d" (int .Values.autoscaling.control.minReplicas) | nindent 0 }}
+# {{- printf "  maxReplicas: %d" (int .Values.autoscaling.control.maxReplicas) | nindent 0 }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+# {{- printf "          averageUtilization: %d" (int .Values.autoscaling.control.targetCPUUtilizationPercentage) | nindent 0 }}
+# {{- end }}
+# {{- if .Values.autoscaling.inference.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: '{{ include "fireguard.fullname" . }}-inference'
+  labels:
+  # {{- include "fireguard.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: '{{ include "fireguard.fullname" . }}-inference'
+# {{- printf "  minReplicas: %d" (int .Values.autoscaling.inference.minReplicas) | nindent 0 }}
+# {{- printf "  maxReplicas: %d" (int .Values.autoscaling.inference.maxReplicas) | nindent 0 }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+# {{- printf "          averageUtilization: %d" (int .Values.autoscaling.inference.targetCPUUtilizationPercentage) | nindent 0 }}
+# {{- end }}

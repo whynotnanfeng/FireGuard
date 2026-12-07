@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: '{{ include "fireguard.fullname" . }}-control'
+  labels:
+  # {{- include "fireguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control
+  annotations:
+  # {{- with .Values.service.annotations }}
+  # {{ toYaml . | nindent 4 }}
+  # {{- end }}
+spec:
+  type: '{{ .Values.service.type }}'
+  selector:
+    app.kubernetes.io/name: '{{ include "fireguard.name" . }}'
+    app.kubernetes.io/instance: '{{ .Release.Name }}'
+    app.kubernetes.io/component: control
+  ports:
+    - name: http
+# {{- printf "      port: %d" (int .Values.service.port) | nindent 0 }}
+      targetPort: http
+      protocol: TCP

@@ -1,0 +1,93 @@
+# worker 独立部署：media / inference / fusion 共用一份模板，按 values.workers 展开。
+#
+# 骨架期说明：worker 的 /health/ready 在调度协议（M1-01）接入前恒为 503，
+# 因此 Pod 会一直 NotReady。这是刻意的"不伪造可接任务"，不是模板缺陷。
+
+# {{- $root := . }}
+# {{- range $name, $worker := .Values.workers }}
+# {{- if $worker.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: '{{ include "fireguard.fullname" $root }}-{{ $name }}'
+  labels:
+  # {{- include "fireguard.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: '{{ $name }}-worker'
+spec:
+# {{- printf "  replicas: %d" (int $worker.replicas) | nindent 0 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: '{{ include "fireguard.name" $root }}'
+      app.kubernetes.io/instance: '{{ $root.Release.Name }}'
+      app.kubernetes.io/component: '{{ $name }}-worker'
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: '{{ include "fireguard.name" $root }}'
+        app.kubernetes.io/instance: '{{ $root.Release.Name }}'
+        app.kubernetes.io/component: '{{ $name }}-worker'
+      annotations:
+      # {{- with $root.Values.podAnnotations }}
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+    spec:
+      # {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+      containers:
+        - name: '{{ $name }}-worker'
+          image: '{{ $root.Values.image.repository }}:{{ $root.Values.image.tag }}'
+          imagePullPolicy: '{{ $root.Values.image.pullPolicy }}'
+          args:
+            - "--role"
+            - "{{ $worker.role }}"
+            - "--bind"
+            - "0.0.0.0:{{ $worker.port }}"
+          ports:
+            - name: health
+# {{- printf "              containerPort: %d" (int $worker.port) | nindent 0 }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: '{{ include "fireguard.fullname" $root }}-config'
+          # {{- if $root.Values.secrets.existingSecret }}
+            - secretRef:
+                name: '{{ $root.Values.secrets.existingSecret }}'
+          # {{- end }}
+          readinessProbe:
+            # 调度协议未接入前恒为 503；M1-01 完成后自动变为就绪。
+            httpGet:
+              path: /health/ready
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+          # {{ toYaml $worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+      # {{- with $worker.nodeSelector }}
+      nodeSelector:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+      # {{- with $worker.tolerations }}
+      tolerations:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+# {{- end }}
+# {{- end }}

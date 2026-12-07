@@ -1,0 +1,21 @@
+[package]
+name = "fg-platformd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FireGuard 中心版 role 二进制：control / media-worker / inference-worker / fusion-worker"
+
+[dependencies]
+fg-app = { path = "../crates/fg-app" }
+fg-contracts = { path = "../crates/fg-contracts" }
+fg-domain = { path = "../crates/fg-domain" }
+fg-platform = { path = "../crates/fg-platform" }
+fg-server = { path = "../crates/fg-server" }
+fg-store = { path = "../crates/fg-store" }
+anyhow = "1"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

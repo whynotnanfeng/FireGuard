@@ -1,0 +1,43 @@
+[Unit]
+Description=FireGuard 边缘常驻服务（portable-edge）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fireguard
+Group=fireguard
+WorkingDirectory=/opt/fireguard
+Environment=FIREGUARD_PROFILE=portable-edge
+# 进程实际读取 --keep-alive 与 profile；FIREGUARD_KEEP_ALIVE 保留给运维脚本识别。
+Environment=FIREGUARD_KEEP_ALIVE=1
+Environment=FIREGUARD_DATA_DIR=/var/lib/fireguard
+Environment=FIREGUARD_RESOURCE_DIR=/opt/fireguard
+Environment=FIREGUARD_HOST=0.0.0.0
+Environment=FIREGUARD_PORT=8000
+Environment=FIREGUARD_LOG=info,fireguardd=info
+Environment=ONNXRUNTIME_DLL=/opt/fireguard/lib/libonnxruntime.so
+ExecStart=/opt/fireguard/fireguardd --no-open --keep-alive --console
+# 看门狗：由 systemd 负责崩溃拉起。进程尚未实现 sd_notify，
+# 因此不要启用 WatchdogSec（否则 systemd 会按超时判死并反复重启）。
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+LimitNOFILE=65536
+
+# 加固：只允许写数据目录；模型与二进制只读。
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/fireguard
+
+# 日志：保持默认 journald，用 `journalctl -u fireguard-edge -f` 查看；
+# 如需文件日志，可在 Environment 中设置 FIREGUARD_LOG_DIR 并自行配置 logrotate。
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fireguard-edge
+
+[Install]
+WantedBy=multi-user.target
