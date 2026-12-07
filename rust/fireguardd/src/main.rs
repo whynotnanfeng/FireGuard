@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-use fg_app::bus::EventBus;
+use fg_app::bus::NotificationBus;
 use fg_app::engine::Engine;
 use fg_app::state::{AppState, Heartbeat};
 use fg_contracts::config::Config;
@@ -26,7 +26,6 @@ use fg_media::mediamtx::MediaServer;
 use fg_platform::process;
 use fg_platform::secret::SecretStatus;
 use fg_server::routes::build_router;
-use fg_store::db;
 
 fn main() {
     // 进程退出（包括被强杀）时，Windows Job 会连带结束所有 FFmpeg/MediaMTX 子进程，
@@ -143,24 +142,21 @@ async fn async_main() -> Result<()> {
         std::time::Duration::from_secs(idle_secs.max(10)),
     );
 
-    let pool = db::init_pool(&cfg.db_path).await?;
-    // 上次关机/强杀遗留的 running/initializing/queued 任务在本进程里并不存在，
-    // 必须在这里改掉，否则前端会一直显示"运行中"并等待不会到来的视频流。
-    match db::reconcile_stale_tasks(&pool).await {
-        Ok(0) => {}
-        Ok(count) => tracing::warn!("检测到 {count} 个上次异常退出的残留任务，已标记为失败"),
-        Err(err) => tracing::error!("清理残留任务失败: {err:#}"),
-    }
-    // 旧库可能因长期删除记录留下大量空闲页；启动时按上限条件做一次回收。
-    db::compact_if_needed(&pool).await;
+    // 数据库按 FIREGUARD_DATABASE_URL 选择后端（默认数据目录下的 SQLite）；
+    // 便携版配置 PG 连接串会在这里明确报错，而不是等到迁移阶段。
+    let database = fg_app::boot::open_database(&cfg).await?;
     write_pid_file(&cfg);
 
-    let bus = EventBus::new();
+    // 总线后端由 FIREGUARD_BUS_BACKEND 决定（默认 local）；中心版装配 Redis 时
+    // 未启用对应 feature 会明确失败，而不是静默退回进程内。
+    let bus = NotificationBus::from_env()
+        .await
+        .context("初始化事件总线失败")?;
     let media = MediaServer::new(fg_app::media_config(&cfg));
     let onnxruntime_dll = resolve_onnxruntime(&cfg);
     let engine = Engine::new(
         cfg.clone(),
-        pool.clone(),
+        database.clone(),
         bus.clone(),
         media.clone(),
         onnxruntime_dll.clone(),
@@ -169,7 +165,7 @@ async fn async_main() -> Result<()> {
 
     let state = AppState {
         cfg: cfg.clone(),
-        pool,
+        pool: database,
         bus,
         media: media.clone(),
         engine: engine.clone(),
@@ -321,8 +317,8 @@ async fn shutdown_signal(shutdown: Arc<tokio::sync::Notify>) {
 /// 是否存在需要保护的任务（运行中/初始化/排队）。有任务时即使浏览器关闭也不退出。
 ///
 /// SQL 只允许出现在 `fg-store`，这里通过仓储查询，避免业务层绕过分层。
-async fn has_active_tasks(pool: &fg_store::DbPool) -> bool {
-    fg_store::repo::TaskRepository::new(pool.clone())
+async fn has_active_tasks(pool: &fg_store::Database) -> bool {
+    fg_store::repo::TaskRepository::from_database(pool.clone())
         .count_active()
         .await
         .map(|n| n > 0)

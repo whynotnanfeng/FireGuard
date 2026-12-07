@@ -67,18 +67,19 @@ async fn new_state() -> (TempDir, AppState) {
     let pool = fg_store::db::init_pool(&cfg.db_path)
         .await
         .expect("初始化测试数据库");
+    let database = fg_store::Database::Sqlite(pool);
     let bus = EventBus::new();
     let media = MediaServer::new(fg_app::media_config(&cfg));
     let engine = Engine::new(
         cfg.clone(),
-        pool.clone(),
+        database.clone(),
         bus.clone(),
         media.clone(),
         PathBuf::from("onnxruntime.dll"),
     );
     let state = AppState {
         cfg,
-        pool,
+        pool: database,
         bus,
         media,
         engine,
@@ -90,7 +91,7 @@ async fn new_state() -> (TempDir, AppState) {
 }
 
 async fn seed_user(state: &AppState, id: &str, username: &str) -> String {
-    fg_store::repo::UserRepository::new(state.pool.clone())
+    fg_store::repo::UserRepository::from_database(state.pool.clone())
         .insert(id, username, "not-a-real-hash", "2026-01-01 00:00:00")
         .await
         .expect("写入用户");

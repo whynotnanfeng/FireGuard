@@ -75,18 +75,19 @@ async fn new_state() -> (TempDir, AppState) {
     let pool = fg_store::db::init_pool(&cfg.db_path)
         .await
         .expect("初始化测试数据库");
+    let database = fg_store::Database::Sqlite(pool);
     let bus = EventBus::new();
     let media = MediaServer::new(fg_app::media_config(&cfg));
     let engine = Engine::new(
         cfg.clone(),
-        pool.clone(),
+        database.clone(),
         bus.clone(),
         media.clone(),
         PathBuf::from("onnxruntime.dll"),
     );
     let state = AppState {
         cfg,
-        pool,
+        pool: database,
         bus,
         media,
         engine,
@@ -174,14 +175,14 @@ impl Drop for EnvVarGuard {
 }
 
 async fn seed_user(state: &AppState, id: &str, username: &str) {
-    fg_store::repo::UserRepository::new(state.pool.clone())
+    fg_store::repo::UserRepository::from_database(state.pool.clone())
         .insert(id, username, "not-a-real-hash", "2026-01-01 00:00:00")
         .await
         .expect("写入用户");
 }
 
 async fn seed_model(state: &AppState, id: &str, user_id: &str) {
-    fg_store::repo::ModelRepository::new(state.pool.clone())
+    fg_store::repo::ModelRepository::from_database(state.pool.clone())
         .insert_model(&fg_store::repo::NewModel {
             id,
             user_id,
@@ -198,7 +199,7 @@ async fn seed_model(state: &AppState, id: &str, user_id: &str) {
 }
 
 async fn seed_task(state: &AppState, id: &str, user_id: &str, model_id: &str) {
-    let repo = fg_store::repo::TaskRepository::new(state.pool.clone());
+    let repo = fg_store::repo::TaskRepository::from_database(state.pool.clone());
     repo.insert_task(&fg_store::repo::NewTask {
         id,
         user_id,
@@ -209,6 +210,8 @@ async fn seed_task(state: &AppState, id: &str, user_id: &str, model_id: &str) {
         description: "",
         detection_config: "{}",
         use_gpu: 0,
+        org_id: "",
+        tenant_id: "",
         created_at: "2026-01-01 00:00:00",
     })
     .await
@@ -522,6 +525,17 @@ async fn user_cannot_access_other_users_task_or_media() {
 
     seed_user(&state, "ua", "alice").await;
     seed_user(&state, "ub", "bob").await;
+    // 新库默认第一个用户是系统管理员；本用例验证普通用户的越权边界，
+    // 显式降级为 viewer（最小权限）。
+    let users = fg_store::repo::UserRepository::from_database(state.pool.clone());
+    users
+        .update_access("ua", "", "viewer")
+        .await
+        .expect("设置 A 为 viewer");
+    users
+        .update_access("ub", "", "viewer")
+        .await
+        .expect("设置 B 为 viewer");
     seed_model(&state, "ma", "ua").await;
     seed_model(&state, "mb", "ub").await;
     seed_task(&state, "task-a", "ua", "ma").await;
@@ -631,12 +645,12 @@ async fn user_cannot_access_other_users_task_or_media() {
         StatusCode::FORBIDDEN
     );
 
-    // 审计查询要求登录，且能读到本次注册/登录之外的媒体访问记录。
+    // 审计查询需要 AuditRead；viewer 不具备，返回 403（RBAC 生效后的合理行为）。
     assert_eq!(
         call(&router, get("/api/audit-logs", Some(&token_a)))
             .await
             .0,
-        StatusCode::OK
+        StatusCode::FORBIDDEN
     );
 }
 
@@ -855,7 +869,7 @@ async fn task_api_derives_model_id_from_primary_binding() {
     seed_model(&state, "mb", "ua").await;
     seed_task(&state, "task-a", "ua", "ma").await;
     // 追加第二模型：主模型仍应是 order_index 最小的 ma。
-    fg_store::repo::TaskRepository::new(state.pool.clone())
+    fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .insert_task_model(
             "task-a-second",
             "task-a",
@@ -887,7 +901,7 @@ async fn task_api_derives_model_id_from_primary_binding() {
     assert_eq!(detail["task_models"].as_array().map(|v| v.len()), Some(2));
 
     // 无绑定任务：字段仍存在，值为空字符串（前端依赖该字段判断）。
-    fg_store::repo::TaskRepository::new(state.pool.clone())
+    fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .insert_task(&fg_store::repo::NewTask {
             id: "task-empty",
             user_id: "ua",
@@ -898,6 +912,8 @@ async fn task_api_derives_model_id_from_primary_binding() {
             description: "",
             detection_config: "{}",
             use_gpu: 0,
+            org_id: "",
+            tenant_id: "",
             created_at: "2026-01-01 00:00:00",
         })
         .await

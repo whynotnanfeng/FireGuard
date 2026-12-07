@@ -1,14 +1,19 @@
 //! 路由装配：REST + WebSocket + 静态资源（单端口部署）。
 
+pub mod alerts;
 pub mod auth;
 pub mod logs;
 pub mod metrics;
 pub mod models;
 pub mod onvif;
+pub mod organizations;
+pub mod rules;
+pub mod scheduler;
 pub mod system;
 pub mod task_media;
 pub mod tasks;
 pub mod upload;
+pub mod users;
 pub mod ws;
 
 use axum::body::Bytes;
@@ -16,7 +21,7 @@ use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -40,6 +45,9 @@ pub fn build_router(state: AppState) -> Router {
     // 慢变量（磁盘水位/CPU/GPU）由后台采样线程刷新，HTTP 请求只读缓存；重复调用幂等。
     fg_app::metrics::spawn_disk_sampler(storage_dir.clone(), results_dir.clone());
 
+    // 告警通知 worker（M5-02）：仅在配置 ALERT_WEBHOOK_URL 时启动；进程内只起一次。
+    crate::notify::spawn_notifier(state.clone());
+
     let api = Router::new()
         .route("/health", get(system::health))
         .route("/health/live", get(metrics::live))
@@ -53,6 +61,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/me", get(auth::me))
         .route("/auth/ws-ticket", post(auth::ws_ticket))
         .route("/auth/media-ticket", post(auth::media_ticket))
+        // SSO（OIDC）：start 匿名发起，callback 由 IdP 重定向回来（白名单放行）。
+        .route("/auth/oidc/start", get(crate::oidc::start))
+        .route("/auth/oidc/callback", get(crate::oidc::callback))
+        // 用户/组织与审计链（M5-03/M5-04）。
+        .route("/users", get(users::list))
+        .route("/users/{user_id}/access", put(users::update_access))
+        .route(
+            "/organizations",
+            get(organizations::list).put(organizations::upsert),
+        )
+        .route("/organizations/{org_id}", delete(organizations::delete))
         .route(
             "/models",
             get(models::list)
@@ -115,6 +134,21 @@ pub fn build_router(state: AppState) -> Router {
         .route("/logs/diag", post(logs::diag))
         .route("/logs/batch", post(logs::batch))
         .route("/audit-logs", get(logs::audit_logs))
+        .route("/audit-logs/verify", get(logs::audit_verify))
+        // 规则/告警（M5-01/M5-02）：规则批量覆盖，告警查询与处警流转。
+        .route("/rules", get(rules::list).put(rules::upsert))
+        .route("/rules/{rule_id}", delete(rules::delete))
+        // 调度（M3）：worker 注册/心跳/排水与分配查询，供后续调度客户端消费。
+        .route("/workers", get(scheduler::list).post(scheduler::register))
+        .route("/workers/{worker_id}/heartbeat", post(scheduler::heartbeat))
+        .route("/workers/{worker_id}/drain", post(scheduler::drain))
+        .route("/scheduler/assignments", get(scheduler::assignments))
+        .route("/scheduler/pending", get(scheduler::pending))
+        .route("/scheduler/failover", post(scheduler::failover))
+        .route("/alerts", get(alerts::list))
+        .route("/alerts/{alert_id}/ack", post(alerts::ack))
+        .route("/alerts/{alert_id}/investigate", post(alerts::investigate))
+        .route("/alerts/{alert_id}/resolve", post(alerts::resolve))
         .route("/webrtc", post(webrtc_proxy))
         // 历史分片列表/检测记录在长时间运行后可能很大，压缩只作用于 JSON API；
         // /storage（HLS）与 /results（媒体文件）在压缩层之外，避免白白消耗 CPU。
@@ -127,18 +161,24 @@ pub fn build_router(state: AppState) -> Router {
 
     let spa = ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html")));
 
-    let results = Router::new().fallback_service(ServeDir::new(results_dir));
+    // S3 模式：媒体由预签名 URL 直连对象存储，不再代理本地目录；
+    // 本地模式行为不变，仍由 ServeDir 提供 /storage 与 /results。
+    let media = if state.blob().is_local() {
+        let results = Router::new().fallback_service(ServeDir::new(results_dir));
 
-    // HLS 资源必须带正确的 MIME 且禁用缓存，否则浏览器会播放旧分片或拒绝播放。
-    let storage = Router::new()
-        .fallback_service(ServeDir::new(storage_dir))
-        .layer(axum::middleware::from_fn(storage_headers));
+        // HLS 资源必须带正确的 MIME 且禁用缓存，否则浏览器会播放旧分片或拒绝播放。
+        let storage = Router::new()
+            .fallback_service(ServeDir::new(storage_dir))
+            .layer(axum::middleware::from_fn(storage_headers));
 
-    // 鉴权放在 nest 外层：nest 会剥离前缀，内层中间件拿不到完整任务路径。
-    let media = Router::new()
-        .nest("/results", results)
-        .nest("/storage", storage)
-        .layer(middleware::from_fn_with_state(state.clone(), media_auth));
+        // 鉴权放在 nest 外层：nest 会剥离前缀，内层中间件拿不到完整任务路径。
+        Router::new()
+            .nest("/results", results)
+            .nest("/storage", storage)
+            .layer(middleware::from_fn_with_state(state.clone(), media_auth))
+    } else {
+        Router::new()
+    };
 
     Router::new()
         .nest("/api", api)
@@ -209,14 +249,21 @@ async fn media_auth(State(state): State<AppState>, req: Request, next: Next) -> 
 
     let path = req.uri().path().to_string();
     if let Some(task_id) = media_task_id(&path) {
-        let owner = fg_store::repo::TaskRepository::new(state.pool.clone())
-            .owner_id(&task_id)
+        match fg_store::repo::TaskRepository::from_database(state.pool.clone())
+            .find(&task_id)
             .await
-            .unwrap_or(None);
-        match owner {
-            Some(user_id) if user_id == claims.sub => {}
-            Some(_) => return crate::error::ApiError::forbidden("Forbidden").into_response(),
-            None => return crate::error::ApiError::not_found("Not found").into_response(),
+        {
+            Ok(Some(task)) => {
+                // 属主或角色数据范围内可见（组织范围），否则拒绝。
+                if !crate::middleware::media_can_view(&state, &claims.sub, &task).await {
+                    return crate::error::ApiError::forbidden("Forbidden").into_response();
+                }
+            }
+            Ok(None) => return crate::error::ApiError::not_found("Not found").into_response(),
+            Err(err) => {
+                tracing::error!("[Auth] 查询媒体任务失败: {err}");
+                return crate::error::ApiError::internal("数据库操作失败").into_response();
+            }
         }
 
         // HLS 每分钟有数十个分片请求，按 user+task+分钟去重，避免审计表被打爆。
@@ -365,7 +412,7 @@ pub async fn webrtc_proxy(
     let Some(task_id) = parse_stream_path(&q.stream) else {
         return crate::error::ApiError::bad_request("Invalid stream name").into_response();
     };
-    match fg_store::repo::TaskRepository::new(state.pool.clone())
+    match fg_store::repo::TaskRepository::from_database(state.pool.clone())
         .owner_id(&task_id)
         .await
     {

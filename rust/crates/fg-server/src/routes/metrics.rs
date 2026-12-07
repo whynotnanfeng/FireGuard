@@ -36,7 +36,7 @@ pub async fn live() -> Json<serde_json::Value> {
 
 /// 就绪探针：数据库可查询、数据目录可写才返回 200，否则 503。
 pub async fn ready(State(state): State<AppState>) -> Response {
-    let db_ok = fg_store::db::ping(&state.pool).await;
+    let db_ok = state.pool.ping().await;
     if !db_ok {
         tracing::warn!("[Ready] 数据库探测失败");
     }

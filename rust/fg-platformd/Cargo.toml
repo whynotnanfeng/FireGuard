@@ -6,12 +6,13 @@ rust-version.workspace = true
 description = "FireGuard 中心版 role 二进制：control / media-worker / inference-worker / fusion-worker"
 
 [dependencies]
-fg-app = { path = "../crates/fg-app" }
+# 中心版共享内核：PostgreSQL 仓储 + Redis Streams 总线 + S3/MinIO 对象存储。
+fg-app = { path = "../crates/fg-app", features = ["postgres", "redis-streams", "object-store"] }
 fg-contracts = { path = "../crates/fg-contracts" }
 fg-domain = { path = "../crates/fg-domain" }
 fg-platform = { path = "../crates/fg-platform" }
-fg-server = { path = "../crates/fg-server" }
-fg-store = { path = "../crates/fg-store" }
+fg-server = { path = "../crates/fg-server", features = ["postgres"] }
+fg-store = { path = "../crates/fg-store", features = ["postgres"] }
 anyhow = "1"
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }

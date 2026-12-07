@@ -15,10 +15,11 @@ use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::model_guard::{self, ModelLimits, ModelReject};
+use fg_app::rbac::{DataScope, Principal};
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_db, fmt_iso, now_beijing, parse_dt};
 use fg_store::models::ModelRow;
-use fg_store::repo::ModelRepository;
+use fg_store::repo::{ModelRepository, UserRepository};
 
 const DEFAULT_MODEL_LOAD_TIMEOUT_SECS: u64 = 30;
 
@@ -121,6 +122,31 @@ async fn read_multipart(
     Ok((fields, file))
 }
 
+/// 模型可见性：属主本人，或按属主所属组织落在主体数据范围内。
+///
+/// 模型行没有组织列，因此用属主用户的 `org_id` 近似；`Own` 范围只能看自己。
+async fn model_visible(state: &AppState, principal: &Principal, row: &ModelRow) -> ApiResult<bool> {
+    if row.user_id == principal.user_id {
+        return Ok(true);
+    }
+    let policy = crate::routes::organizations::load_policy(state).await?;
+    if matches!(policy.data_scope(principal), DataScope::Own) {
+        return Ok(false);
+    }
+    let Some(owner) = UserRepository::from_database(state.pool.clone())
+        .find_by_id(&row.user_id)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let org = owner.org_id.trim();
+    Ok(if org.is_empty() {
+        matches!(policy.data_scope(principal), DataScope::All)
+    } else {
+        policy.can_see_task(principal, &row.user_id, Some(org))
+    })
+}
+
 fn model_to_json(m: &ModelRow) -> Value {
     json!({
         "id": m.id,
@@ -151,9 +177,30 @@ pub async fn list(
 ) -> ApiResult<Json<Value>> {
     let skip = query.skip.unwrap_or(0).max(0);
     let limit = query.limit.unwrap_or(20).clamp(1, 500);
-    let (total, items) = ModelRepository::new(state.pool.clone())
-        .list_models(&user.id, skip, limit)
-        .await?;
+    let principal = AuthUser { user }.principal();
+    let owners = crate::routes::tasks::visible_owner_ids(&state, &principal).await?;
+    let repo = ModelRepository::from_database(state.pool.clone());
+
+    let (total, items) = if owners.len() == 1 {
+        repo.list_models(&owners[0], skip, limit).await?
+    } else {
+        // 与任务列表同样按可见属主归并；模型行没有组织列，只能通过属主组织判定。
+        let fetch = (skip + limit).clamp(1, 5000);
+        let mut merged: Vec<ModelRow> = Vec::new();
+        for owner in &owners {
+            let (_, rows) = repo.list_models(owner, 0, fetch).await?;
+            merged.extend(rows);
+        }
+        merged.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        merged.dedup_by(|a, b| a.id == b.id);
+        let total = merged.len() as i64;
+        let page = merged
+            .into_iter()
+            .skip(skip as usize)
+            .take(limit as usize)
+            .collect();
+        (total, page)
+    };
     Ok(Json(json!({
         "total": total,
         "items": items.iter().map(model_to_json).collect::<Vec<_>>(),
@@ -231,7 +278,7 @@ pub async fn create(
         });
 
     let created = now_beijing();
-    let repo = ModelRepository::new(state.pool.clone());
+    let repo = ModelRepository::from_database(state.pool.clone());
     repo.insert_model(&fg_store::repo::NewModel {
         id: &id,
         user_id: &user.id,
@@ -268,12 +315,13 @@ pub async fn get(
     AuthUser { user }: AuthUser,
     Path(model_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let row = ModelRepository::new(state.pool.clone())
+    let row = ModelRepository::from_database(state.pool.clone())
         .model(&model_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Model not found"))?;
-    if row.user_id != user.id {
-        return Err(ApiError::forbidden("Access denied"));
+    let principal = AuthUser { user }.principal();
+    if !model_visible(&state, &principal, &row).await? {
+        return Err(ApiError::not_found("Model not found"));
     }
     Ok(Json(model_to_json(&row)))
 }
@@ -291,13 +339,14 @@ pub async fn update(
     Path(model_id): Path<String>,
     Json(body): Json<ModelUpdate>,
 ) -> ApiResult<Json<Value>> {
-    let repo = ModelRepository::new(state.pool.clone());
+    let repo = ModelRepository::from_database(state.pool.clone());
     let row = repo
         .model(&model_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Model not found"))?;
-    if row.user_id != user.id {
-        return Err(ApiError::forbidden("Access denied"));
+    let principal = AuthUser { user }.principal();
+    if !model_visible(&state, &principal, &row).await? {
+        return Err(ApiError::not_found("Model not found"));
     }
 
     let label_config = body
@@ -325,14 +374,13 @@ pub async fn delete(
     headers: HeaderMap,
     Path(model_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let user = &auth.user;
-    let repo = ModelRepository::new(state.pool.clone());
+    let repo = ModelRepository::from_database(state.pool.clone());
     let row = repo
         .model(&model_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Model not found"))?;
-    if row.user_id != user.id {
-        return Err(ApiError::forbidden("Access denied"));
+    if !model_visible(&state, &auth.principal(), &row).await? {
+        return Err(ApiError::not_found("Model not found"));
     }
 
     let ids = repo.tasks_referencing_model(&model_id).await?;

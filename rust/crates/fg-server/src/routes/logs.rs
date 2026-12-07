@@ -101,8 +101,7 @@ pub struct AuditQuery {
     pub offset: Option<i64>,
 }
 
-/// 审计查询：当前没有 RBAC，任何登录用户都能看到全部审计；
-/// 中心版 M5 引入组织/角色后再按可见范围收紧。
+/// 审计查询：需要 `AuditRead` 动作（由统一鉴权中间件按路由前缀映射）。
 pub async fn audit_logs(
     State(state): State<AppState>,
     CurrentUser { user }: CurrentUser,
@@ -110,7 +109,7 @@ pub async fn audit_logs(
 ) -> ApiResult<Json<Vec<AuditEntry>>> {
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
-    let rows = AuditRepository::new(state.pool.clone())
+    let rows = AuditRepository::from_database(state.pool.clone())
         .list(limit, offset)
         .await?;
     crate::audit::record_actor(
@@ -125,4 +124,40 @@ pub async fn audit_logs(
     )
     .await;
     Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+pub struct AuditVerifyQuery {
+    #[serde(default)]
+    pub from_seq: Option<u64>,
+}
+
+/// 校验审计哈希链：返回是否完整以及被篡改的位置（从 0 开始）。
+pub async fn audit_verify(
+    State(state): State<AppState>,
+    CurrentUser { user }: CurrentUser,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<AuditVerifyQuery>,
+) -> ApiResult<Json<Value>> {
+    let from_seq = q.from_seq.unwrap_or(0);
+    let tampered_positions = AuditRepository::from_database(state.pool.clone())
+        .verify_chain(Some(from_seq))
+        .await?;
+    let ok = tampered_positions.is_empty();
+    let ip = crate::audit::client_ip(&headers);
+    crate::audit::record_actor(
+        &state,
+        &user.id,
+        &user.username,
+        "audit.verify",
+        "audit_logs",
+        &format!("from_seq={from_seq} ok={ok} tampered={tampered_positions:?}"),
+        &ip,
+        "success",
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": ok,
+        "tampered_positions": tampered_positions,
+    })))
 }
