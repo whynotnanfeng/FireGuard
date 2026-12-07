@@ -23,6 +23,26 @@
           <span class="nav-icon"><AppstoreOutlined /></span>
           <span class="nav-label">模型库</span>
         </router-link>
+        <router-link to="/alerts" class="nav-item" active-class="active">
+          <span class="nav-icon"><AlertOutlined /></span>
+          <span class="nav-label">告警中心</span>
+        </router-link>
+        <router-link to="/rules" class="nav-item" active-class="active">
+          <span class="nav-icon"><SafetyOutlined /></span>
+          <span class="nav-label">规则管理</span>
+        </router-link>
+        <router-link to="/users" class="nav-item" active-class="active">
+          <span class="nav-icon"><TeamOutlined /></span>
+          <span class="nav-label">用户管理</span>
+        </router-link>
+        <router-link to="/organizations" class="nav-item" active-class="active">
+          <span class="nav-icon"><ApartmentOutlined /></span>
+          <span class="nav-label">组织架构</span>
+        </router-link>
+        <router-link to="/workers" class="nav-item" active-class="active">
+          <span class="nav-icon"><ClusterOutlined /></span>
+          <span class="nav-label">Worker 调度</span>
+        </router-link>
       </nav>
       <div class="sidebar-footer">
         <div class="version-info">v3.0.0</div>
@@ -31,7 +51,7 @@
 
     <div class="main-content">
       <header class="header">
-        <div class="page-title">{{ route.path === '/monitor' ? '监控看板' : (route.path === '/models' ? '模型库' : '任务管理') }}</div>
+        <div class="page-title">{{ pageTitle }}</div>
         <div class="user-info">
           <a-dropdown :trigger="['click']">
             <span class="dropdown-link" @click.prevent>
@@ -66,18 +86,63 @@
           <AppstoreOutlined />
           <span>模型</span>
         </router-link>
+        <router-link to="/alerts" class="mobile-nav-item" active-class="active">
+          <AlertOutlined />
+          <span>告警</span>
+        </router-link>
+        <router-link to="/rules" class="mobile-nav-item" active-class="active">
+          <SafetyOutlined />
+          <span>规则</span>
+        </router-link>
+        <router-link to="/users" class="mobile-nav-item" active-class="active">
+          <TeamOutlined />
+          <span>用户</span>
+        </router-link>
+        <router-link to="/organizations" class="mobile-nav-item" active-class="active">
+          <ApartmentOutlined />
+          <span>组织</span>
+        </router-link>
+        <router-link to="/workers" class="mobile-nav-item" active-class="active">
+          <ClusterOutlined />
+          <span>调度</span>
+        </router-link>
       </nav>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRoute } from 'vue-router'
-import { DashboardOutlined, UnorderedListOutlined, AppstoreOutlined, UserOutlined, FireOutlined } from '@ant-design/icons-vue'
+import {
+  DashboardOutlined,
+  UnorderedListOutlined,
+  AppstoreOutlined,
+  UserOutlined,
+  FireOutlined,
+  AlertOutlined,
+  SafetyOutlined,
+  TeamOutlined,
+  ApartmentOutlined,
+  ClusterOutlined,
+} from '@ant-design/icons-vue'
 
 const authStore = useAuthStore()
 const route = useRoute()
+
+const PAGE_TITLES: Record<string, string> = {
+  '/monitor': '监控看板',
+  '/tasks': '任务管理',
+  '/models': '模型库',
+  '/alerts': '告警中心',
+  '/rules': '规则管理',
+  '/users': '用户管理',
+  '/organizations': '组织架构',
+  '/workers': 'Worker 调度',
+}
+
+const pageTitle = computed(() => PAGE_TITLES[route.path] ?? '任务管理')
 
 function handleCommand(cmd: string) {
   if (cmd === 'logout') {
@@ -152,6 +217,7 @@ function handleCommand(cmd: string) {
   flex: 1;
   position: relative;
   z-index: 1;
+  overflow-y: auto;
 }
 
 .nav-item {
@@ -280,6 +346,7 @@ function handleCommand(cmd: string) {
   justify-content: space-around;
   align-items: center;
   padding-bottom: env(safe-area-inset-bottom);
+  overflow-x: auto;
 }
 
 .mobile-nav-item {
@@ -291,6 +358,8 @@ function handleCommand(cmd: string) {
   text-decoration: none;
   font-size: 12px;
   transition: all 0.2s;
+  flex: 0 0 auto;
+  min-width: 52px;
 }
 
 .mobile-nav-item span {

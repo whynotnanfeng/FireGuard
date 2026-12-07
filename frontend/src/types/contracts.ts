@@ -17,6 +17,33 @@ export interface ComponentHealth {
   status: HealthStatus
 }
 
+export interface DetectionBox {
+  conf?: number
+  h?: number
+  label?: string
+  track_id?: number | null
+  w?: number
+  x?: number
+  y?: number
+}
+
+export interface DetectionFrame {
+  backend?: string | null
+  boxes?: Array<DetectionBox>
+  frame_height?: number | null
+  frame_pts_ms?: number | null
+  frame_width?: number | null
+  is_history?: boolean | null
+  media_pts_ms?: number | null
+  modality?: string | null
+  model_id?: string | null
+  model_version?: string | null
+  output_kind?: string | null
+  timestamp?: number | null
+  timestamp_ms?: number | null
+  wall_clock?: number | null
+}
+
 export interface Event {
   event_id: string
   idempotency_key: string
@@ -75,6 +102,7 @@ export interface TaskAlertEvent {
 }
 
 export interface TaskDetectionEvent {
+  batch?: Array<DetectionFrame>
   outputs?: Array<unknown>
   task_id: string
 }
@@ -103,13 +131,20 @@ export type TaskStatus =
   | "queued"
   | "completed"
   | "failed"
-  | "exception";
+  | "exception"
+  | "deleted";
 
 export interface TaskStatusEvent {
+  annotated_hls_url?: string | null
+  hls_url?: string | null
   message?: string | null
   previous_status?: TaskStatus | null
+  server_time?: number | null
   status: TaskStatus
   task_id: string
+  watch_mode?: string | null
+  webrtc_url?: string | null
+  ws_type?: string | null
 }
 
 export type WorkerStatus =
