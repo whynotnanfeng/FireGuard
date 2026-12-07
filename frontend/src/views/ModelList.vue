@@ -126,7 +126,7 @@
           </template>
 
           <template v-if="column.key === 'created_at'">
-             {{ formatDate(record.created_at) }}
+             {{ formatDateTime(record.created_at) }}
           </template>
 
           <template v-if="column.key === 'action'">
@@ -238,6 +238,7 @@ import { message, Modal } from 'ant-design-vue'
 import { CloudUploadOutlined, ReloadOutlined, DownOutlined, UpOutlined } from '@ant-design/icons-vue'
 import LabelMappingEditor from '@/components/LabelMappingEditor.vue'
 import CustomPagination from '@/components/CustomPagination.vue'
+import { formatDateTime, parseServerTime } from '@/utils/time'
 import dayjs, { type Dayjs } from 'dayjs'
 
 const models = ref<DetectionModel[]>([])
@@ -305,7 +306,8 @@ const filteredModels = computed(() => {
       return false
     }
     if (filters.dateRange && filters.dateRange.length === 2) {
-      const created = new Date(m.created_at).getTime()
+      // 解析失败保持 NaN，比较恒为 false，与旧的 new Date(...).getTime() 行为一致。
+      const created = parseServerTime(m.created_at)?.getTime() ?? Number.NaN
       const start = filters.dateRange[0].startOf('day').valueOf()
       const end = filters.dateRange[1].endOf('day').valueOf()
       if (created < start || created > end) {
@@ -380,11 +382,6 @@ const columns = [
   { title: '创建时间', key: 'created_at', width: 180 },
   { title: '操作', key: 'action', width: 200, fixed: 'right' }
 ]
-
-function formatDate(ds: string) {
-  if (!ds) return ''
-  return new Date(ds).toLocaleString()
-}
 
 async function loadData() {
   loading.value = true

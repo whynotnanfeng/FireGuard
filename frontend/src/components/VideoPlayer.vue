@@ -1,16 +1,12 @@
 <template>
-  <div class="video-player-container" role="region" aria-label="视频播放器">
-    <div v-if="showOverlay" class="overlay">
-      <template v-if="streamState === 'exception'">
-        <div class="state-icon exception-icon">&#9888;</div>
-        <div class="state-label">{{ errorMsg || '连接中断' }}</div>
-        <div class="state-sub">{{ errorMsg ? '请根据提示检查环境配置' : '请检查网络或查看历史录像' }}</div>
-      </template>
-    </div>
+  <div class="video-player-container" role="region" :aria-label="t('player.aria.videoPlayer')">
+    <PlayerStatusOverlay
+      v-if="streamState === 'exception'"
+      :error-msg="errorMsg"
+    />
 
     <div class="frame-container">
       <video
-        v-show="playbackMode === 'hls'"
         ref="videoPlayerRef"
         autoplay
         :muted="isMuted"
@@ -27,136 +23,36 @@
         @seeked="onVideoSeeked"
       ></video>
 
-      <WebRTCPlayer
-        v-if="playbackMode === 'webrtc' && webrtcStreamPath"
-        ref="webrtcPlayerRef"
-        :stream-path="webrtcStreamPath"
-        class="video-frame"
-        :class="{ 'playback-video': playMode === 'history' }"
-        @playing="onWebRTCPlaying"
-        @error="onWebRTCError"
+      <PlayerFrameOverlay
+        :stream-state="streamState"
+        :is-detection-stale="isDetectionStale"
+        :show-video-overlay="showVideoOverlay"
+        :is-video-actually-playing="isVideoActuallyPlaying"
+        :retry-attempt="retryAttempt"
+        :retry-max="retryMax"
       />
 
-      <!-- V4.6: 全模式使用内嵌方案，检测框由 AnnotatedHLSWriter 嵌入 HLS 视频流，前端无 Canvas -->
-
-      <!-- 【P2 修复】：检测数据过期提示 -->
-      <div v-if="isDetectionStale && streamState === 'running'" class="stale-detection-badge">
-        <span class="stale-dot"></span>
-        <span class="stale-text">检测恢复中</span>
-      </div>
-
-      <!-- Video Loading Overlay -->
-      <div v-if="showVideoOverlay" class="video-overlay-inner">
-        <template v-if="streamState === 'connecting'">
-          <div class="state-icon connecting-pulse"></div>
-          <div class="state-label">正在连接视频服务...</div>
-        </template>
-        <template v-else-if="streamState === 'loading' || streamState === 'model_loading'">
-          <div class="state-icon loading-bar-wrap">
-            <div class="loading-bar"></div>
-          </div>
-          <div class="state-label">正在准备监控画面...</div>
-        </template>
-        <template v-else-if="streamState === 'retry'">
-          <div class="state-icon retry-spin"></div>
-          <div class="state-label">视频源连接波动，正在重试 ({{ retryAttempt }}/{{ retryMax }})</div>
-        </template>
-        <template v-else-if="streamState === 'buffering'">
-          <div class="state-icon loading-bar-wrap">
-            <div class="loading-bar"></div>
-          </div>
-          <div class="state-label">画面加载中，请稍候...</div>
-        </template>
-        <template v-else-if="streamState === 'running' && !isVideoActuallyPlaying">
-          <div class="state-icon loading-bar-wrap">
-            <div class="loading-bar"></div>
-          </div>
-          <div class="state-label">画面加载中，请稍候...</div>
-        </template>
-        <template v-else-if="streamState === 'recovering'">
-          <div class="state-icon connecting-pulse"></div>
-          <div class="state-label">网络不稳定，尝试重连中...</div>
-        </template>
-      </div>
-
-      <div class="controls" v-if="canControl">
-        <div class="mode-tag" :class="{ 'is-live': playMode !== 'history' }">
-          {{ playMode === 'history' ? '历史回放' : '实时监控' }}
-        </div>
-
-        <a-divider type="vertical" border-color="rgba(255,255,255,0.2)" />
-
-        <div class="mode-tag" :class="{ 'is-webrtc': playbackMode === 'webrtc' }">
-          {{ playbackMode === 'webrtc' ? 'WebRTC' : 'HLS' }}
-        </div>
-
-        <a-divider type="vertical" border-color="rgba(255,255,255,0.2)" />
-
-        <div class="controls-action-group">
-          <a-tooltip :title="isActuallyPlaying ? '暂停' : '播放'">
-            <a-button
-              type="primary"
-              shape="circle"
-              @click="handleUnifiedPlayPause"
-              class="play-pause-btn"
-            >
-              <template #icon>
-                <PauseOutlined v-if="isActuallyPlaying" />
-                <CaretRightOutlined v-else />
-              </template>
-            </a-button>
-          </a-tooltip>
-
-          <a-tooltip title="返回实时监控">
-            <a-button
-              v-show="playMode === 'history'"
-              shape="circle"
-              @click="jumpToLive"
-              class="rollback-btn"
-              style="margin-left: 12px;"
-            >
-              <template #icon><RollbackOutlined /></template>
-            </a-button>
-          </a-tooltip>
-
-          <a-tooltip :title="currentChannel === 'annotated' ? '切换到IR标注流' : '切换到RGB标注流'">
-            <a-button
-              v-show="isDualStream"
-              shape="circle"
-              @click="toggleChannel"
-              class="rollback-btn"
-              style="margin-left: 12px;"
-            >
-              <template #icon><SwapOutlined /></template>
-            </a-button>
-          </a-tooltip>
-        </div>
-      </div>
+      <PlayerControls
+        :can-control="canControl"
+        :play-mode="playMode"
+        :is-actually-playing="isActuallyPlaying"
+        :is-dual-stream="isDualStream"
+        :current-channel="currentChannel"
+        @toggle-play="handleUnifiedPlayPause"
+        @jump-to-live="jumpToLive"
+        @toggle-channel="toggleChannel"
+      />
     </div>
 
-    <div v-if="shouldShowTimeline" class="history-seekbar-container">
-      <div class="seekbar-label" style="color: #eee; font-weight: 500; font-variant-numeric: tabular-nums;">
-        {{ displayCurrentTimeStr }} / {{ displayMaxTimeStr }}
-      </div>
-      <div
-        class="seekbar-wrap"
-        ref="seekbarWrapRef"
-        @mousemove="handleSeekBarHover"
-        @mouseleave="showHoverTooltip = false"
-        style="position: relative;"
-      >
-        <div v-if="showHoverTooltip" class="seekbar-tooltip" :style="{ left: hoverX + 'px' }">
-          {{ hoverTimeAbs }}
-        </div>
-        <a-slider
-          :value="sliderValue"
-          :max="100"
-          :tip-formatter="tipFormatter"
-          @change="handleGlobalSeek"
-          @afterChange="handleSeekAfterChange"
-        />
-      </div>
-    </div>
+    <PlayerTimeline
+      :visible="shouldShowTimeline"
+      :current-time-str="displayCurrentTimeStr"
+      :max-time-str="displayMaxTimeStr"
+      :slider-value="sliderValue"
+      :max-seconds="timelineMax"
+      @change="handleGlobalSeek"
+      @after-change="handleSeekAfterChange"
+    />
 
     <div class="detection-records-panel" v-show="showRecordsPanel">
       <DetectionEventsPanel
@@ -173,7 +69,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import Hls from 'hls.js'
 import { useTaskStore } from '@/stores/task'
 import { tasksApi, type DetectionRecord } from '@/api/tasks'
@@ -187,15 +83,20 @@ import { useMediaClock } from '@/composables/useMediaClock'
 import { bindHlsErrorHandler, createHlsForMedia, destroyHls } from '@/composables/useHlsPlayer'
 import { useDetectionBuffer } from '@/composables/useDetectionBuffer'
 import { useLiveDrift } from '@/composables/useLiveDrift'
-import WebRTCPlayer from '@/components/WebRTCPlayer.vue'
+import { usePlayerPoller } from '@/composables/usePlayerPoller'
+import { usePlaybackTimeline } from '@/composables/usePlaybackTimeline'
+import { useChannelState } from '@/composables/useChannelState'
+import { useHistoricalDetection } from '@/composables/useHistoricalDetection'
+import { useDetectionStale } from '@/composables/useDetectionStale'
+import { useDetectionRenderer } from '@/composables/useDetectionRenderer'
+import { useSeekController } from '@/composables/useSeekController'
+import PlayerStatusOverlay from '@/components/player/PlayerStatusOverlay.vue'
+import PlayerFrameOverlay from '@/components/player/PlayerFrameOverlay.vue'
+import PlayerControls from '@/components/player/PlayerControls.vue'
+import PlayerTimeline from '@/components/player/PlayerTimeline.vue'
 import DetectionEventsPanel from '@/components/DetectionEventsPanel.vue'
-import {
-  PauseOutlined,
-  CaretRightOutlined,
-  RollbackOutlined,
-  SwapOutlined,
-} from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
+import { t } from '@/i18n/zh-CN'
 
 type StreamState = 'connecting' | 'retry' | 'loading' | 'model_loading' | 'running' | 'exception' | 'recovering' | 'paused_end' | 'buffering'
 
@@ -208,174 +109,85 @@ const props = defineProps<{
 const emit = defineEmits(['close', 'status-change', 'time-update', 'playback-absolute-time', 'play-mode-change'])
 
 const videoPlayerRef = ref<HTMLVideoElement | null>(null)
-const webrtcPlayerRef = ref<InstanceType<typeof WebRTCPlayer> | null>(null)
 const streamState = ref<StreamState>('connecting')
-const isFrozen = ref(false)
 const errorMsg = ref('')
 const retryAttempt = ref(0)
 const retryMax = ref(5)
-const resuming = ref(false)
 const isMuted = ref(true)
 
-const playbackMode = ref<'hls' | 'webrtc'>('hls')
-const webrtcStreamPath = ref('')
-const webrtcLatencyMs = ref(0)
+const isVideoActuallyPlaying = ref(false)
+const isVideoPaused = ref(false)
+// 用户主动暂停（区别于切流/换源时被内部 pause() 打断）。
+// 只有它为 true 时才阻止自动续播，避免"暂停后画面每隔几秒又动了"。
+const userPaused = ref(false)
+// 暂停时冻结的画面位置：实时模式下滑块停在这里，总时长继续增长。
+const pausedAtSeconds = ref<number | null>(null)
+const lastConfirmedPlayingTime = ref(0)
 
 const taskStore = useTaskStore()
+const poller = usePlayerPoller()
 
 let ws: WebSocket | null = null
 let isActive = true
 let historyController: AbortController | null = null
-let rafId: number | null = null
-let connectionTimeout: any = null
+let connectionTimeout: number | null = null
 const wsReconnectCount = ref(0)
 const WS_MAX_RECONNECT = 5
-let detectionStaleReconnectTimer: number | null = null
-const STALE_RECONNECT_THRESHOLD_MS = 20000
 let lastRecoveredTime = 0
 const RECOVERED_DEBOUNCE_MS = 3000
+let lastDetectionMessageTime = Date.now()
 
-const playMode = ref<'live' | 'history'>('live')
-// 历史模式下"当前快照末端"（可播放的最大位置）。进入历史时冻结，
-// 需要拖到更新的录像时由 refreshSnapshotAndSeek() 扩大。
-const frozenDuration = ref(0)
-const frozenRealTime = ref(0)
 let isSwitchingStream = false
 let pendingHlsSeek: number | undefined = undefined
 
-let hls: Hls | null = null;
-const isVideoActuallyPlaying = ref(false); 
-// V4.6: 全模式内嵌方案 — AnnotatedHLSWriter 将检测框嵌入 HLS，前端无 Canvas。
+let hls: Hls | null = null
 
-const showRecordsPanel = computed(() => {
-  if (props.showRecordsPanel !== undefined) return props.showRecordsPanel
-  return ['connecting', 'retry', 'loading', 'model_loading', 'running', 'recovering', 'buffering', 'paused_end', 'exception'].includes(streamState.value)
+const eventsPollingEnabled = ref(false)
+
+// ── 时间轴状态（总时长、播放位置、实时/历史模式、滑块比例）──
+const {
+  playMode,
+  frozenDuration,
+  frozenRealTime,
+  totalDuration,
+  currentGlobalTime,
+  isUserSeeking,
+  pendingSeekSeconds,
+  lastSeekTarget,
+  timelineMax,
+  sliderValue,
+  displayCurrentTimeStr,
+  displayMaxTimeStr,
+  startRunningSecondsCounter,
+  stopRunningSecondsCounter,
+  isRunningSeconds,
+  freezeRecordingClock,
+} = usePlaybackTimeline({
+  poller,
+  getVideo: () => videoPlayerRef.value,
+  isSwitching: () => isSwitchingStream,
+  isUserPaused: () => userPaused.value,
+  getPausedAtSeconds: () => pausedAtSeconds.value,
+  onTimeUpdate: (seconds) => emit('time-update', seconds),
+  onFreezeRecording: () => { void loadHistory() },
 })
 
-const isVideoPaused = ref(false);
-// 用户主动暂停（区别于切流/换源时被内部 pause() 打断）。
-// 只有它为 true 时才阻止自动续播，避免"暂停后画面每隔几秒又动了"。
-const userPaused = ref(false);
-// 暂停时冻结的画面位置：实时模式下滑块停在这里，总时长继续增长。
-const pausedAtSeconds = ref<number | null>(null);
-const isVideoReady = ref(false);
-const lastConfirmedPlayingTime = ref(0);
-
-const showVideoOverlay = computed(() => {
-  if (streamState.value === 'exception') return false;
-  
-  const loadingStates: StreamState[] = ['connecting', 'retry', 'loading', 'model_loading', 'recovering'];
-  
-  if (loadingStates.includes(streamState.value)) return true;
-
-  if (playbackMode.value === 'webrtc') return false;
-
-  if (isVideoPaused.value) return false;
-  
-  if (streamState.value === 'running') {
-    const video = videoPlayerRef.value;
-    if (!video) return true;
-
-    const recentlyPlaying = (Date.now() - lastConfirmedPlayingTime.value) < 5000;
-    if (recentlyPlaying) return false;
-
-    if (video.readyState < 2 || !isVideoActuallyPlaying.value) {
-      return true;
-    }
-  }
-
-  if (streamState.value === 'buffering') {
-    const recentlyPlaying = (Date.now() - lastConfirmedPlayingTime.value) < 5000;
-    if (recentlyPlaying) return false;
-    return true;
-  }
-
-  return false;
-});
-
-
-// 防抖工具函数（带 cancel：返回实时时必须取消待执行的跳转，
-// 否则 400ms 后那次迟到的 seek 会把画面又拽回历史位置）
-type Debounced<F extends (...args: any[]) => any> = F & { cancel: () => void }
-
-function debounce<F extends (...args: any[]) => any>(fn: F, delay: number): Debounced<F> {
-  let timer: any = null;
-  const wrapped = ((...args: any[]) => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      fn(...args);
-    }, delay);
-  }) as Debounced<F>;
-  wrapped.cancel = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-  return wrapped;
-}
-
-// 从实时切历史时，用户点击的位置要立刻反映在滑块上。
-// 存秒数而不是百分比：历史模式下总时长（已录制时长）还在增长，
-// 按百分比回算会让滑块慢慢漂移，观感像“先跳一下再回去”。
-const pendingSeekSeconds = ref<number | null>(null)
-// 最近一次点击/拖拽的目标秒数，松手后用它决定是否需要扩大历史快照。
-let lastSeekTarget: number | null = null
-
-// 时间轴右端的“总时长”：实时是会话时长，历史是**当前已录制时长**。
-// 任务仍在录像时会继续增长，暂停位置的比例因此会相对变化，
-// 而不是被进入历史那一刻的数值永久冻结。
-const timelineMax = computed(() => {
-  if (playMode.value === 'live') return totalDuration.value
-  return Math.max(totalDuration.value, frozenDuration.value)
-})
-
-const sliderValue = computed(() => {
-  if (pendingSeekSeconds.value !== null && timelineMax.value > 0) {
-    return Math.min(100, (pendingSeekSeconds.value / timelineMax.value) * 100)
-  }
-  if (playMode.value === 'live') {
-    // 用户主动暂停时停在暂停位置；总时长继续增长，比例会自然从 1/1 变成 1/3、1/4。
-    if (userPaused.value && pausedAtSeconds.value !== null && totalDuration.value > 0) {
-      return Math.min(100, (pausedAtSeconds.value / totalDuration.value) * 100)
-    }
-    return 100;
-  }
-  const max = timelineMax.value
-  return max > 0 ? Math.min(100, (currentGlobalTime.value / max) * 100) : 0;
-});
-
-const displayCurrentTimeStr = computed(() => {
-  if (playMode.value === 'live') {
-    if (userPaused.value && pausedAtSeconds.value !== null) {
-      return formatDuration(pausedAtSeconds.value)
-    }
-    return formatDuration(totalDuration.value); 
-  }
-  return formatDuration(currentGlobalTime.value); 
-});
-
-const displayMaxTimeStr = computed(() => {
-  return formatDuration(timelineMax.value);
-});
-
-const currentGlobalAbsTime = ref<number>(0); 
-const currentFragProgramDateTime = ref<number>(0);
-const currentFragVideoTime = ref<number>(0);
-const firstSessionStartTime = ref<number | null>(null); 
-const sessionStartTime = ref<number>(0); 
-const sessionMap = ref<Array<{ index: number; start_offset_sec: number; start_abs_time_ms: number }>>([]);
+const currentFragProgramDateTime = ref<number>(0)
+const currentFragVideoTime = ref<number>(0)
+const firstSessionStartTime = ref<number | null>(null)
+const sessionStartTime = ref<number>(0)
+const sessionMap = ref<Array<{ index: number; start_offset_sec: number; start_abs_time_ms: number }>>([])
 
 let clockOffset = 0
 
 const mediaClock = useMediaClock({
   getVideo: () => videoPlayerRef.value,
   getHls: () => hls,
-  getPlaybackMode: () => playbackMode.value,
+  // WebRTC 通道已下线（后端 webrtc_url 恒为空），播放始终走 HLS。
+  getPlaybackMode: () => 'hls',
   getPlayMode: () => playMode.value,
   getClockOffset: () => clockOffset,
-  getWebRtcLatencyMs: () => webrtcLatencyMs.value,
+  getWebRtcLatencyMs: () => 0,
   isSwitching: () => isSwitchingStream,
   getFrozenRealTime: () => frozenRealTime.value,
   getSessionStartTime: () => sessionStartTime.value,
@@ -384,145 +196,22 @@ const mediaClock = useMediaClock({
 })
 const { offsetToAbsTime, getVideoAbsTime, cachedBufferDelay, lastAbsTimeSource, reset: resetMediaClock } = mediaClock
 
-// 【前端自动校准】：微调播放器缓冲波动
-let timeCalibrationMs = 0
-let calibrationInitialized = false
-let calibrationSampleCount = 0
-let calibrationLastResetTime = 0
-
-// 【NTP 式动态校准 - 增强】：EWMA + 异常值过滤
-const calibrationHistory: number[] = []
-const CALIBRATION_HISTORY_MAX = 100
-const CALIBRATION_OUTLIER_STD_THRESHOLD = 3  // 3 倍标准差过滤
-
-// 【NTP 偏移量监控】：仅用于诊断日志，不参与时间计算
-let ntpOffsetMs = 0
-let ntpSynced = false
-
-// 【校准参数】— V4.3 放宽范围，适应 WSL2 时钟偏差和长会话偏移
-const CALIBRATION_EWMA_ALPHA = 0.1
-const CALIBRATION_SYNC_WINDOW_MS = 8000     // 匹配窗口 8s（原 5s），应对大偏移
-const CALIBRATION_CLAMP_MS = 15000           // 样本 clamp ±15s（原 5s），允许收集宽范围样本
-const CALIBRATION_MAX_RATE_MS = 200          // 允许更大漂移速率（原 50）
-const CALIBRATION_MIN_REASONABLE = -10000    // 校准下限 -10s（原 -3s）
-const CALIBRATION_MAX_REASONABLE = 10000     // 校准上限 +10s（原 3s）
-const CALIBRATION_MIN_SAMPLES = 3
-const CALIBRATION_RESET_COOLDOWN = 30000
-const MAX_RECORDS_PER_SECOND = 30
-const FORCE_RELEASE_THRESHOLD_MS = 5000
-let recordsReleasedThisSecond = 0
-let recordsReleaseSecondStart = 0
-let lastRecordsReleaseDiag = 0
-let lastEmittedAbsoluteTime = 0
-
-/**
- * NTP 式异常值过滤
- * 过滤掉超过 3 倍标准差的样本，避免循环点突变影响校准
- */
-function isOutlier(sample: number): boolean {
-  if (calibrationHistory.length < 10) {
-    return false;  // 样本不足，不过滤
-  }
-  const mean = calibrationHistory.reduce((a, b) => a + b, 0) / calibrationHistory.length;
-  const variance = calibrationHistory.reduce((sum, v) => sum + (v - mean) ** 2, 0) / calibrationHistory.length;
-  const std = Math.sqrt(variance);
-  return Math.abs(sample - mean) > CALIBRATION_OUTLIER_STD_THRESHOLD * std;
-}
-
-/**
- * 添加校准样本到历史记录
- */
-function addCalibrationSample(sample: number) {
-  calibrationHistory.push(sample);
-  if (calibrationHistory.length > CALIBRATION_HISTORY_MAX) {
-    calibrationHistory.shift();
-  }
-}
-
-const currentGlobalTime = ref(0)
-const totalDuration = ref(0)
-const isUserSeeking = ref(false)
-let pendingSeekTime: number | null = null
-
-const seekbarWrapRef = ref<HTMLElement | null>(null)
-const showHoverTooltip = ref(false)
-const hoverX = ref(0)
-const hoverTimeAbs = ref('')
-
-let liveTimeTimer: number | null = null
-let liveTimeBase = 0
-
-let runningSecondsBase = 0
-let runningSecondsTimer: number | null = null
-let runningSecondsStartTime = 0
-
-function startRunningSecondsCounter(baseSeconds: number) {
-  stopRunningSecondsCounter()
-  runningSecondsBase = baseSeconds
-  runningSecondsStartTime = Date.now()
-  totalDuration.value = baseSeconds
-  runningSecondsTimer = window.setInterval(() => {
-    // totalDuration 代表已录制总时长，不受 playMode 影响，在任何模式下都持续递增；
-    // 历史模式靠它让"当前播放位置"的比例随时间相对变化。
-    const elapsed = (Date.now() - runningSecondsStartTime) / 1000
-    totalDuration.value = runningSecondsBase + elapsed
-    emit('time-update', totalDuration.value)
-    // 实时模式同步左侧时间；历史模式的播放位置由 onTimeUpdate 维护，
-    // 这里再写会把历史位置覆盖成直播边缘。
-    if (playMode.value === 'live' && videoPlayerRef.value && !isUserSeeking.value && !isSwitchingStream) {
-      currentGlobalTime.value = userPaused.value && pausedAtSeconds.value !== null
-        ? pausedAtSeconds.value
-        : videoPlayerRef.value.currentTime
-    }
-  }, 200)
-}
-
-function stopRunningSecondsCounter() {
-  if (runningSecondsTimer) {
-    clearInterval(runningSecondsTimer)
-    runningSecondsTimer = null
-  }
-}
-
-// 任务停止/异常：录像不再增长，时间轴右端改用磁盘上的真实总时长收尾。
-function freezeRecordingClock() {
-  if (!runningSecondsTimer) return
-  stopRunningSecondsCounter()
-  void loadHistory()
-}
-
-function startLiveTimeCounter() {
-  if (liveTimeTimer) return
-  liveTimeBase = Date.now()
-  liveTimeTimer = window.setInterval(() => {
-    liveTimeBase = Date.now()
-  }, 1000)
-}
-
-function stopLiveTimeCounter() {
-  if (liveTimeTimer) {
-    clearInterval(liveTimeTimer)
-    liveTimeTimer = null
-  }
-}
-
-// Dual-channel support
-const currentChannel = ref<'annotated' | 'rgb' | 'ir' | 'ir_annotated'>('annotated')  // V5.1: 服务端渲染标注流
-const currentTask = computed(() => taskStore.tasks.find(t => t.id === props.taskId))
-const isDualStream = computed(() => {
-  return currentTask.value?.input_types?.includes('ir') || false
+// ── 播放控件 / 通道 ──
+const { seekToLiveAndPlay, startLiveDriftCorrection, stopLiveDriftCorrection } = useLiveDrift({
+  videoRef: videoPlayerRef,
+  getHls: () => hls,
+  playMode,
+  isVideoPaused,
+  isUserSeeking,
 })
+
+const { detectionBuffer, lastValidRecord, pruneDetectionBuffer } = useDetectionBuffer(playMode, () => clockOffset)
 
 const pendingRecords = ref<DetectionRecord[]>([])
 const loadingHistory = ref(false)
-const currentPage = ref(1)
-const pageSize = 20
-let recordsInterval: number | null = null
 
-// 检测记录/事件轮询已抽离为 composable，播放器只负责播放与时间轴。
 const {
   records,
-  loadingRecords,
   detectionEvents,
   activeTracks,
   eventFilter,
@@ -531,35 +220,143 @@ const {
   eventTotal,
   refreshRecords,
   refreshDetectionEvents,
-  startEventsPolling,
   stopEventsPolling,
 } = useDetectionFeed(() => props.taskId)
 
-let clockCalibrationInterval: number | null = null
-const { seekToLiveAndPlay, startLiveDriftCorrection, stopLiveDriftCorrection } = useLiveDrift({
-  videoRef: videoPlayerRef,
-  getHls: () => hls,
+const { loadHistoricalBoxes, fetchHistoricalRecords, getLastFetchTime } = useHistoricalDetection({
+  getTaskId: () => props.taskId,
+  detectionBuffer,
+  offsetToAbsTime,
+  prune: pruneDetectionBuffer,
+  onDebug: sendDebugLog,
+})
+
+const {
+  isDetectionStale,
+  evaluate: evaluateDetectionStale,
+  reset: resetDetectionStale,
+} = useDetectionStale({
+  getPlayMode: () => playMode.value,
+  isWsOpen: () => !!ws && ws.readyState === WebSocket.OPEN,
+  getWsReadyState: () => ws?.readyState,
+  reconnect: () => { connect() },
+  refreshRecords,
+})
+
+// 检测框渲染循环（叠框 / 时间校准 / 记录释放）已抽离为 composable。
+const renderer = useDetectionRenderer({
+  isActive: () => isActive,
+  getVideo: () => videoPlayerRef.value,
   playMode,
   isVideoPaused,
   isUserSeeking,
+  isVideoActuallyPlaying,
+  isDetectionStale,
+  isSwitching: () => isSwitchingStream,
+  detectionBuffer,
+  lastValidRecord,
+  records,
+  pendingRecords,
+  getVideoAbsTime,
+  getCachedBufferDelay: cachedBufferDelay,
+  getAbsTimeSource: lastAbsTimeSource,
+  getLastDetectionMessageTime: () => lastDetectionMessageTime,
+  getTaskResolution: () => `${currentTask.value?.resolution_width}x${currentTask.value?.resolution_height}`,
+  onEmitAbsoluteTime: (time) => emit('playback-absolute-time', time),
+  onEvaluateStale: evaluateDetectionStale,
 })
-let bufferCleanupTimer: number | null = null  // 【新增】独立缓存清理定时器
 
-const currentDetectionConfig = ref<any>(null)
+const { currentChannel, currentTask, isDualStream, toggleChannel, liveStreamUrl, vodStreamUrl } = useChannelState({
+  taskId: props.taskId,
+  videoRef: videoPlayerRef,
+  getHls: () => hls,
+  setSwitching: (value) => { isSwitchingStream = value },
+  resetCalibration: renderer.resetCalibration,
+  clearLastValidRecord: () => { lastValidRecord.value = null },
+  onChannelSwap: (channel, time) => sendDebugLog('CHANNEL_SWAP', { channel, time }),
+})
 
-let resizeObserver: ResizeObserver | null = null
-let lastDriftLog = 0
-let lastRenderDiagLog = 0
-let lastDimWarnLog = 0
-let isDetectionStale = ref(false)
-let lastStaleLog = 0
-let lastDetectionMessageTime = Date.now()
+// 进度条与“实时 ↔ 历史”切换状态机。
+const {
+  invalidate: invalidateSeek,
+  cancelPendingSeek,
+  handleGlobalSeek,
+  handleSeekAfterChange,
+  jumpToLive,
+} = useSeekController({
+  getTaskId: () => props.taskId,
+  getVideo: () => videoPlayerRef.value,
+  playMode,
+  frozenDuration,
+  frozenRealTime,
+  totalDuration,
+  currentGlobalTime,
+  isUserSeeking,
+  pendingSeekSeconds,
+  lastSeekTarget,
+  timelineMax,
+  detectionBuffer,
+  lastValidRecord,
+  userPaused,
+  pausedAtSeconds,
+  getFirstSessionStartTime: () => firstSessionStartTime.value,
+  getCurrentTask: () => currentTask.value,
+  offsetToAbsTime,
+  isRunningSeconds,
+  loadHistoricalBoxes,
+  loadHistory,
+  initHls,
+  startRunningSecondsCounter,
+  resetMediaClock,
+  resetDetectionStale,
+  refreshDetectionEvents,
+  refreshRecords,
+  setSwitching: (value) => { isSwitchingStream = value },
+  resetFirstFrame: renderer.resetFirstFrame,
+  resetEmittedAbsoluteTime: renderer.resetEmittedAbsoluteTime,
+  setSkipPlayModeWatchInit: (value) => { skipPlayModeWatchInit = value },
+  sendDebugLog,
+})
 
-// 【P0-4 诊断日志】：lastValidRecord 超时清除机制
-let lastValidRecordUpdateTime = 0
-const LAST_VALID_RECORD_TIMEOUT_MS = 5000  // 5 秒无新检测框则清除
+const showRecordsPanel = computed(() => {
+  if (props.showRecordsPanel !== undefined) return props.showRecordsPanel
+  return ['connecting', 'retry', 'loading', 'model_loading', 'running', 'recovering', 'buffering', 'paused_end', 'exception'].includes(streamState.value)
+})
 
-const sendDebugLog = (event_type: string, details: any = {}) => {
+const showVideoOverlay = computed(() => {
+  if (streamState.value === 'exception') return false
+
+  const loadingStates: StreamState[] = ['connecting', 'retry', 'loading', 'model_loading', 'recovering']
+  if (loadingStates.includes(streamState.value)) return true
+
+  if (isVideoPaused.value) return false
+
+  if (streamState.value === 'running') {
+    const video = videoPlayerRef.value
+    if (!video) return true
+    const recentlyPlaying = (Date.now() - lastConfirmedPlayingTime.value) < 5000
+    if (recentlyPlaying) return false
+    if (video.readyState < 2 || !isVideoActuallyPlaying.value) return true
+  }
+
+  if (streamState.value === 'buffering') {
+    const recentlyPlaying = (Date.now() - lastConfirmedPlayingTime.value) < 5000
+    if (recentlyPlaying) return false
+    return true
+  }
+
+  return false
+})
+
+const shouldShowTimeline = computed(() =>
+  ['running', 'connecting', 'retry', 'loading', 'recovering', 'buffering', 'model_loading', 'paused_end'].includes(streamState.value)
+)
+
+const canControl = computed(() => streamState.value !== 'exception' || playMode.value === 'history')
+
+const isActuallyPlaying = computed(() => !isVideoPaused.value)
+
+function sendDebugLog(event_type: string, details: Record<string, unknown> = {}) {
   if (!props.taskId) return
   tasksApi.logPlayback(props.taskId, event_type, {
     playbackMode: playMode.value === 'history',
@@ -570,123 +367,76 @@ const sendDebugLog = (event_type: string, details: any = {}) => {
     totalDuration: totalDuration.value,
     currentGlobalTime: currentGlobalTime.value,
     isUserSeeking: isUserSeeking.value,
-    ...details
+    ...details,
   }).catch(() => {})
 }
 
-function onVideoError(e: any) {
+function onVideoError(e: Event) {
   const v = e.target as HTMLVideoElement
   sendDebugLog('VIDEO_ERROR', {
     errorCode: v.error?.code,
     errorMsg: v.error?.message,
     networkState: v.networkState,
-    readyState: v.readyState
+    readyState: v.readyState,
   })
-}
-function switchToWebRTC() {
-  if (playMode.value === 'history') return;
-  if (playbackMode.value === 'webrtc') return;
-  const streamPath = `fg_${props.taskId}_rgb`;
-  webrtcStreamPath.value = streamPath;
-  playbackMode.value = 'webrtc';
-  logger.info('webrtc', 'Switching to WebRTC mode', { taskId: props.taskId, streamPath });
-}
-
-function switchToHLS() {
-  if (playbackMode.value === 'hls') return;
-  playbackMode.value = 'hls';
-  webrtcStreamPath.value = '';
-  logger.info('webrtc', 'Switching to HLS mode', { taskId: props.taskId });
-}
-
-function onWebRTCPlaying() {
-  logger.info('webrtc', 'WebRTC playback started', { taskId: props.taskId });
-  isVideoActuallyPlaying.value = true;
-  isVideoReady.value = true;
-  lastConfirmedPlayingTime.value = Date.now();
-}
-
-function onWebRTCError(error: any) {
-  logger.error('webrtc', 'WebRTC playback error, falling back to HLS', { taskId: props.taskId, error });
-  switchToHLS();
-  if (!hls) {
-    initHls();
-  }
 }
 
 function onVideoPlaying() {
-  isVideoActuallyPlaying.value = true;
-  isVideoReady.value = true;
-  lastConfirmedPlayingTime.value = Date.now();
+  isVideoActuallyPlaying.value = true
+  lastConfirmedPlayingTime.value = Date.now()
   if (streamState.value === 'buffering') {
-    streamState.value = 'running';
+    streamState.value = 'running'
   }
-  isVideoPaused.value = false;
-  userPaused.value = false;
-  pausedAtSeconds.value = null;
+  isVideoPaused.value = false
+  userPaused.value = false
+  pausedAtSeconds.value = null
   if (playMode.value === 'live') {
-    startLiveDriftCorrection();
+    startLiveDriftCorrection()
   }
-  stopLiveTimeCounter();
 
   setTimeout(() => {
     if (isMuted.value) {
-      isMuted.value = false;
-      logger.info('stream', 'Smart unmute attempted on playing');
+      isMuted.value = false
+      logger.info('stream', 'Smart unmute attempted on playing')
     }
-  }, 500);
+  }, 500)
 
-  if (!rafId) {
-    renderLoop();
-  }
+  renderer.start()
 }
 
 function onVideoSeeked() {
   if (isSwitchingStream) {
-    isSwitchingStream = false;
-    detectionBuffer.value = [];
-    lastValidRecord.value = null;
+    isSwitchingStream = false
+    detectionBuffer.value = []
+    lastValidRecord.value = null
     logger.info('playback', 'Seek completed, resuming detection rendering', {
       taskId: props.taskId,
-      currentTime: videoPlayerRef.value?.currentTime?.toFixed(2)
-    });
+      currentTime: videoPlayerRef.value?.currentTime?.toFixed(2),
+    })
   }
 }
 
 function onVideoPause() {
-  isVideoActuallyPlaying.value = false;
-  isVideoPaused.value = true;
+  isVideoActuallyPlaying.value = false
+  isVideoPaused.value = true
   // 只有用户按暂停才冻结位置；换源/切历史时我们也调 pause()，
   // 那不是用户意图，位置由后续 seek 决定。
   if (userPaused.value) {
-    pausedAtSeconds.value = videoPlayerRef.value?.currentTime ?? null;
+    pausedAtSeconds.value = videoPlayerRef.value?.currentTime ?? null
   }
   // 暂停期间禁止直播追帧，否则画面会被漂移纠正悄悄改写。
-  stopLiveDriftCorrection();
-  const activeStates: StreamState[] = ['running', 'buffering', 'recovering'];
-  if (userPaused.value && playMode.value === 'live' && activeStates.includes(streamState.value)) {
-    startLiveTimeCounter();
-  }
+  stopLiveDriftCorrection()
 }
 
 function onVideoWaiting() {
-  isVideoActuallyPlaying.value = false;
-  // 改造：视频缓冲用 'buffering' 状态，不再污染 'loading'
+  isVideoActuallyPlaying.value = false
+  // 视频缓冲用 'buffering' 状态，不污染 'loading'。
   if (streamState.value === 'running') {
-    streamState.value = 'buffering';
+    streamState.value = 'buffering'
   }
   sendDebugLog('VIDEO_WAITING', { msg: 'Buffer empty, waiting...' })
 }
 
-function onVideoStalled() {
-  sendDebugLog('VIDEO_STALLED', { msg: 'Network stalled, download stopped' })
-}
-
-// ========== Phase 3: 检测数据缓冲池 (Glass Overlay) ==========
-// 本地数据缓冲池由 composable 管理（时间窗口 + 容量双策略清理）
-const { detectionBuffer, lastValidRecord, pruneDetectionBuffer } = useDetectionBuffer(playMode, () => clockOffset)
-
-let hasFirstFrameRendered = false
 let pendingUnifiedReadyTimeout: number | null = null
 
 function waitForFirstDetection(timeoutId: number) {
@@ -719,37 +469,11 @@ function checkUnifiedReady() {
 
 let diagWsLogCounter = 0
 
-const lastDetections = ref<any[]>([])
-
-
-
-const showOverlay = computed(() => {
-  return streamState.value === 'exception';
-});
-
-const shouldShowTimeline = computed(() =>
-  ['running', 'connecting', 'retry', 'loading', 'recovering', 'buffering', 'model_loading', 'paused_end'].includes(streamState.value)
-)
-
-const canControl = computed(() => {
-  return streamState.value !== 'exception' || playMode.value === 'history'
-})
-
-const isActuallyPlaying = computed(() => {
-  // UI 按钮状态应直接反映视频底层的暂停/播放状态
-  return !isVideoPaused.value;
-})
-
-const paginatedRecords = computed(() => {
-  const sorted = [...records.value].sort((a, b) =>
-    new Date(b.detected_at).getTime() - new Date(a.detected_at).getTime()
-  )
-  const start = (currentPage.value - 1) * pageSize
-  return sorted.slice(start, start + pageSize)
-})
+// 历史模式下滑动窗口的边界由 useHistoricalDetection 维护，这里只读。
 
 onMounted(async () => {
   isActive = true
+  poller.start()
   diagLogger.setTaskId(props.taskId)
   diagLogger.log('DIAG-MOUNT', JSON.stringify({ taskId: props.taskId }))
   sendDebugLog('COMPONENT_MOUNTED')
@@ -760,14 +484,11 @@ onMounted(async () => {
       tasksApi.get(props.taskId),
       tasksApi.getSnapshot(props.taskId),
     ])
-    // 1. 任务详情 (配置信息)
-    if (task && task.detection_config) {
-      currentDetectionConfig.value = typeof task.detection_config === 'string'
-        ? JSON.parse(task.detection_config)
-        : task.detection_config
-    }
 
-    // 2. [核心新逻辑] 获取快照 (Hot Start)
+    // 1. 任务详情（配置信息与状态同步）
+    void task
+
+    // 2. 快照 (Hot Start)
     if (snapshot) {
       if (snapshot.task) {
         const idx = taskStore.tasks.findIndex(t => t.id === props.taskId)
@@ -780,8 +501,7 @@ onMounted(async () => {
       const hlsReady = snapshot.hls_ready || false
       const hasHistory = snapshot.has_history || false
 
-      // 【P2-2 修复 v2】：核心原则 - taskStatus=running 时永远走实时模式
-      // 仅非 running 状态才考虑历史回放
+      // 核心原则：taskStatus=running 时永远走实时模式；仅非 running 状态才考虑历史回放。
       const isTaskRunning = taskStatus === 'running' || taskStatus === 'initializing'
       const isTerminalStatus = ['pending', 'failed', 'exception'].includes(taskStatus)
 
@@ -792,25 +512,14 @@ onMounted(async () => {
         if (snapshot.server_time) {
           clockOffset = snapshot.server_time - Date.now()
         }
-        
-        // 【三层混合校准 - 第一层】：读取后端 NTP 偏移量
-        if (snapshot.ntp_offset_ms !== undefined) {
-          ntpOffsetMs = snapshot.ntp_offset_ms
-          ntpSynced = snapshot.ntp_synced || false
-          diagLogger.log('DIAG-NTP', JSON.stringify({
-            offsetMs: Math.round(ntpOffsetMs),
-            avgOffsetMs: Math.round(snapshot.ntp_avg_offset_ms || 0),
-            synced: ntpSynced,
-          }))
-        }
 
         const taskData = snapshot.task
         const baseSeconds = taskData?.cumulative_running_seconds || 0
         const sessionStart = taskData?.session_start_time
         if (sessionStart) {
           const sessionStartMs = new Date(sessionStart).getTime()
-          sessionStartTime.value = sessionStartMs;
-          firstSessionStartTime.value = sessionStartMs;
+          sessionStartTime.value = sessionStartMs
+          firstSessionStartTime.value = sessionStartMs
           const currentRunningSeconds = baseSeconds + (Date.now() - sessionStartMs) / 1000
           startRunningSecondsCounter(currentRunningSeconds)
         } else {
@@ -820,25 +529,25 @@ onMounted(async () => {
         if (hlsReady) {
           // HLS 就绪：加载实时检测框
           if (snapshot.recent_detections?.length > 0) {
-            const allBoxes: any[] = [];
+            const allBoxes: any[] = []
             const cutoffTime = Date.now() + clockOffset - 30000
             snapshot.recent_detections.forEach((msg: any) => {
               if (msg.type === 'detection') {
-                const batch = msg.batch || (msg.payload ? [msg.payload] : []);
+                const batch = msg.batch || (msg.payload ? [msg.payload] : [])
                 batch.forEach((item: any) => {
                   if (item && item.boxes && item.timestamp && item.timestamp > cutoffTime) {
                     allBoxes.push({
                       timestamp: item.timestamp,
                       timestamp_ms: item.timestamp_ms || Math.round(item.timestamp * 1000),
                       boxes: item.boxes,
-                      is_history: false
-                    });
+                      is_history: false,
+                    })
                   }
-                });
+                })
               }
-            });
-            detectionBuffer.value = allBoxes;
-            logger.info('system', `Hot start: Pre-loaded ${detectionBuffer.value.length} detection frames from ${snapshot.recent_detections.length} cached messages`);
+            })
+            detectionBuffer.value = allBoxes
+            logger.info('system', `Hot start: Pre-loaded ${detectionBuffer.value.length} detection frames from ${snapshot.recent_detections.length} cached messages`)
           }
 
           const hasDetectionData = detectionBuffer.value.length > 0
@@ -852,15 +561,11 @@ onMounted(async () => {
                 if (streamState.value === 'model_loading') {
                   streamState.value = 'running'
                 }
-                pendingUnifiedReadyTimeout = null;
+                pendingUnifiedReadyTimeout = null
               }, 30000)
               waitForFirstDetection(unifiedReadyTimeout)
             }
             if (lastStatus.server_time) clockOffset = lastStatus.server_time - Date.now()
-            if (lastStatus.webrtc_url) {
-              webrtcStreamPath.value = `fg_${props.taskId}_rgb`;
-              switchToWebRTC();
-            }
             initHls(undefined, lastStatus.hls_url)
           } else {
             streamState.value = 'model_loading'
@@ -871,7 +576,7 @@ onMounted(async () => {
         }
       } else if (isTerminalStatus && hasHistory) {
         // ===== 历史回放模式（任务已终止且有历史数据）=====
-        skipPlayModeWatchInit = true;
+        skipPlayModeWatchInit = true
         playMode.value = 'history'
         streamState.value = 'loading'
 
@@ -879,43 +584,42 @@ onMounted(async () => {
 
         await loadHistory()
 
-        // V4.4: 即使 firstSessionStartTime 未设置，也加载历史检测框
-        // loadHistory() 可能无 segments，此时用 snapshot 中的时间信息作为 fallback
+        // loadHistory() 可能无 segments，此时用 snapshot 中的时间信息作为 fallback。
         const startMs = firstSessionStartTime.value
           || (snapshot.task?.session_start_time ? new Date(snapshot.task.session_start_time).getTime() : null)
           || (Date.now() - (snapshot.task?.cumulative_running_seconds || 0) * 1000)
         const endMs = Date.now()
         await loadHistoricalBoxes(startMs, endMs)
 
-        // V4.9: 历史模式也需要加载检测事件（右侧面板）
+        // 历史模式也需要加载检测事件（右侧面板）
         refreshDetectionEvents()
 
         if (totalDuration.value > 0 || frozenDuration.value > 0) {
           initHls()
         } else {
           streamState.value = 'exception'
-          errorMsg.value = '历史视频数据不可用'
+          errorMsg.value = t('player.error.historyUnavailable')
         }
       } else if (isTerminalStatus) {
         // ===== 任务已终止但无历史数据 =====
         records.value = snapshot.recent_records || []
         detectionBuffer.value = []
         streamState.value = 'exception'
-        errorMsg.value = '任务已结束，暂无历史视频数据'
+        errorMsg.value = t('player.error.taskEndedNoHistory')
       } else {
         // ===== 其他未知状态 =====
         records.value = snapshot.recent_records || []
         detectionBuffer.value = []
         streamState.value = 'exception'
-        errorMsg.value = '暂无可用视频数据'
+        errorMsg.value = t('player.error.noVideoData')
       }
     }
 
-    // 3. 【P2-3 修复】：仅在任务运行中且非历史模式时建立 WebSocket 连接
+    // 3. 仅在任务运行中且非历史模式时建立 WebSocket 连接
     if (snapshot?.task?.status === 'running' && playMode.value !== 'history') {
       connect()
-      // V4.0: fallback — 确保 totalDuration 计数器在 WebSocket 连接后启动
-      if (!runningSecondsTimer) {
+      // fallback — 确保 totalDuration 计数器在 WebSocket 连接后启动
+      if (!isRunningSeconds()) {
         const taskData = snapshot.task
         const baseSeconds = taskData?.cumulative_running_seconds || 0
         const sessionStart = taskData?.session_start_time
@@ -927,13 +631,11 @@ onMounted(async () => {
         }
       }
     }
-    
-    // [V3 修复]：如果有检测数据但 renderLoop 未启动，立即启动渲染循环
-    // 防止视频缓冲期间检测框不显示
-    if (detectionBuffer.value.length > 0 && !rafId) {
-      renderLoop();
+
+    // 有检测数据但渲染循环未启动时立即启动，防止视频缓冲期间检测框不显示。
+    if (detectionBuffer.value.length > 0) {
+      renderer.start()
     }
-    
   } catch (e) {
     logger.error('system', 'Failed to perform Hot Start', { error: String(e) })
     // 回退：尝试直接连接
@@ -941,37 +643,18 @@ onMounted(async () => {
       connect()
     }
   }
-
-  if (videoPlayerRef.value) {
-    resizeObserver = new ResizeObserver(() => {
-      // V4.6: Canvas 已移除，ResizeObserver 无需同步显示尺寸
-    })
-    resizeObserver.observe(videoPlayerRef.value)
-  }
-  
-  // 【新增】启动独立缓存清理定时器兜底
-  // 每 5 秒执行一次，确保即使 renderLoop 停止也能清理缓存
-  if (bufferCleanupTimer) clearInterval(bufferCleanupTimer)
-  bufferCleanupTimer = window.setInterval(() => {
-    pruneDetectionBuffer()
-  }, 5000)
 })
 
 watch(streamState, (newState) => {
   if (newState === 'running' && !hls && videoPlayerRef.value) {
-    sendDebugLog('STATE_RECOVERY_INIT');
-    initPlayer();
+    sendDebugLog('STATE_RECOVERY_INIT')
+    initPlayer()
   }
-});
+})
 
 onUnmounted(() => {
   try {
     isActive = false
-
-    if (resizeObserver) {
-      resizeObserver.disconnect()
-      resizeObserver = null
-    }
 
     if (connectionTimeout) {
       clearTimeout(connectionTimeout)
@@ -984,49 +667,21 @@ onUnmounted(() => {
     }
 
     forceDisconnect()
-
     destroyPlayer()
-    
-    if (playbackMode.value === 'webrtc') {
-      webrtcPlayerRef.value?.stopWebRTC();
-      playbackMode.value = 'hls';
-    }
-    
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
+    renderer.stop()
 
     if (videoPlayerRef.value) {
       videoPlayerRef.value.pause()
-      videoPlayerRef.value.src = ""
+      videoPlayerRef.value.src = ''
       videoPlayerRef.value.load()
     }
 
-    if (recordsInterval) {
-      clearInterval(recordsInterval)
-      recordsInterval = null
-    }
-
-    if (clockCalibrationInterval) {
-      clearInterval(clockCalibrationInterval)
-      clockCalibrationInterval = null
-    }
-    
-    // 【新增】清理独立缓存清理定时器
-    if (bufferCleanupTimer) {
-      clearInterval(bufferCleanupTimer)
-      bufferCleanupTimer = null
-    }
-
-    // V3.0: 停止事件轮询
     stopEventsPolling()
-
-    cancelStaleReconnect();
-    stopLiveTimeCounter();
-    stopRunningSecondsCounter();
-    debouncedSeek.cancel();
-    switchSeq++;
+    resetDetectionStale()
+    stopRunningSecondsCounter()
+    cancelPendingSeek()
+    poller.stop()
+    invalidateSeek()
   } catch (e) {
     logger.error('system', 'Component unmount failure', { error: String(e) })
   }
@@ -1054,7 +709,6 @@ watch(playMode, (newMode) => {
 watch(() => props.taskId, (newId) => {
   if (newId) {
     forceDisconnect()
-    isFrozen.value = false
     playMode.value = 'live'
     // 切换任务必须清掉上一任务的记录，否则右侧面板会显示别的任务的数据。
     records.value = []
@@ -1066,12 +720,12 @@ watch(() => props.taskId, (newId) => {
     pendingRecords.value = []
     pendingSeekSeconds.value = null
     pendingHlsSeek = undefined
-    lastSeekTarget = null
+    lastSeekTarget.value = null
     userPaused.value = false
     pausedAtSeconds.value = null
     frozenDuration.value = 0
-    debouncedSeek.cancel()
-    switchSeq++
+    cancelPendingSeek()
+    invalidateSeek()
     destroyPlayer()
     connect()
     loadHistory()
@@ -1080,8 +734,7 @@ watch(() => props.taskId, (newId) => {
 })
 
 watch(() => currentTask.value?.status, (status) => {
-  // V5.3: 扩展重连条件，增加 WebSocket 断开连接的判断
-  // 当任务重新运行时，如果 streamState 不在 running 状态或 WebSocket 未连接，则重连
+  // 任务重新运行时，如果 streamState 不在 running 状态或 WebSocket 未连接，则重连。
   const shouldReconnect = status === 'running' && (
     streamState.value === 'paused_end' ||
     streamState.value === 'exception' ||
@@ -1090,18 +743,18 @@ watch(() => currentTask.value?.status, (status) => {
   if (shouldReconnect) {
     destroyPlayer()
     forceDisconnect()
-    detectionBuffer.value = [];
-    lastValidRecord.value = null;
-    pendingRecords.value = [];
+    detectionBuffer.value = []
+    lastValidRecord.value = null
+    pendingRecords.value = []
     // 任务重新执行后回到实时：历史快照与暂停态都要清掉，否则滑块会留在旧位置。
     playMode.value = 'live'
     frozenDuration.value = 0
     pendingSeekSeconds.value = null
-    lastSeekTarget = null
+    lastSeekTarget.value = null
     userPaused.value = false
     pausedAtSeconds.value = null
-    debouncedSeek.cancel()
-    switchSeq++
+    cancelPendingSeek()
+    invalidateSeek()
     // 不清空 records.value — 续存模式下保留历史记录
     connect()
     initPlayer()
@@ -1119,77 +772,53 @@ async function connect() {
   wsReconnectCount.value = 0
   pendingRecords.value = []
 
-  // If we stay in 'connecting' for too long (e.g. 15s), show an error instead of hanging with a gray mask
+  // 长时间停留在 connecting（例如 15s）时给出明确错误，而不是一直显示灰罩。
   if (connectionTimeout) clearTimeout(connectionTimeout)
-  connectionTimeout = setTimeout(() => {
+  connectionTimeout = window.setTimeout(() => {
     if (streamState.value === 'connecting' && isActive) {
       logger.warn('websocket', 'Initial connection timed out', { taskId: props.taskId })
       streamState.value = 'exception'
-      errorMsg.value = '连接推理引擎超时，请尝试刷新页面或重新执行任务'
+      errorMsg.value = t('player.error.connectTimeout')
     }
   }, 15000)
 
-    logger.info('websocket', 'Attempting to connect', { taskId: props.taskId, url: `${props.wsUrl}/${props.taskId}` });
-    // 短期票据替代长期 JWT：票据只用于本次握手，过期后重连会重新申请。
-    let ticket = ''
-    try {
-      ticket = (await authApi.wsTicket()).ticket
-    } catch (e) {
-      logger.error('websocket', 'Failed to obtain ws ticket', { taskId: props.taskId })
-      if (isActive) setTimeout(() => { if (isActive) connect() }, 3000)
+  logger.info('websocket', 'Attempting to connect', { taskId: props.taskId, url: `${props.wsUrl}/${props.taskId}` })
+  // 短期票据替代长期 JWT：票据只用于本次握手，过期后重连会重新申请。
+  let ticket = ''
+  try {
+    ticket = (await authApi.wsTicket()).ticket
+  } catch (e) {
+    logger.error('websocket', 'Failed to obtain ws ticket', { taskId: props.taskId })
+    if (isActive) setTimeout(() => { if (isActive) connect() }, 3000)
+    return
+  }
+  if (!isActive) return
+  ws = new WebSocket(`${props.wsUrl}/${props.taskId}?ticket=${encodeURIComponent(ticket)}`)
+
+  ws.onopen = () => {
+    logger.info('websocket', 'Connected', { taskId: props.taskId })
+    // 事件驱动检测记录轮询：由统一 poller 按面板可见性执行。
+    eventsPollingEnabled.value = true
+    refreshDetectionEvents()
+  }
+
+  ws.onmessage = (event) => {
+    if (connectionTimeout !== null) clearTimeout(connectionTimeout)
+    if (!isActive) {
+      ;(event.currentTarget as WebSocket)?.close()
       return
     }
-    if (!isActive) return
-    ws = new WebSocket(`${props.wsUrl}/${props.taskId}?ticket=${encodeURIComponent(ticket)}`)
 
-    ws.onopen = () => {
-      logger.info('websocket', 'Connected', { taskId: props.taskId });
-      // V3.0: 启动事件驱动检测记录轮询
-      startEventsPolling()
-
-      // 【P4 修复】：启动 clockOffset 定期校准，每 30 秒校准一次
-      if (clockCalibrationInterval) clearInterval(clockCalibrationInterval)
-      clockCalibrationInterval = window.setInterval(async () => {
-        if (!isActive || !ws || ws.readyState !== WebSocket.OPEN) {
-          if (clockCalibrationInterval) {
-            clearInterval(clockCalibrationInterval)
-            clockCalibrationInterval = null
-          }
-          return
-        }
-        try {
-          const snapshot = await tasksApi.getSnapshot(props.taskId)
-          if (snapshot?.server_time) {
-            const newOffset = snapshot.server_time - Date.now()
-            const drift = Math.abs(newOffset - clockOffset)
-            if (drift > 500) {
-              logger.info('websocket', `Clock offset recalibrated: drift=${drift}ms, new=${newOffset}ms`)
-            }
-            clockOffset = newOffset
-          }
-        } catch {
-          // 静默忽略校准失败
-        }
-      }, 30000)
-    }
-
-    ws.onmessage = (event) => {
-      clearTimeout(connectionTimeout)
-      if (!isActive) {
-        ;(event.currentTarget as WebSocket)?.close()
-        return
+    try {
+      const data = JSON.parse(event.data)
+      if (data.type !== 'heartbeat' && data.type !== 'detection') {
+        logger.debug('websocket', `Received message type: ${data.type}`, { taskId: props.taskId, dataType: data.type })
       }
-
-      try {
-        const data = JSON.parse(event.data)
-        if (data.type !== 'heartbeat' && data.type !== 'detection') {
-          logger.debug('websocket', `Received message type: ${data.type}`, { taskId: props.taskId, dataType: data.type });
-        }
 
       if (data.type === 'status') {
         if (data.status === 'deleted') {
           terminatingTasks.add(props.taskId)
-          message.warning('当前任务已被移除')
+          message.warning(t('player.message.taskRemoved'))
           emit('close')
           return
         }
@@ -1197,20 +826,18 @@ async function connect() {
 
       switch (data.type) {
         case 'time_sync':
-          // 【P0-2 修复】：处理时间同步消息
           if (data.server_time_ms && data.video_pts_ms) {
-            const t1 = Date.now();
-            const serverTime = data.server_time_ms;
-            const videoPts = data.video_pts_ms;
-            
-            // 计算时钟偏移（简化版NTP算法）
-            const newOffset = serverTime - t1;
-            
+            const t1 = Date.now()
+            const serverTime = data.server_time_ms
+            const videoPts = data.video_pts_ms
+
+            // 计算时钟偏移（简化版 NTP 算法）
+            const newOffset = serverTime - t1
+
             // 使用指数移动平均平滑偏移量
-            const prevOffset = clockOffset;
-            clockOffset = Math.round(prevOffset * 0.9 + newOffset * 0.1);
-            
-            // 记录诊断日志
+            const prevOffset = clockOffset
+            clockOffset = Math.round(prevOffset * 0.9 + newOffset * 0.1)
+
             if (Math.abs(clockOffset - prevOffset) > 10) {
               diagLogger.log('DIAG-TIME-SYNC', JSON.stringify({
                 serverTime,
@@ -1219,10 +846,10 @@ async function connect() {
                 rawOffset: newOffset,
                 smoothedOffset: clockOffset,
                 drift: Math.abs(clockOffset - prevOffset),
-              }));
+              }))
             }
           }
-          break;
+          break
         case 'connecting':
         case 'rtsp_connecting':
           streamState.value = 'connecting'
@@ -1234,7 +861,7 @@ async function connect() {
           break
         case 'model_loading':
           if (Date.now() - lastRecoveredTime < RECOVERED_DEBOUNCE_MS) {
-            break;
+            break
           }
           streamState.value = 'model_loading'
           if (data.message) errorMsg.value = data.message
@@ -1250,10 +877,10 @@ async function connect() {
           break
         case 'running':
           if (data.server_time) {
-            clockOffset = data.server_time - Date.now();
+            clockOffset = data.server_time - Date.now()
           }
           errorMsg.value = ''
-          if (!runningSecondsTimer) {
+          if (!isRunningSeconds()) {
             const baseSeconds = data.cumulative_running_seconds ?? currentTask.value?.cumulative_running_seconds ?? 0
             const sessionStart = data.session_start_time ?? currentTask.value?.session_start_time
             if (sessionStart) {
@@ -1265,11 +892,7 @@ async function connect() {
             }
           }
           if (!hls && data.hls_url) {
-            initHls(undefined, data.hls_url); 
-          }
-          if (data.webrtc_url && playbackMode.value === 'hls') {
-            webrtcStreamPath.value = `fg_${props.taskId}_rgb`;
-            switchToWebRTC();
+            initHls(undefined, data.hls_url)
           }
           if (detectionBuffer.value.length > 0) {
             streamState.value = 'running'
@@ -1279,46 +902,46 @@ async function connect() {
               if (streamState.value === 'model_loading') {
                 streamState.value = 'running'
               }
-              pendingUnifiedReadyTimeout = null;
+              pendingUnifiedReadyTimeout = null
             }, 30000)
             waitForFirstDetection(unifiedReadyTimeout)
           }
-          break;
+          break
         case 'error':
           streamState.value = 'exception'
-          errorMsg.value = data.message || '视频连接发生未知错误'
+          errorMsg.value = data.message || t('player.error.unknownVideoError')
           break
         case 'snapshot':
           if (data.records) records.value = data.records
           break
         case 'record_event':
-          diagLogger.log('DIAG-RE', JSON.stringify({ event: 'received', count: (data.records || []).length, playMode: playMode.value, recordsLen: records.value.length, pendingLen: pendingRecords.value.length }));
-          const newRecords = data.records || (data.record ? [data.record] : []);
+          diagLogger.log('DIAG-RE', JSON.stringify({ event: 'received', count: (data.records || []).length, playMode: playMode.value, recordsLen: records.value.length, pendingLen: pendingRecords.value.length }))
+          const newRecords = data.records || (data.record ? [data.record] : [])
           if (newRecords.length > 0) {
             // 【双时间戳架构】：为每条记录添加 timestamp_ms 用于五位一体同步
             const sorted = [...newRecords].sort((a: any, b: any) => {
-              const tsA = a.timestamp_ms || new Date(a.detected_at).getTime();
-              const tsB = b.timestamp_ms || new Date(b.detected_at).getTime();
-              return tsA - tsB;
-            });
+              const tsA = a.timestamp_ms || new Date(a.detected_at).getTime()
+              const tsB = b.timestamp_ms || new Date(b.detected_at).getTime()
+              return tsA - tsB
+            })
             // 无论 live 还是 history，统一将记录写入待释放队列进行绝对时间戳物理同步
             sorted.forEach((r: any) => {
               if (!r.timestamp_ms) {
-                r.timestamp_ms = new Date(r.detected_at).getTime();
+                r.timestamp_ms = new Date(r.detected_at).getTime()
               }
-              pendingRecords.value.push(r);
-            });
+              pendingRecords.value.push(r)
+            })
             if (pendingRecords.value.length > 2000) {
-              pendingRecords.value.splice(0, pendingRecords.value.length - 2000);
+              pendingRecords.value.splice(0, pendingRecords.value.length - 2000)
             }
-            diagLogger.log('DIAG-RE', JSON.stringify({ event: 'pushed_to_pending', newLen: pendingRecords.value.length }));
+            diagLogger.log('DIAG-RE', JSON.stringify({ event: 'pushed_to_pending', newLen: pendingRecords.value.length }))
           }
           break
         case 'detection':
           {
-            const items = data.batch || (data.payload ? [data.payload] : []);
-            lastDetectionMessageTime = Date.now();
-            
+            const items = data.batch || (data.payload ? [data.payload] : [])
+            lastDetectionMessageTime = Date.now()
+
             if (playMode.value === 'history') {
               // 历史模式下实时检测数据也进入 detectionBuffer（标记为 history），避免 buffer 清空后无数据
               items.forEach((item: any) => {
@@ -1329,21 +952,14 @@ async function connect() {
                     wall_clock: item.wall_clock || (Date.now() / 1000),
                     boxes: item.boxes,
                     is_history: true,
-                  });
-                  liveDetectionCache.push({
-                    timestamp: item.timestamp,
-                    boxes: item.boxes,
-                  });
+                  })
                 }
-              });
-              if (liveDetectionCache.length > 300) {
-                liveDetectionCache.splice(0, liveDetectionCache.length - 300);
-              }
-              pruneDetectionBuffer();
-              return;
+              })
+              pruneDetectionBuffer()
+              return
             }
 
-            let addedCount = 0;
+            let addedCount = 0
             items.forEach((item: any) => {
               if (item && item.boxes) {
                 detectionBuffer.value.push({
@@ -1352,11 +968,11 @@ async function connect() {
                   wall_clock: item.wall_clock || (Date.now() / 1000),
                   boxes: item.boxes,
                   is_history: item.is_history ?? false,
-                });
-                addedCount++;
+                })
+                addedCount++
               }
-            });
-            
+            })
+
             if (diagWsLogCounter % 50 === 0) {
               diagLogger.log('DIAG-WS-DETECT', JSON.stringify({
                 receivedItems: items.length,
@@ -1364,14 +980,14 @@ async function connect() {
                 bufferSizeAfter: detectionBuffer.value.length,
                 firstTs: items[0]?.timestamp,
                 lastTs: items[items.length - 1]?.timestamp,
-              }));
+              }))
             }
-            diagWsLogCounter++;
-            
-            pruneDetectionBuffer();
-            checkUnifiedReady();
+            diagWsLogCounter++
+
+            pruneDetectionBuffer()
+            checkUnifiedReady()
             if (pendingRecords.value.length > 2000) {
-              pendingRecords.value.splice(0, pendingRecords.value.length - 2000);
+              pendingRecords.value.splice(0, pendingRecords.value.length - 2000)
             }
           }
           break
@@ -1383,14 +999,13 @@ async function connect() {
             errorMsg.value = data.message || ''
             emit('status-change', 'exception')
           } else if (data.status === 'pending') {
-            // V5.3: 任务停止/暂停时转换到 paused_end 状态
-            // 这是任务重启后 WebSocket 重连的关键触发条件
+            // 任务停止时转换到 paused_end 状态，这是任务重启后 WebSocket 重连的关键触发条件。
             freezeRecordingClock()
             streamState.value = 'paused_end'
             emit('status-change', 'pending')
           } else if (data.status === 'deleted') {
             terminatingTasks.add(props.taskId)
-            message.warning('当前任务已被移除')
+            message.warning(t('player.message.taskRemoved'))
             emit('close')
           }
           break
@@ -1412,7 +1027,7 @@ async function connect() {
       return
     }
 
-    // [V3 修复]：检测后端重启（code 1006 = 异常关闭），延长重连间隔避免请求堆积
+    // 检测后端重启（code 1006 = 异常关闭），延长重连间隔避免请求堆积。
     const isBackendRestart = event.code === 1006 || event.code === 1011
 
     if (wsReconnectCount.value < WS_MAX_RECONNECT) {
@@ -1429,245 +1044,205 @@ async function connect() {
     } else {
       if (isBackendRestart) {
         streamState.value = 'exception'
-        errorMsg.value = '后端服务已重启，请刷新页面重新连接'
+        errorMsg.value = t('player.error.backendRestarted')
         emit('status-change', 'exception')
         return
       }
       tasksApi.get(props.taskId).then(task => {
         if (task.status === 'running') {
           streamState.value = 'exception'
-          errorMsg.value = '视频流连接持续不稳定，请检查网络后刷新页面'
+          errorMsg.value = t('player.error.connectionUnstable')
           emit('status-change', 'exception')
         } else {
           streamState.value = 'exception'
-          errorMsg.value = '视频流连接已断开，且任务已停止'
+          errorMsg.value = t('player.error.connectionClosedTaskStopped')
           emit('status-change', 'exception')
         }
       }).catch(() => {
         streamState.value = 'exception'
-        errorMsg.value = '视频流连接已断开，且无法同步后台状态'
+        errorMsg.value = t('player.error.connectionClosedNoState')
         emit('status-change', 'exception')
       })
     }
   }
 
-  ws.onerror = (event) => {
+  ws.onerror = () => {
     logger.error('websocket', 'WebSocket error', { taskId: props.taskId })
     loadHistory()
   }
 }
 
 async function initHls(seekToSeconds?: number, overrideUrl?: string) {
-  if (!videoPlayerRef.value || !isActive) return;
+  if (!videoPlayerRef.value || !isActive) return
 
-  let streamUrl = overrideUrl || '';
+  let streamUrl = overrideUrl || ''
   if (!streamUrl) {
-    if (playMode.value === 'live') {
-      streamUrl = `/storage/${props.taskId}/stream_${currentChannel.value}.m3u8`;
-    } else {
-      const endTs = frozenDuration.value || totalDuration.value;
-      streamUrl = `/api/tasks/${props.taskId}/vod-stream?channel=${currentChannel.value}&end_time=${endTs}`;
-    }
+    streamUrl = playMode.value === 'live'
+      ? liveStreamUrl()
+      : vodStreamUrl(frozenDuration.value || totalDuration.value)
   }
 
-  streamState.value = playMode.value === 'history' ? 'loading' : 'connecting';
+  streamState.value = playMode.value === 'history' ? 'loading' : 'connecting'
 
   if (Hls.isSupported()) {
     if (hls && hls.media === videoPlayerRef.value) {
-      pendingHlsSeek = seekToSeconds;
-      hls.loadSource(streamUrl);
+      pendingHlsSeek = seekToSeconds
+      hls.loadSource(streamUrl)
       setTimeout(() => {
         if (isSwitchingStream) {
-          logger.warn('playback', 'isSwitchingStream timeout (hot-switch), forcing reset', { taskId: props.taskId });
-          isSwitchingStream = false;
-          lastValidRecord.value = null;
+          logger.warn('playback', 'isSwitchingStream timeout (hot-switch), forcing reset', { taskId: props.taskId })
+          isSwitchingStream = false
+          lastValidRecord.value = null
         }
-        pendingSeekSeconds.value = null;
-      }, 1500);
+        pendingSeekSeconds.value = null
+      }, 1500)
     } else {
-      destroyPlayer();
-      pendingHlsSeek = seekToSeconds;
+      destroyPlayer()
+      pendingHlsSeek = seekToSeconds
 
-      hls = createHlsForMedia(videoPlayerRef.value, streamUrl);
+      hls = createHlsForMedia(videoPlayerRef.value, streamUrl)
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        sendDebugLog('HLS_MANIFEST_PARSED');
-        if (!videoPlayerRef.value) return;
+        sendDebugLog('HLS_MANIFEST_PARSED')
+        if (!videoPlayerRef.value) return
 
-        const taskStatus = currentTask.value?.status;
-        
+        const taskStatus = currentTask.value?.status
+
         if (playMode.value === 'live') {
           // 仅当 taskStatus 和 currentTask.status 双重确认为终态时才切历史模式
-          const terminalStatuses = ['pending', 'failed', 'exception'];
+          const terminalStatuses = ['pending', 'failed', 'exception']
           const confirmedTerminal = taskStatus && terminalStatuses.includes(taskStatus)
-            && currentTask.value?.status && terminalStatuses.includes(currentTask.value.status);
+            && currentTask.value?.status && terminalStatuses.includes(currentTask.value.status)
           if (confirmedTerminal) {
-            skipPlayModeWatchInit = true;
-            playMode.value = 'history';
-            frozenDuration.value = hls?.levels[0]?.details?.totalduration || videoPlayerRef.value.duration;
-            videoPlayerRef.value.currentTime = 0;
-            if (!userPaused.value) videoPlayerRef.value.play().catch(() => {});
-            loadHistory();
-            fetchHistoricalRecords(0, frozenDuration.value);
+            skipPlayModeWatchInit = true
+            playMode.value = 'history'
+            frozenDuration.value = hls?.levels[0]?.details?.totalduration || videoPlayerRef.value.duration
+            videoPlayerRef.value.currentTime = 0
+            if (!userPaused.value) videoPlayerRef.value.play().catch(() => {})
+            loadHistory()
+            fetchHistoricalRecords(0, frozenDuration.value)
           } else {
-            seekToLiveAndPlay();
-            streamState.value = 'running';
+            seekToLiveAndPlay()
+            streamState.value = 'running'
           }
-          lastValidRecord.value = null;
+          lastValidRecord.value = null
         } else {
-          streamState.value = 'running';
-          
-          const effectiveSeek = pendingHlsSeek;
-          pendingHlsSeek = undefined;
-          
+          streamState.value = 'running'
+
+          const effectiveSeek = pendingHlsSeek
+          pendingHlsSeek = undefined
+
           if (effectiveSeek !== undefined && effectiveSeek > 0) {
-            videoPlayerRef.value.pause();
+            videoPlayerRef.value.pause()
             const performSeek = () => {
-              if (!videoPlayerRef.value || !isActive) return;
+              if (!videoPlayerRef.value || !isActive) return
               if (videoPlayerRef.value.duration && isFinite(videoPlayerRef.value.duration)) {
-                videoPlayerRef.value.currentTime = effectiveSeek;
-                if (!userPaused.value) videoPlayerRef.value.play().catch(() => {});
-                hls?.off(Hls.Events.FRAG_LOADED, performSeek);
+                videoPlayerRef.value.currentTime = effectiveSeek
+                if (!userPaused.value) videoPlayerRef.value.play().catch(() => {})
+                hls?.off(Hls.Events.FRAG_LOADED, performSeek)
               }
-            };
+            }
             if (videoPlayerRef.value.duration && isFinite(videoPlayerRef.value.duration)) {
-              videoPlayerRef.value.currentTime = effectiveSeek;
-              if (!userPaused.value) videoPlayerRef.value.play().catch(() => {});
+              videoPlayerRef.value.currentTime = effectiveSeek
+              if (!userPaused.value) videoPlayerRef.value.play().catch(() => {})
             } else {
-              hls?.on(Hls.Events.FRAG_LOADED, performSeek);
+              hls?.on(Hls.Events.FRAG_LOADED, performSeek)
             }
           } else if (!userPaused.value) {
-            videoPlayerRef.value.play().catch(() => {});
+            videoPlayerRef.value.play().catch(() => {})
           }
-          lastValidRecord.value = null;
+          lastValidRecord.value = null
         }
-        
+
         setTimeout(() => {
           // 用户主动暂停的不能自动恢复；历史模式下也没有"直播边缘"可追，
-          // 之前的写法会把历史画面莫名拉回第 0 秒。
+          // 否则会把历史画面莫名拉回第 0 秒。
           if (isActive && !userPaused.value && streamState.value === 'running' && !isVideoActuallyPlaying.value && videoPlayerRef.value) {
-            const v = videoPlayerRef.value;
+            const v = videoPlayerRef.value
             if (v.readyState < 3) {
               if (playMode.value === 'live') {
-                logger.warn('stream', 'First frame timeout, forcing seek to live edge');
-                const newPos = (hls?.liveSyncPosition || 0) - 1;
-                v.currentTime = Math.max(0, newPos);
+                logger.warn('stream', 'First frame timeout, forcing seek to live edge')
+                const newPos = (hls?.liveSyncPosition || 0) - 1
+                v.currentTime = Math.max(0, newPos)
               } else {
-                v.currentTime = Math.max(0, v.currentTime);
+                v.currentTime = Math.max(0, v.currentTime)
               }
-              v.play().catch(() => {});
+              v.play().catch(() => {})
             }
           }
-        }, 8000);  // 8s 超时：给予后端 HLS 管道充足的冷启动时间
+        }, 8000)  // 8s 超时：给予后端 HLS 管道充足的冷启动时间
 
         if (playMode.value === 'live') {
           setTimeout(() => {
             if (isActive && !isVideoPaused.value && hls?.liveSyncPosition && videoPlayerRef.value) {
-              const diff = hls.liveSyncPosition - videoPlayerRef.value.currentTime;
+              const diff = hls.liveSyncPosition - videoPlayerRef.value.currentTime
               if (diff > 5) {
-                logger.info('stream', 'Late seekToLive: correcting large drift', { diff: diff.toFixed(1) });
-                seekToLiveAndPlay();
+                logger.info('stream', 'Late seekToLive: correcting large drift', { diff: diff.toFixed(1) })
+                seekToLiveAndPlay()
               }
             }
-          }, 2000);
+          }, 2000)
         }
-      });
+      })
 
       setTimeout(() => {
         if (isSwitchingStream) {
-          logger.warn('playback', 'isSwitchingStream timeout, forcing reset', { taskId: props.taskId });
-          isSwitchingStream = false;
-          lastValidRecord.value = null;
+          logger.warn('playback', 'isSwitchingStream timeout, forcing reset', { taskId: props.taskId })
+          isSwitchingStream = false
+          lastValidRecord.value = null
         }
-        pendingSeekSeconds.value = null;
-      }, 1500);
+        pendingSeekSeconds.value = null
+      }, 1500)
 
       hls.on(Hls.Events.FRAG_CHANGED, (event, data) => {
         if (data.frag.programDateTime) {
-          currentFragProgramDateTime.value = data.frag.programDateTime;
-          currentFragVideoTime.value = data.frag.start;
-          
+          currentFragProgramDateTime.value = data.frag.programDateTime
+          currentFragVideoTime.value = data.frag.start
+
           if (firstSessionStartTime.value === null) {
-            firstSessionStartTime.value = data.frag.programDateTime - (data.frag.start * 1000);
-            sessionStartTime.value = firstSessionStartTime.value;
+            firstSessionStartTime.value = data.frag.programDateTime - (data.frag.start * 1000)
+            sessionStartTime.value = firstSessionStartTime.value
           }
         }
-      });
+      })
 
       bindHlsErrorHandler(hls, streamUrl, {
         taskId: props.taskId,
         isActive: () => isActive,
         onManifestRetry: () => {
           if (streamState.value !== 'loading' && streamState.value !== 'model_loading') {
-            streamState.value = 'loading';
+            streamState.value = 'loading'
           }
         },
         onFragmentBuffering: () => {
-          if (streamState.value !== 'buffering') streamState.value = 'buffering';
+          if (streamState.value !== 'buffering') streamState.value = 'buffering'
         },
         onFatal: (message) => {
-          streamState.value = 'exception';
-          errorMsg.value = message;
-          destroyPlayer();
+          streamState.value = 'exception'
+          errorMsg.value = message
+          destroyPlayer()
         },
         onDispose: () => destroyPlayer(),
-      });
+      })
     }
   } else if (videoPlayerRef.value.canPlayType('application/vnd.apple.mpegurl')) {
-    videoPlayerRef.value.src = streamUrl;
-    videoPlayerRef.value.play().catch(() => {});
+    videoPlayerRef.value.src = streamUrl
+    videoPlayerRef.value.play().catch(() => {})
   }
 }
 
-// 保持对 initPlayer 的引用，防止外部调用失效（虽然通常是内部调用）
-const initPlayer = initHls;
+// initHls 的别名，供状态恢复路径调用。
+const initPlayer = initHls
 
 function destroyPlayer() {
-  stopLiveDriftCorrection();
-  hls = destroyHls(hls);
-  if (playbackMode.value === 'webrtc') {
-    webrtcPlayerRef.value?.stopWebRTC();
-  }
-  isVideoActuallyPlaying.value = false;
-  isDetectionStale.value = false;
-  resetMediaClock();
-  timeCalibrationMs = 0;
-  calibrationInitialized = false;
-  hasFirstFrameRendered = false;
-  cancelStaleReconnect();
-  stopRunningSecondsCounter();
-}
-
-function scheduleStaleReconnect() {
-  if (playMode.value === 'history') return;
-  if (detectionStaleReconnectTimer !== null) return;
-  detectionStaleReconnectTimer = window.setTimeout(async () => {
-    if (!isDetectionStale.value) {
-      detectionStaleReconnectTimer = null;
-      return;
-    }
-    diagLogger.log('DIAG-STALE', JSON.stringify({ event: 'reconnect_attempt', wsState: ws?.readyState, bufferSize: detectionBuffer.value.length }));
-    logger.info('system', 'Detection data stale, attempting recovery...');
-    try {
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        logger.info('system', 'WebSocket not open, reconnecting...');
-        connect();
-      } else {
-        await refreshRecords();
-        logger.info('system', 'WebSocket still open, requesting detection restart');
-        ws.send(JSON.stringify({ type: 'restart_detection' }));
-      }
-    } finally {
-      detectionStaleReconnectTimer = null;
-    }
-  }, STALE_RECONNECT_THRESHOLD_MS);
-}
-
-function cancelStaleReconnect() {
-  if (detectionStaleReconnectTimer !== null) {
-    clearTimeout(detectionStaleReconnectTimer);
-    detectionStaleReconnectTimer = null;
-  }
+  stopLiveDriftCorrection()
+  hls = destroyHls(hls)
+  isVideoActuallyPlaying.value = false
+  isDetectionStale.value = false
+  resetMediaClock()
+  renderer.resetCalibration()
+  renderer.resetFirstFrame()
+  stopRunningSecondsCounter()
 }
 
 async function loadHistory() {
@@ -1685,12 +1260,12 @@ async function loadHistory() {
     }
 
     if (res.first_session_start_time) {
-      firstSessionStartTime.value = new Date(res.first_session_start_time).getTime();
-      sessionStartTime.value = firstSessionStartTime.value;
+      firstSessionStartTime.value = new Date(res.first_session_start_time).getTime()
+      sessionStartTime.value = firstSessionStartTime.value
     }
 
     if (res.session_map && res.session_map.length > 0) {
-      sessionMap.value = res.session_map;
+      sessionMap.value = res.session_map
     }
 
     if (playMode.value !== 'history' && records.value.length === 0) {
@@ -1711,893 +1286,97 @@ async function loadHistory() {
   }
 }
 
-// fetchTaskStartTime is deprecated as we use programDateTime
-
-// ========== Phase 3: 核心渲染引擎 (requestAnimationFrame) ==========
-// 放弃依赖 WebSocket 的触发，改为根据视频当前的物理进度主动去缓冲池里"捞"框
-function renderLoop() {
-  if (!isActive) {
-    return;
-  }
-
-  // 1. 优先获取最核心的物理绝对时间并对外广播以实现对齐，防止因 early returns (如 webrtc, lagging, switching) 漏发
-  const currentVideoAbsTime = getVideoAbsTime();
-  const calibratedVideoTime = currentVideoAbsTime - timeCalibrationMs;
-  const baseCalibratedTime = playbackMode.value === 'hls'
-    ? currentVideoAbsTime
-    : (calibrationInitialized
-        ? calibratedVideoTime
-        : currentVideoAbsTime - (cachedBufferDelay() > 0 ? cachedBufferDelay() : 3000));
-
-  // 历史模式下引入 -2500ms 的反向时间对齐补偿，校正 AI 推理、网络传输及分片打包带来的物理时滞
-  // 实时模式下不补偿：HLS 本身已有 5-6 秒延迟，再补偿会导致 effectiveTime 过度滞后于检测记录时间戳，
-  // 使得 pendingRecords 中的记录因 recordTime > effectiveCalibratedTime 而永远无法释放
-  const compensationMs = playMode.value === 'history' ? -2500 : 0;
-  const effectiveCalibratedTime = baseCalibratedTime + compensationMs;
-
-  if (Math.abs(effectiveCalibratedTime - lastEmittedAbsoluteTime) >= 100) {
-    emit('playback-absolute-time', effectiveCalibratedTime);
-    lastEmittedAbsoluteTime = effectiveCalibratedTime;
-  }
-
-  const isPaused = isVideoPaused.value;
-  const shouldUpdateRecords = playMode.value === 'live' || !isPaused;
-
-  if (playbackMode.value === 'webrtc') {
-
-    if (shouldUpdateRecords && pendingRecords.value.length > 0) {
-      const now = Date.now()
-      if (now - recordsReleaseSecondStart >= 1000) {
-        recordsReleasedThisSecond = 0
-        recordsReleaseSecondStart = now
-      }
-      let movedCount = 0;
-      const MAX_RECORDS_PER_FRAME = 10;
-      while (pendingRecords.value.length > 0 && movedCount < MAX_RECORDS_PER_FRAME && recordsReleasedThisSecond < MAX_RECORDS_PER_SECOND) {
-        const first = pendingRecords.value[0];
-        const recordTime = new Date(first.detected_at).getTime();
-        if (recordTime <= effectiveCalibratedTime || (effectiveCalibratedTime - recordTime) > FORCE_RELEASE_THRESHOLD_MS) {
-          const record = pendingRecords.value.shift();
-          if (record) {
-            records.value.unshift(record);
-            movedCount++;
-            recordsReleasedThisSecond++;
-          }
-        } else {
-          break;
-        }
-      }
-      if (movedCount > 0 && records.value.length > 1000) {
-        records.value = records.value.slice(0, 1000);
-      }
-    }
-
-    let closestRecord: { timestamp: number; boxes: any[]; timestamp_ms?: number } | null = null;
-    let minDiff = Infinity;
-    const SYNC_WINDOW_MS = 5000;
-
-    if (calibrationInitialized) {
-      for (const record of detectionBuffer.value) {
-        const recordTimestamp = record.timestamp_ms || record.timestamp;
-        const timeDiff = calibratedVideoTime - recordTimestamp;
-        if (timeDiff >= 0 && timeDiff < SYNC_WINDOW_MS && timeDiff < minDiff) {
-          minDiff = timeDiff;
-          closestRecord = record;
-        }
-      }
-    } else if (detectionBuffer.value.length > 0) {
-      const degradedCalibMs = cachedBufferDelay() > 0 ? cachedBufferDelay() : 6000;
-      const degradedVideoTime = currentVideoAbsTime - degradedCalibMs;
-      const DEGRADED_SYNC_WINDOW_MS = 15000;
-
-      for (let i = detectionBuffer.value.length - 1; i >= 0; i--) {
-        const record = detectionBuffer.value[i];
-        const recordTimestamp = record.timestamp_ms || record.timestamp;
-        const timeDiff = degradedVideoTime - recordTimestamp;
-        if (timeDiff >= 0 && timeDiff < DEGRADED_SYNC_WINDOW_MS) {
-          closestRecord = record;
-          minDiff = timeDiff;
-          break;
-        }
-      }
-    }
-
-    if (!closestRecord && detectionBuffer.value.length > 0 && playMode.value === 'live') {
-      const lastRecord = detectionBuffer.value[detectionBuffer.value.length - 1];
-      const timeSinceLastDetectionMs = Date.now() - lastDetectionMessageTime;
-      if (timeSinceLastDetectionMs < 5000 && lastRecord) {
-        closestRecord = lastRecord;
-      }
-    }
-
-    if (closestRecord && closestRecord.boxes.length > 0) {
-      lastValidRecord.value = { timestamp: closestRecord.timestamp, boxes: closestRecord.boxes };
-    } else if (closestRecord && closestRecord.boxes.length === 0) {
-      lastValidRecord.value = null;
-    }
-
-    rafId = requestAnimationFrame(renderLoop);
-    return;
-  }
-
-  if (!videoPlayerRef.value) {
-    if (isActive) rafId = requestAnimationFrame(renderLoop);
-    return;
-  }
-
-  if (isSwitchingStream) {
-    rafId = requestAnimationFrame(renderLoop);
-    return;
-  }
-
-  const video = videoPlayerRef.value;
-
-  if (!hasFirstFrameRendered) {
-    if (video.readyState >= 3) {
-      hasFirstFrameRendered = true;
-    } else {
-      rafId = requestAnimationFrame(renderLoop);
-      return;
-    }
-  }
-
-  const isLagging = !isVideoActuallyPlaying.value && !isPaused && !isSwitchingStream;
-
-  if (isLagging) {
-    // 【P0-4 修复】：lastValidRecord 超时清除机制，防止"幽灵检测框"
-    const nowMs = Date.now()
-    if (lastValidRecord.value && (nowMs - lastValidRecordUpdateTime) > LAST_VALID_RECORD_TIMEOUT_MS) {
-      // 超过 5 秒没有新检测框，清除幽灵框
-      diagLogger.log('DIAG-GHOST-BOX', JSON.stringify({
-        event: 'timeout_clear',
-        age: nowMs - lastValidRecordUpdateTime,
-        boxesCount: lastValidRecord.value.boxes.length,
-      }))
-      lastValidRecord.value = null
-    }
-    
-    if (lastValidRecord.value && lastValidRecord.value.boxes.length > 0) {
-      // V4.6: 内嵌方案 — 检测框由 AnnotatedHLSWriter 嵌入 HLS 视频流，前端不做 Canvas 绘制
-    } else if (detectionBuffer.value.length > 0 && playMode.value === 'live') {
-      const lastBuf = detectionBuffer.value[detectionBuffer.value.length - 1];
-      if (lastBuf && lastBuf.boxes.length > 0) {
-        lastValidRecord.value = { timestamp: lastBuf.timestamp, boxes: lastBuf.boxes };
-        lastValidRecordUpdateTime = nowMs
-      }
-    }
-    
-    // 【P0-4 诊断日志】：卡顿态记录释放
-    if (shouldUpdateRecords && pendingRecords.value.length > 0) {
-      const now = Date.now()
-      if (now - recordsReleaseSecondStart >= 1000) {
-        recordsReleasedThisSecond = 0
-        recordsReleaseSecondStart = now
-      }
-      let movedCount = 0;
-      const MAX_RECORDS_PER_FRAME = 10;
-      while (pendingRecords.value.length > 0 && movedCount < MAX_RECORDS_PER_FRAME && recordsReleasedThisSecond < MAX_RECORDS_PER_SECOND) {
-        const first = pendingRecords.value[0];
-        const recordTime = new Date(first.detected_at).getTime();
-        if (recordTime <= effectiveCalibratedTime || (effectiveCalibratedTime - recordTime) > FORCE_RELEASE_THRESHOLD_MS) {
-          const record = pendingRecords.value.shift();
-          if (record) {
-            records.value.unshift(record);
-            movedCount++;
-            recordsReleasedThisSecond++;
-          }
-        } else {
-          break;
-        }
-      }
-      if (movedCount > 0 && records.value.length > 1000) {
-      records.value = records.value.slice(0, 1000);
-    }
-    if (Date.now() - lastRecordsReleaseDiag > 5000) {
-      diagLogger.log('DIAG-RECORDS-RELEASE', JSON.stringify({
-        movedCount,
-        pendingRemaining: pendingRecords.value.length,
-        recordsTotal: records.value.length,
-        effectiveTime: Math.round(effectiveCalibratedTime),
-        firstPendingTime: pendingRecords.value[0] ? new Date(pendingRecords.value[0].detected_at).getTime() : null
-      }))
-      lastRecordsReleaseDiag = Date.now()
-    }
-  }
-  rafId = requestAnimationFrame(renderLoop);
-  return;
-}
-
-
-
-  if (shouldUpdateRecords && pendingRecords.value.length > 0) {
-    const now = Date.now()
-    if (now - recordsReleaseSecondStart >= 1000) {
-      recordsReleasedThisSecond = 0
-      recordsReleaseSecondStart = now
-    }
-    let movedCount = 0;
-    const MAX_RECORDS_PER_FRAME = 10;
-    while (pendingRecords.value.length > 0 && movedCount < MAX_RECORDS_PER_FRAME && recordsReleasedThisSecond < MAX_RECORDS_PER_SECOND) {
-      const first = pendingRecords.value[0];
-      // 【双时间戳架构】：使用 timestamp_ms 进行五位一体同步
-      const recordTime = first.timestamp_ms || new Date(first.detected_at).getTime();
-      if (recordTime <= effectiveCalibratedTime || (effectiveCalibratedTime - recordTime) > FORCE_RELEASE_THRESHOLD_MS) {
-        const record = pendingRecords.value.shift();
-        if (record) {
-          records.value.unshift(record);
-          movedCount++;
-          recordsReleasedThisSecond++;
-        }
-      } else {
-        break;
-      }
-    }
-    if (movedCount > 0 && records.value.length > 1000) {
-      records.value = records.value.slice(0, 1000);
-    }
-    if (Date.now() - lastRecordsReleaseDiag > 5000) {
-      diagLogger.log('DIAG-RECORDS-RELEASE', JSON.stringify({
-        movedCount,
-        pendingRemaining: pendingRecords.value.length,
-        recordsTotal: records.value.length,
-        effectiveTime: Math.round(effectiveCalibratedTime),
-        firstPendingTime: pendingRecords.value[0] ? new Date(pendingRecords.value[0].detected_at).getTime() : null
-      }))
-      lastRecordsReleaseDiag = Date.now()
-    }
-  }
-
-  // 4. 【画面渲染区】：清空画布并画框。人为暂停时定格，但如果在拖拽进度条(currentTime变动)则强制重绘以保证流畅跟手。
-  const lastRenderedTime = (window as any)._lastRenderedTime || 0;
-  if (isPaused && !isUserSeeking.value && Math.abs(video.currentTime - lastRenderedTime) < 0.05) {
-    // 暂停态且没有拖拽：直接跳过绘图更新，保留上一帧内容
-    rafId = requestAnimationFrame(renderLoop);
-    return;
-  }
-  (window as any)._lastRenderedTime = video.currentTime;
-
-  if (detectionBuffer.value.length > 0) {
-    let bestCalibSample = 0;
-    let bestCalibAbsDiff = Infinity;
-    for (const record of detectionBuffer.value) {
-      const recordTimestamp = record.timestamp_ms || record.timestamp;
-      const signed = currentVideoAbsTime - recordTimestamp;
-      if (Math.abs(signed) <= CALIBRATION_CLAMP_MS) {
-        if (Math.abs(signed) < bestCalibAbsDiff) {
-          bestCalibAbsDiff = Math.abs(signed);
-          bestCalibSample = signed;
-        }
-      }
-    }
-    if (bestCalibAbsDiff < Infinity) {
-      // 【NTP 式动态校准】：异常值过滤
-      if (isOutlier(bestCalibSample)) {
-        if (calibrationSampleCount % 50 === 0) {
-          diagLogger.log('DIAG-CALIB', JSON.stringify({
-            event: 'outlier_filtered',
-            sample: Math.round(bestCalibSample),
-            historySize: calibrationHistory.length,
-          }));
-        }
-      } else {
-        addCalibrationSample(bestCalibSample);
-
-        if (!calibrationInitialized) {
-          calibrationSampleCount++;
-          timeCalibrationMs = CALIBRATION_EWMA_ALPHA * bestCalibSample + (1 - CALIBRATION_EWMA_ALPHA) * timeCalibrationMs;
-          if (calibrationSampleCount >= CALIBRATION_MIN_SAMPLES) {
-            timeCalibrationMs = Math.max(CALIBRATION_MIN_REASONABLE, Math.min(CALIBRATION_MAX_REASONABLE, timeCalibrationMs));
-            calibrationInitialized = true;
-            diagLogger.log('DIAG-CALIB', JSON.stringify({
-              event: 'initialized',
-              calibMs: Math.round(timeCalibrationMs),
-              samples: calibrationSampleCount,
-            }));
-          }
-        } else {
-          const now = Date.now();
-          const timeSinceReset = now - calibrationLastResetTime;
-          const rate = Math.abs(bestCalibSample - timeCalibrationMs);
-          if (timeSinceReset > CALIBRATION_RESET_COOLDOWN && rate > CALIBRATION_MAX_RATE_MS) {
-            calibrationSampleCount = 0;
-            calibrationLastResetTime = now;
-            calibrationInitialized = false;
-            diagLogger.log('DIAG-CALIB', JSON.stringify({
-              event: 'reset',
-              reason: 'large_drift',
-              rate: Math.round(rate),
-              timeSinceReset: timeSinceReset,
-            }));
-          } else {
-            const rawNew = CALIBRATION_EWMA_ALPHA * bestCalibSample + (1 - CALIBRATION_EWMA_ALPHA) * timeCalibrationMs;
-            timeCalibrationMs = Math.max(CALIBRATION_MIN_REASONABLE, Math.min(CALIBRATION_MAX_REASONABLE, rawNew));
-          }
-        }
-      }
-    }
-  }
-
-  let closestRecord: { timestamp: number; boxes: any[]; timestamp_ms?: number } | null = null;
-  let minDiff = Infinity;
-
-  for (const record of detectionBuffer.value) {
-    const recordTimestamp = record.timestamp_ms || record.timestamp;
-    // 【P0修复】：只匹配过去或当前的检测框，防止检测框残留
-    const timeDiff = calibratedVideoTime - recordTimestamp;
-    if (timeDiff >= 0 && timeDiff < CALIBRATION_SYNC_WINDOW_MS && timeDiff < minDiff) {
-      minDiff = timeDiff;
-      closestRecord = record;
-    }
-  }
-
-  if (!closestRecord && detectionBuffer.value.length > 0 && playMode.value === 'live') {
-    const lastRecord = detectionBuffer.value[detectionBuffer.value.length - 1];
-    const timeSinceLastDetectionMs = Date.now() - lastDetectionMessageTime;
-    if (timeSinceLastDetectionMs < 5000 && lastRecord) {
-      closestRecord = lastRecord;
-      diagLogger.log('DIAG-LASTRESORT', JSON.stringify({
-        event: 'using_newest_detection',
-        bufferSize: detectionBuffer.value.length,
-        lastTs: lastRecord.timestamp,
-        calibMs: Math.round(timeCalibrationMs),
-        videoAbs: Math.round(currentVideoAbsTime),
-        calibrated: calibrationInitialized,
-      }));
-    }
-  }
-
-  if (playMode.value !== 'history') {
-    const timeSinceLastDetection = Date.now() - lastDetectionMessageTime
-    if (timeSinceLastDetection > 30000) {
-      if (!isDetectionStale.value && Date.now() - lastStaleLog > 5000) {
-        isDetectionStale.value = true;
-        lastStaleLog = Date.now();
-        diagLogger.log('DIAG-STALE', JSON.stringify({
-          event: 'stale_triggered',
-          timeSinceLastDetectionMs: timeSinceLastDetection,
-          bufferSize: detectionBuffer.value.length,
-          lastDetectionMsgTime: new Date(lastDetectionMessageTime).toISOString(),
-          currentTime: new Date().toISOString(),
-          wsReadyState: ws?.readyState,
-        }))
-        scheduleStaleReconnect();
-      }
-    } else {
-      if (isDetectionStale.value) {
-        logger.info('system', `Detection recovered after ${timeSinceLastDetection}ms stale`);
-        diagLogger.log('DIAG-STALE', JSON.stringify({ event: 'stale_recovered', timeSinceLastDetectionMs: timeSinceLastDetection }))
-      }
-      isDetectionStale.value = false;
-      cancelStaleReconnect();
-    }
-  } else {
-    isDetectionStale.value = false;
-    cancelStaleReconnect();
-  }
-
-  // 【诊断日志】：如果缓冲池有数据但没对上时间，记录漂移量（每 3 秒记录一次）
-  if (!closestRecord && detectionBuffer.value.length > 0) {
-    if (!lastDriftLog || Date.now() - lastDriftLog > 3000) {
-      const first = detectionBuffer.value[0];
-      const last = detectionBuffer.value[detectionBuffer.value.length - 1];
-      const drift = currentVideoAbsTime - first.timestamp;
-      const driftLast = currentVideoAbsTime - last.timestamp;
-      const calibratedDrift = (currentVideoAbsTime - timeCalibrationMs) - last.timestamp;
-      diagLogger.log('DIAG-DRIFT', JSON.stringify({ 
-        driftFirstMs: Math.round(drift), 
-        driftLastMs: Math.round(driftLast),
-        calibratedDriftLastMs: Math.round(calibratedDrift),
-        bufferSize: detectionBuffer.value.length,
-        videoAbs: currentVideoAbsTime,
-        dataFirstAbs: first.timestamp,
-        dataLastAbs: last.timestamp,
-        calibrationMs: Math.round(timeCalibrationMs),
-        cachedBufferDelayMs: Math.round(cachedBufferDelay()),
-        calibrated: calibrationInitialized
-      }));
-      lastDriftLog = Date.now();
-    }
-  }
-
-  // 4. 画框！
-  if (Date.now() - lastRenderDiagLog > 5000) {
-    const bufferTsRange = detectionBuffer.value.length > 0
-      ? `[${detectionBuffer.value[0].timestamp}..${detectionBuffer.value[detectionBuffer.value.length - 1].timestamp}]`
-      : '[]';
-    diagLogger.log('DIAG-RENDER', JSON.stringify({
-      hasClosest: !!closestRecord,
-      boxesCount: closestRecord?.boxes.length ?? 0,
-      minDiff: closestRecord ? Math.round(minDiff) : null,
-      bufferSize: detectionBuffer.value.length,
-      bufferTsRange,
-      playMode: playMode.value,
-      isPaused: isVideoPaused.value,
-      calibrated: calibrationInitialized,
-      calibMs: Math.round(timeCalibrationMs),
-      cachedBufferDelayMs: Math.round(cachedBufferDelay()),
-      videoTime: video.currentTime.toFixed(2),
-      videoAbs: Math.round(currentVideoAbsTime),
-      effectiveTime: Math.round(calibrationInitialized ? currentVideoAbsTime - timeCalibrationMs : currentVideoAbsTime - (cachedBufferDelay() > 0 ? cachedBufferDelay() : 3000)),
-      pendingRecords: pendingRecords.value.length,
-      recordsCount: records.value.length,
-      stale: isDetectionStale.value,
-      timeSinceLastDetection: Math.round(Date.now() - lastDetectionMessageTime),
-      videoResolution: `${video.videoWidth}x${video.videoHeight}`,
-      taskResolution: `${currentTask.value?.resolution_width}x${currentTask.value?.resolution_height}`,
-      absTimeSource: lastAbsTimeSource(),
-    }))
-    lastRenderDiagLog = Date.now()
-  }
-  if (closestRecord && closestRecord.boxes.length > 0) {
-    lastValidRecord.value = { timestamp: closestRecord.timestamp, boxes: closestRecord.boxes };
-    lastValidRecordUpdateTime = Date.now()
-  } else if (closestRecord && closestRecord.boxes.length === 0) {
-    lastValidRecord.value = null;
-  }
-
-  // 保持高达 60FPS 的丝滑渲染循环
-  rafId = requestAnimationFrame(renderLoop);
-}
-
-// V4.6: clearCanvas / drawBoxesOnCanvas 已移除 — 全模式使用内嵌方案，检测框由 AnnotatedHLSWriter 直接编码进 HLS 视频流
 
 function onTimeUpdate(e: Event) {
-  const video = e.target as HTMLVideoElement;
+  const video = e.target as HTMLVideoElement
 
   // 先同步播放位置再判断是否到末端：以前的顺序会让"已到末端"的
   // 每次 timeupdate 都提前 return，左侧时间和滑块从此不再更新。
   if (!isUserSeeking.value && !isSwitchingStream) {
-    currentGlobalTime.value = video.currentTime;
+    currentGlobalTime.value = video.currentTime
   }
 
   // 历史模式播放到快照末端就停住，不越界播到未加载的区间。
   if (playMode.value === 'history' && frozenDuration.value > 0) {
     const cap = isFinite(video.duration) && video.duration > 0
       ? Math.min(frozenDuration.value, video.duration)
-      : frozenDuration.value;
+      : frozenDuration.value
     if (video.currentTime >= cap - 0.2) {
-      video.pause();
-      return;
+      video.pause()
+      return
     }
   }
 
   // totalDuration 由运行时长计时器维护（已录制总时长），
   // 这里不再用 video.duration 覆盖它——那会把时间轴右端锁死在快照长度。
 
-  // 【滑动窗口机制】：如果在历史模式下，且视频播放快到了我们当前数据的边缘
+  // 【滑动窗口机制】：历史模式下接近已加载数据边缘时，后台继续拉下一段。
   if (playMode.value === 'history' && !isSwitchingStream) {
-    const currentPhysicalTimeMs = offsetToAbsTime(video.currentTime);
-    
-    // 如果当前播放时间距离我们抓取的数据边界不到 5 秒了，悄悄在后台拉取下一个 30 秒的切片
-    if (historyLastFetchTime - currentPhysicalTimeMs < 5000) {
-        loadHistoricalBoxes(historyLastFetchTime, historyLastFetchTime + 30000);
+    const currentPhysicalTimeMs = offsetToAbsTime(video.currentTime)
+    if (getLastFetchTime() - currentPhysicalTimeMs < 5000) {
+      loadHistoricalBoxes(getLastFetchTime(), getLastFetchTime() + 30000)
     }
   }
 }
 
-// ── V5.1: Canvas 已移除，检测框由服务端嵌入视频帧 ──
-
-function toggleChannel() {
-  if (!hls || !videoPlayerRef.value) return;
-
-  const timeToRestore = videoPlayerRef.value.currentTime;
-  const isPaused = videoPlayerRef.value.paused;
-
-  isSwitchingStream = true;
-  lastValidRecord.value = null;
-  timeCalibrationMs = 0;
-  calibrationInitialized = false;
-
-  currentChannel.value = currentChannel.value === 'annotated' ? 'ir_annotated' : 'annotated';
-
-  if (playbackMode.value === 'webrtc') {
-    switchToHLS();
-  }
-  
-  const newStreamUrl = `/storage/${props.taskId}/stream_${currentChannel.value}.m3u8`;
-
-  hls.loadSource(newStreamUrl);
-
-  hls.once(Hls.Events.MANIFEST_PARSED, () => {
-    if (videoPlayerRef.value) {
-      videoPlayerRef.value.currentTime = timeToRestore;
-      if (!isPaused) {
-        videoPlayerRef.value.play().catch(() => {});
-      }
-    }
-    setTimeout(() => {
-      if (isSwitchingStream) {
-        isSwitchingStream = false;
-      }
-    }, 1500);
-  });
-
-  setTimeout(() => {
-    if (isSwitchingStream) {
-      isSwitchingStream = false;
-      lastValidRecord.value = null;
-    }
-  }, 1500);
-  
-  message.success(`已切换至 ${currentChannel.value === 'ir_annotated' ? 'IR标注流' : 'RGB标注流'}`);
-  sendDebugLog('CHANNEL_SWAP', { channel: currentChannel.value, time: timeToRestore });
-}
-
-function handleSeekBarHover(e: MouseEvent) {
-  if (!seekbarWrapRef.value || timelineMax.value <= 0) return;
-
-  const rect = seekbarWrapRef.value.getBoundingClientRect();
-  const x = e.clientX - rect.left;
-  const percent = Math.max(0, Math.min(1, x / rect.width));
-  
-  // 核心修复：直接使用总时长百分比计算相对秒数
-  const hoverSeconds = percent * timelineMax.value;
-
-  hoverX.value = x;
-  showHoverTooltip.value = true;
-  
-  // 必须使用 formatDuration (格式化秒数)，绝对不能传入 Epoch 时间戳！
-  hoverTimeAbs.value = formatDuration(hoverSeconds); 
-}
-
-watch(records, () => {
-  // Handled by renderLoop
-}, { deep: true })
-
-async function fetchHistoricalRecords(startSec: number, endSec: number) {
-  if (!props.taskId) return
-  try {
-    // 核心修复：根据绝对起始时间，将相对秒数转换为绝对时间戳
-    const absStart = offsetToAbsTime(startSec);
-    const absEnd = offsetToAbsTime(endSec);
-
-    const res = await tasksApi.getDetectionRecords(props.taskId, {
-      start_time: new Date(absStart).toISOString(),
-      end_time: new Date(absEnd).toISOString(),
-      limit: 5000,
-    })
-
-    // 将后端的历史数据转换为缓冲池格式
-    const historicalData = (res.records || []).map((rec: DetectionRecord) => ({
-      timestamp: new Date(rec.detected_at).getTime(),
-      timestamp_ms: new Date(rec.detected_at).getTime(),
-      boxes: rec.box ? [{
-        x: rec.box[0],
-        y: rec.box[1],
-        w: rec.box[2] - rec.box[0],
-        h: rec.box[3] - rec.box[1],
-        conf: rec.confidence,
-        label: rec.class_name,
-      }] : [],
-      is_history: true,
-    }))
-
-    // 合并到缓冲池，去重（基于 timestamp）
-    const existingTimestamps = new Set(detectionBuffer.value.map(d => d.timestamp))
-    const newData = historicalData.filter((d: any) => !existingTimestamps.has(d.timestamp))
-    detectionBuffer.value.push(...newData)
-    pruneDetectionBuffer()
-
-    sendDebugLog('FETCH_HISTORY_RECORDS', { count: newData.length, range: [startSec, endSec] })
-  } catch (e) {
-    logger.warn('api', 'History records failed to fetch', { taskId: props.taskId, error: String(e) })
-  }
-}
-
-// 历史滑动窗口边界标记
-let historyLastFetchTime = 0;
-
-async function loadHistoricalBoxes(startMs: number, endMs: number) {
-  if (!props.taskId) return;
-  try {
-    const res = await tasksApi.getDetections(props.taskId, {
-      start_time: startMs,
-      end_time: endMs
-    });
-
-    if (res && res.length > 0) {
-      // 合并并去重（基于 timestamp）
-      const existingTs = new Set(detectionBuffer.value.map(d => d.timestamp));
-      const newData = res
-        .filter((d: any) => !existingTs.has(d.timestamp))
-        .map((d: any) => ({
-          ...d,
-          timestamp_ms: d.timestamp_ms || d.timestamp,
-        }));
-      detectionBuffer.value = [...detectionBuffer.value, ...newData].sort((a, b) => a.timestamp - b.timestamp);
-    }
-    historyLastFetchTime = Math.max(historyLastFetchTime, endMs);
-    sendDebugLog('LOAD_HISTORICAL_BOXES', { count: res?.length, range: [startMs, endMs] });
-  } catch (e) {
-    logger.error('api', 'Failed to load historical boxes', { taskId: props.taskId, error: String(e) });
-  }
-}
-
-// 真正的流切换执行逻辑
-let liveDetectionCache: Array<{ timestamp: number; boxes: any[] }> = []
-// 每次跳转递增。异步流程（拉历史、重建播放器）返回后若序号已变，
-// 说明用户又点了别处或已返回实时，本次结果必须丢弃，否则会互相抢播放位置。
-let switchSeq = 0
-
-const executeStreamSwitch = async (targetSeconds: number) => {
-    const seq = ++switchSeq
-    isSwitchingStream = true;
-    isDetectionStale.value = false;
-    cancelStaleReconnect();
-    
-    const targetPhysicalTimeMs = Math.floor(offsetToAbsTime(targetSeconds));
-    // V4.4: 三层 fallback 确保 historyStartMs 始终有效
-    const historyStartMs = firstSessionStartTime.value
-      || (currentTask.value?.session_start_time ? new Date(currentTask.value.session_start_time).getTime() : null)
-      || (targetPhysicalTimeMs - frozenDuration.value * 1000)
-      || (targetPhysicalTimeMs - 3600000);
-
-    if (playMode.value === 'live') {
-        logger.info('playback', 'Freezing live timeline, entering history mode', { taskId: props.taskId });
-        skipPlayModeWatchInit = true;
-        playMode.value = 'history';
-        
-        // 快照末端取点击那一刻的已录制时长；总时长本身继续增长（见 timelineMax），
-        // 因此暂停后"当前位置/总时长"的比例会随时间相对变化。
-        frozenDuration.value = Math.max(frozenDuration.value, totalDuration.value);
-        pendingSeekSeconds.value = null;
-        frozenRealTime.value = offsetToAbsTime(targetSeconds);
-        userPaused.value = false;
-
-        // 保留切换时刻的实时检测数据作为历史数据基底，标记为 history
-        detectionBuffer.value.forEach(d => d.is_history = true);
-        lastValidRecord.value = null;
-
-        if (playbackMode.value === 'webrtc') {
-          switchToHLS();
-        }
-        
-        if (videoPlayerRef.value) videoPlayerRef.value.pause();
-        
-        await loadHistoricalBoxes(historyStartMs, frozenRealTime.value);
-        if (seq !== switchSeq) return;
-        
-        await loadHistory();
-        if (seq !== switchSeq) return;
-        
-        initHls(targetSeconds);
-    } else {
-        if (videoPlayerRef.value) {
-            videoPlayerRef.value.currentTime = targetSeconds;
-            if (!userPaused.value) videoPlayerRef.value.play().catch(()=>{});
-        }
-        
-        detectionBuffer.value = [];
-        lastValidRecord.value = null;
-        await loadHistoricalBoxes(targetPhysicalTimeMs - 30000, targetPhysicalTimeMs + 60000);
-    }
-};
-
-// 暴露给进度条的防抖处理器 (延迟 400ms，拖拽滑块期间不发请求)
-const debouncedSeek = debounce((targetSeconds: number) => {
-    executeStreamSwitch(targetSeconds);
-}, 400);
-
-// 历史模式下目标超出当前快照末端时，重新读盘拉一条更长的播放列表。
-// 不做这件事的话，右端永远停在进入历史那一刻，用户拖不过去只能看到滑块回弹。
-async function refreshSnapshotAndSeek(targetSeconds: number) {
-  isSwitchingStream = true
-  const seq = ++switchSeq
-  try {
-    await loadHistory()
-    if (seq !== switchSeq) return
-    frozenDuration.value = Math.max(totalDuration.value, targetSeconds + 1)
-    await initHls(targetSeconds)
-  } finally {
-    window.setTimeout(() => {
-      if (seq === switchSeq) isSwitchingStream = false
-    }, 2000)
-  }
-}
-
-function releaseSeeking() {
-  if (seekReleaseTimer) {
-    clearTimeout(seekReleaseTimer)
-    seekReleaseTimer = null
-  }
-  isUserSeeking.value = false
-}
-
-// afterChange 在某些点击路径下不触发，卡住会让左侧时间再也不更新。
-// 每次 change 复位同一个定时器，避免拖拽期间堆一串待触发的回调。
-let seekReleaseTimer: number | null = null
-function scheduleSeekRelease() {
-  if (seekReleaseTimer) clearTimeout(seekReleaseTimer)
-  seekReleaseTimer = window.setTimeout(() => {
-    seekReleaseTimer = null
-    isUserSeeking.value = false
-  }, 2000)
-}
-
-function handleGlobalSeek(targetPercent: number) {
-  if (!videoPlayerRef.value || isNaN(targetPercent)) return;
-
-  // 实时模式下点在最右端 = 本来就在直播边缘，不该切成历史再卡住。
-  if (playMode.value === 'live' && targetPercent >= 99.5) {
-    pendingSeekSeconds.value = null
-    lastSeekTarget = null
-    return
-  }
-  
-  const max = timelineMax.value
-  const targetSeconds = (targetPercent / 100) * max;
-  
-  isUserSeeking.value = true; 
-  scheduleSeekRelease();
-  currentGlobalTime.value = targetSeconds;
-  lastSeekTarget = targetSeconds;
-  
-  if (playMode.value === 'history') {
-    // 拖拽过程先限制在已有快照内，松手后再决定是否扩大快照重新加载。
-    const playable = frozenDuration.value > 0 ? Math.min(targetSeconds, frozenDuration.value - 0.2) : targetSeconds
-    if (videoPlayerRef.value) {
-      videoPlayerRef.value.currentTime = playable;
-    }
-    // 滑块跟着实际能播到的位置走，避免"点了右边却停在左边界"的割裂感
-    if (playable < targetSeconds) currentGlobalTime.value = playable;
-    const targetMs = Math.floor(offsetToAbsTime(playable));
-    loadHistoricalBoxes(targetMs - 10000, targetMs + 60000);
-  } else {
-    // 让滑块立即停在点击位置（存秒数，总时长变化时不漂移）。
-    pendingSeekSeconds.value = targetSeconds;
-    debouncedSeek(targetSeconds);
-  }
-}
-
-function handleSeekAfterChange() {
-  releaseSeeking()
-  const target = lastSeekTarget
-  lastSeekTarget = null
-  if (target === null || playMode.value !== 'history') return
-  // 只有录像仍在增长时才值得重建快照；已停止的任务拖到末端也没有新内容。
-  if (runningSecondsTimer && frozenDuration.value > 0 && target > frozenDuration.value - 1) {
-    void refreshSnapshotAndSeek(target)
-  }
-}
-
-const debouncedLoadBoxes = debounce((targetMs: number) => {
-  loadHistoricalBoxes(targetMs - 10000, targetMs + 60000);
-}, 300);
 
 function handleUnifiedPlayPause() {
-  if (!videoPlayerRef.value) return;
+  if (!videoPlayerRef.value) return
 
   if (videoPlayerRef.value.paused) {
     // 恢复播放
-    userPaused.value = false;
+    userPaused.value = false
     // 实时模式下取消暂停，跳转到最新直播进度
     if (playMode.value !== 'history' && hls) {
       if (hls.liveSyncPosition !== null) {
-        videoPlayerRef.value.currentTime = Math.max(0, hls.liveSyncPosition);
+        videoPlayerRef.value.currentTime = Math.max(0, hls.liveSyncPosition)
       }
-      startLiveDriftCorrection();
+      startLiveDriftCorrection()
     } else if (playMode.value === 'history' && videoPlayerRef.value.duration > 0 && videoPlayerRef.value.currentTime >= videoPlayerRef.value.duration - 0.5) {
-      videoPlayerRef.value.currentTime = 0;
+      videoPlayerRef.value.currentTime = 0
     }
-    
-    // 【关键修复】恢复播放时如果 HLS 已销毁，重新初始化
+
+    // 恢复播放时如果 HLS 已销毁，重新初始化。
     if (!hls && streamState.value !== 'exception') {
-      logger.info('playback', 'HLS instance missing, reinitializing before play', { taskId: props.taskId });
-      initHls();
+      logger.info('playback', 'HLS instance missing, reinitializing before play', { taskId: props.taskId })
+      initHls()
     }
-    
+
     videoPlayerRef.value.play().catch(e => {
-      logger.error('playback', 'Playback failed', { taskId: props.taskId, error: String(e) });
-      message.error("播放失败: 视频流可能已断开");
+      logger.error('playback', 'Playback failed', { taskId: props.taskId, error: String(e) })
+      message.error(t('player.message.playbackFailed'))
       // 播放失败时尝试重新连接
       if (streamState.value === 'running') {
-        streamState.value = 'loading';
-        setTimeout(() => initHls(), 1000);
+        streamState.value = 'loading'
+        setTimeout(() => initHls(), 1000)
       }
-    });
+    })
     // @playing 事件会同步更新 isVideoPaused.value = false
   } else {
     // 暂停播放
-    userPaused.value = true;
-    videoPlayerRef.value.pause();
+    userPaused.value = true
+    videoPlayerRef.value.pause()
     // @pause 事件会同步更新 isVideoPaused.value = true
   }
 }
 
-function jumpToLive() {
-  const task = currentTask.value;
-  if (task && task.status !== 'running') {
-    message.warning("任务已停止，请先执行任务连接视频源！");
-    return;
-  }
-
-  // 取消尚未执行的跳转并让在途的异步切换作废：
-  // 否则回到实时 400ms 后，那次迟到的 seek 会把画面又拽回历史位置。
-  debouncedSeek.cancel();
-  switchSeq++;
-  lastSeekTarget = null;
-
-  isSwitchingStream = true;
-  isDetectionStale.value = false;
-  cancelStaleReconnect();
-
-  playMode.value = 'live';
-  isUserSeeking.value = false;
-  frozenDuration.value = 0;
-  frozenRealTime.value = 0;
-  resetMediaClock();
-  hasFirstFrameRendered = false;
-
-  detectionBuffer.value = [];
-  liveDetectionCache = [];
-  lastValidRecord.value = null;
-  pendingRecords.value = [];
-  lastEmittedAbsoluteTime = 0;
-  pendingSeekSeconds.value = null;
-  pausedAtSeconds.value = null;
-  userPaused.value = false;
-  // 回到实时后立即刷新右侧事件，避免继续显示历史快照造成不同步。
-  refreshDetectionEvents();
-  
-  sendDebugLog('JUMP_TO_LIVE');
-
-  tasksApi.getSnapshot(props.taskId).then(snapshot => {
-    if (snapshot?.task) {
-      const baseSeconds = snapshot.task.cumulative_running_seconds || 0;
-      const sessionStart = snapshot.task.session_start_time;
-      if (sessionStart) {
-        const sessionStartMs = new Date(sessionStart).getTime();
-        const currentRunningSeconds = baseSeconds + (Date.now() - sessionStartMs) / 1000;
-        startRunningSecondsCounter(currentRunningSeconds);
-      } else {
-        startRunningSecondsCounter(baseSeconds);
-      }
-    }
-  }).catch(() => {
-    startRunningSecondsCounter(totalDuration.value);
-  });
-
-  refreshRecords();
-
-  if (webrtcStreamPath.value) {
-    switchToWebRTC();
-  } else {
-    initHls();
-  }
-}
-
-// Deprecated methods removed
 
 function handleVideoEnded() {
   if (videoPlayerRef.value) {
-    videoPlayerRef.value.pause();
+    videoPlayerRef.value.pause()
   }
-  isVideoPaused.value = true;
-  streamState.value = 'paused_end'; 
-  message.info("已播放至历史记录最末端");
+  isVideoPaused.value = true
+  streamState.value = 'paused_end'
+  message.info(t('player.message.reachedEnd'))
   sendDebugLog('VIDEO_ENDED')
-}
-
-function tipFormatter(val: number) {
-  return formatDuration((val / 100) * timelineMax.value);
-}
-
-function formatDuration(seconds: number): string {
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = Math.floor(seconds % 60)
-  const parts = [m, s].map(v => v.toString().padStart(2, '0'))
-  if (h > 0) parts.unshift(h.toString())
-  return parts.join(':')
 }
 
 function forceDisconnect() {
   isActive = false
   wsReconnectCount.value = 0
-  
-  // V3.0: 停止事件轮询
+  eventsPollingEnabled.value = false
   stopEventsPolling()
-  
+
   if (ws) {
     ws.onopen = null
     ws.onmessage = null
@@ -2605,58 +1384,47 @@ function forceDisconnect() {
     ws.onerror = null
     try {
       ws.close()
-    } catch(e) {}
+    } catch (e) {}
     ws = null
   }
 }
 
-function toggleFreeze() {
-  isFrozen.value = !isFrozen.value
-}
-
-async function handleResumeTask() {
-  resuming.value = true
+// ── 统一 poller 任务注册 ──
+async function recalibrateClock() {
   try {
-    await tasksApi.execute(props.taskId)
-    connect()
-    initPlayer()
-    message.success('任务已重新启动')
-  } catch (e) {
-    message.error('启动失败')
-  } finally {
-    resuming.value = false
+    const snapshot = await tasksApi.getSnapshot(props.taskId)
+    if (snapshot?.server_time) {
+      const newOffset = snapshot.server_time - Date.now()
+      const drift = Math.abs(newOffset - clockOffset)
+      if (drift > 500) {
+        logger.info('websocket', `Clock offset recalibrated: drift=${drift}ms, new=${newOffset}ms`)
+      }
+      clockOffset = newOffset
+    }
+  } catch {
+    // 静默忽略校准失败
   }
 }
 
-function stop() {
-  forceDisconnect()
-  emit('close')
-}
+poller.register({
+  name: 'events-poll',
+  intervalMs: 2000,
+  enabled: () => eventsPollingEnabled.value && showRecordsPanel.value,
+  run: () => { void refreshDetectionEvents() },
+})
 
-function stopHistorySync() {
-  if (historyController) {
-    historyController.abort()
-    historyController = null
-  }
-}
+poller.register({
+  name: 'detection-buffer-prune',
+  intervalMs: 5000,
+  run: pruneDetectionBuffer,
+})
 
-function formatTime(isoString: string): string {
-  const date = new Date(isoString)
-  return date.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  })
-}
-
-function formatTimeFromTs(ts: number): string {
-  const date = new Date(ts);
-  return date.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  });
-}
+poller.register({
+  name: 'clock-calibration',
+  intervalMs: 30000,
+  enabled: () => isActive && !!ws && ws.readyState === WebSocket.OPEN,
+  run: () => { void recalibrateClock() },
+})
 </script>
 
 <style scoped>
@@ -2693,6 +1461,11 @@ function formatTimeFromTs(ts: number): string {
   background: #000;
 }
 
+.frame-container:hover :deep(.controls) {
+  opacity: 1;
+  transform: translateX(-50%) translateY(-5px);
+}
+
 video.video-frame {
   background-color: #000000 !important;
 }
@@ -2704,256 +1477,8 @@ video.video-frame {
   background: #000;
 }
 
-.controls {
-  position: absolute;
-  bottom: 80px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  background: rgba(0, 0, 0, 0.7);
-  padding: 8px 24px;
-  border-radius: 40px;
-  backdrop-filter: blur(8px);
-  opacity: 0;
-  transition: opacity 0.3s, transform 0.3s;
-  z-index: 40;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-}
-
-.frame-container:hover .controls {
-  opacity: 1;
-  transform: translateX(-50%) translateY(-5px);
-}
-
-.overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 100; /* Exception overlay should be on top of everything */
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  background: rgba(10, 10, 20, 0.95);
-  backdrop-filter: blur(10px);
-}
-
-.video-overlay-inner {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  background: rgba(0, 0, 0, 0.1);
-  backdrop-filter: none;
-  transition: all 0.3s ease;
-}
-
-.stale-detection-badge {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  background: rgba(255, 77, 79, 0.85);
-  border-radius: 6px;
-  backdrop-filter: blur(4px);
-  animation: stale-pulse 2s ease-in-out infinite;
-}
-
-.stale-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #fff;
-  animation: stale-dot-blink 1s ease-in-out infinite;
-}
-
-.stale-text {
-  font-size: 12px;
-  font-weight: 600;
-  color: #fff;
-  white-space: nowrap;
-}
-
-@keyframes stale-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
-}
-
-@keyframes stale-dot-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
-}
-
-.state-label {
-  font-size: 16px;
-  font-weight: 600;
-  color: #e0e0e0;
-}
-
-.state-sub {
-  font-size: 13px;
-  color: #666;
-}
-
-.connecting-pulse {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: rgba(64, 158, 255, 0.3);
-  border: 2px solid #409eff;
-  animation: pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.2); opacity: 0.6; }
-}
-
-.retry-spin {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  border: 3px solid transparent;
-  border-top-color: #fa8c16;
-  border-right-color: #fa8c16;
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.loading-bar-wrap {
-  width: 120px;
-  height: 4px;
-  background: #222;
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.loading-bar {
-  height: 100%;
-  background: linear-gradient(90deg, #409eff, #67c23a);
-  border-radius: 2px;
-  animation: loading-slide 1.4s ease-in-out infinite;
-}
-
-@keyframes loading-slide {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(200%); }
-}
-
-.history-seekbar-container {
-  padding: 14px 24px;
-  background: linear-gradient(to top, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0.4) 100%);
-  backdrop-filter: blur(20px);
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 30;
-  box-shadow: 0 -10px 30px rgba(0,0,0,0.5);
-}
-
-.seekbar-label {
-  font-size: 12px;
-  color: #888;
-  white-space: nowrap;
-}
-
-.seekbar-wrap {
-  flex: 1;
-  position: relative;
-}
-
-.seekbar-tooltip {
-  position: absolute;
-  bottom: 40px;
-  transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.85);
-  color: #fff;
-  padding: 4px 12px;
-  border-radius: 4px;
-  font-size: 12px;
-  white-space: nowrap;
-  pointer-events: none;
-  z-index: 100;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5);
-  font-variant-numeric: tabular-nums;
-  animation: tooltipFadeIn 0.2s ease-out;
-}
-
-.seekbar-tooltip::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  border: 6px solid transparent;
-  border-top-color: rgba(0, 0, 0, 0.85);
-}
-
-@keyframes tooltipFadeIn {
-  from { opacity: 0; transform: translateX(-50%) translateY(5px); }
-  to { opacity: 1; transform: translateX(-50%) translateY(0); }
-}
-
-.mode-tag {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: #333;
-  color: #aaa;
-}
-
-.mode-tag.is-live {
-  background: rgba(255, 77, 79, 0.15);
-  color: #ff4d4f;
-  animation: blink 2s infinite;
-}
-
-.mode-tag.is-webrtc {
-  background: rgba(82, 196, 26, 0.15);
-  color: #52c41a;
-}
-
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.6; }
-}
-
 .playback-video {
   background: #000;
-}
-
-.rollback-btn {
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
-  border: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
-
-.rollback-btn:hover {
-  background: rgba(255, 255, 255, 0.25);
-  color: #409eff;
-  transform: scale(1.05);
 }
 
 .detection-records-panel {
@@ -2966,89 +1491,5 @@ video.video-frame {
   flex-direction: column;
   overflow: hidden;
   height: 100%;
-}
-
-.panel-header {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border-color, #333);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.panel-header h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary, #e0e0e0);
-}
-
-.records-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 8px;
-  min-height: 0;
-}
-
-.record-item {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-color, #333);
-  transition: background-color 0.2s;
-}
-
-.record-item:hover {
-  background-color: var(--bg-hover, rgba(255,255,255,0.05));
-}
-
-.record-time {
-  font-size: 12px;
-  color: var(--text-secondary, #888);
-  margin-bottom: 4px;
-}
-
-.record-details {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.record-class {
-  font-weight: 500;
-  color: var(--text-primary, #e0e0e0);
-}
-
-.record-class.is-fire {
-  color: #ff4d4f;
-}
-
-.record-confidence {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--primary-color, #409eff);
-}
-
-.empty-records {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.records-pagination {
-  padding: 8px 16px;
-  border-top: 1px solid var(--border-color, #333);
-  display: flex;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.history-seekbar-container :deep(.ant-slider-rail) {
-  background-color: rgba(255, 255, 255, 0.4) !important;
-}
-
-.history-seekbar-container :deep(.ant-slider-track) {
-  background-color: var(--primary-color, #409eff) !important;
 }
 </style>

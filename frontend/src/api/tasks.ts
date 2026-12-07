@@ -9,6 +9,23 @@ export interface TaskModelInfo {
   order_index: number
 }
 
+export interface DetectionCategoryConfig {
+  id: string
+  name: string
+  selected: boolean
+  threshold: number | null
+}
+
+/** 任务级检测配置（`detection_config` 列反序列化后的结构）。 */
+export interface DetectionConfig {
+  global_threshold?: number
+  categories?: DetectionCategoryConfig[]
+  record_retention_days?: number
+  video_retention_hours?: number
+  fps?: number
+  frame_rate?: number
+}
+
 export interface Task {
   id: string
   name: string
@@ -23,7 +40,7 @@ export interface Task {
   status: string
   progress: number
   error_msg: string
-  detection_config: Record<string, any> | null
+  detection_config: DetectionConfig | null
   has_history: boolean
   cumulative_running_seconds: number
   session_start_time: string | null
@@ -47,6 +64,49 @@ export interface DetectionRecord {
   box: number[]
   detected_at: string
   timestamp_ms?: number
+}
+
+/** 实时/历史检测框（`/detections` 与 WS 推送共用）。 */
+export interface DetectionBox {
+  x: number
+  y: number
+  w: number
+  h: number
+  conf: number
+  label: string
+  track_id?: number | null
+}
+
+export interface DetectionFrame {
+  timestamp: number
+  timestamp_ms?: number
+  boxes: DetectionBox[]
+}
+
+/** 监控页热启动快照（`/tasks/{id}/snapshot`）。 */
+export interface SnapshotStatus {
+  type?: string
+  status?: string
+  message?: string
+  hls_url?: string
+  webrtc_url?: string
+  server_time?: number
+  cumulative_running_seconds?: number
+  session_start_time?: string | null
+}
+
+export interface TaskSnapshot {
+  task: Task
+  last_status: SnapshotStatus | null
+  recent_detections: unknown[]
+  recent_records: DetectionRecord[]
+  hls_ready: boolean
+  has_history: boolean
+  server_time: number
+  ntp_offset_ms: number
+  ntp_avg_offset_ms: number
+  ntp_synced: boolean
+  ntp_offset_stats: unknown
 }
 
 export interface DetectionEvent {
@@ -113,7 +173,7 @@ export const tasksApi = {
       timeout: 300000,
     }),
 
-  updateDetectionConfig: (id: string, config: { detection_config: any }): Promise<{ message: string }> =>
+  updateDetectionConfig: (id: string, config: { detection_config: DetectionConfig }): Promise<{ message: string }> =>
     request.put(`/tasks/${id}/detection-config`, config),
 
   getDetectionRecords: (id: string, params?: { limit?: number; skip?: number; order?: string; start_time?: string; end_time?: string }): Promise<{ records: DetectionRecord[] }> =>
@@ -125,7 +185,7 @@ export const tasksApi = {
   getDetectionEventsSummary: (id: string, params?: { at_time?: number }): Promise<DetectionEventSummary> =>
     request.get(`/tasks/${id}/detection-events/summary`, { params }),
 
-  getDetections: (id: string, params: { start_time: number; end_time: number }): Promise<Array<{ timestamp: number; boxes: any[] }>> =>
+  getDetections: (id: string, params: { start_time: number; end_time: number }): Promise<DetectionFrame[]> =>
     request.get(`/tasks/${id}/detections`, { params }),
 
   delete: (id: string): Promise<{ message: string }> =>
@@ -143,7 +203,7 @@ export const tasksApi = {
   getHistoryVideos: (id: string, config?: { signal?: AbortSignal }): Promise<HistorySummary & { segments: VideoSegment[] }> =>
     request.get(`/tasks/${id}/videos`, config),
 
-  getSnapshot: (id: string): Promise<any> =>
+  getSnapshot: (id: string): Promise<TaskSnapshot> =>
     request.get(`/tasks/${id}/snapshot`),
 
   logPlayback: (id: string, event_type: string, details: Record<string, unknown>): Promise<{ status: string }> =>
@@ -153,7 +213,7 @@ export const tasksApi = {
       details
     }),
 
-  checkGpuStatus: (): Promise<{ available: boolean; checks: Record<string, any>; reason: string }> =>
+  checkGpuStatus: (): Promise<{ available: boolean; checks: Record<string, boolean | string | number>; reason: string }> =>
     request.get('/tasks/gpu/status'),
 
   downloadAllResults: (id: string): Promise<Blob> =>
