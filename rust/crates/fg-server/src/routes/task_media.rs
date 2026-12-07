@@ -1,13 +1,19 @@
 //! 任务媒体查询与下载：历史视频、VOD 播放列表、回放日志、结果打包。
 
-use axum::body::Body;
+use std::path::PathBuf;
+
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures_util::stream::{self, BoxStream};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio_util::io::ReaderStream;
 
+use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::state::AppState;
@@ -24,7 +30,7 @@ pub async fn result(
     AuthUser { user }: AuthUser,
     Path(task_id): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let row = load_task(&state, &task_id, &user.id).await?;
     if row.task_type == "stream" {
         if row.status != "running" {
@@ -37,7 +43,8 @@ pub async fn result(
         return Ok(Json(json!({
             "type": "stream",
             "websocket_url": format!("ws://{host}/ws/stream/{task_id}"),
-        })));
+        }))
+        .into_response());
     }
     if row.status != "completed" {
         return Err(ApiError::bad_request("Task is not completed yet"));
@@ -69,15 +76,121 @@ pub async fn result(
     let urls: Vec<String> = filenames.iter().map(|f| format!("{base}/{f}")).collect();
     let ir_urls: Vec<String> = ir_filenames.iter().map(|f| format!("{base}/{f}")).collect();
 
-    Ok(Json(json!({
+    let base_json = json!({
         "type": row.task_type,
         "url": urls.first().cloned().unwrap_or_default(),
         "urls": urls,
         "ir_urls": ir_urls,
         "filenames": filenames,
         "ir_filenames": ir_filenames,
-        "detections": serde_json::from_str::<Value>(&detections).unwrap_or(json!([])),
-    })))
+    });
+
+    // 旧格式把整个 {filename: [...]} 存在 DB 单行；新格式只存索引，帧数据在
+    // 结果目录的 sidecar JSON 里。响应结构对前端保持不变。
+    match parse_detections_payload(&detections) {
+        DetectionsPayload::Legacy(value) => {
+            let mut body = base_json;
+            body["detections"] = value;
+            Ok(Json(body).into_response())
+        }
+        DetectionsPayload::Indexed(entries) => {
+            Ok(indexed_detections_response(base_json, entries, &result_dir).await)
+        }
+    }
+}
+
+/// 新结果索引中的一条：`name` 是源文件名（前端按它取检测框），`file` 是同目录的 sidecar。
+#[derive(Debug, PartialEq, Eq)]
+struct IndexEntry {
+    name: String,
+    file: String,
+}
+
+enum DetectionsPayload {
+    Legacy(Value),
+    Indexed(Vec<IndexEntry>),
+}
+
+/// 索引里的文件名只允许是纯文件名，防止借 DB 注入读到目录外文件。
+fn is_safe_sidecar_name(file: &str) -> bool {
+    !file.is_empty()
+        && !file.contains('/')
+        && !file.contains('\\')
+        && !file.contains("..")
+        && file != "."
+}
+
+fn parse_detections_payload(raw: &str) -> DetectionsPayload {
+    let value: Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => return DetectionsPayload::Legacy(json!([])),
+    };
+    if value.get("format").and_then(Value::as_str) != Some("detections-files-v1") {
+        return DetectionsPayload::Legacy(value);
+    }
+    let entries = value
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|item| {
+                    let name = item.get("name").and_then(Value::as_str)?;
+                    let file = item.get("file").and_then(Value::as_str)?;
+                    is_safe_sidecar_name(file).then(|| IndexEntry {
+                        name: name.to_string(),
+                        file: file.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    DetectionsPayload::Indexed(entries)
+}
+
+/// 按索引把 sidecar 文件拼成与原响应一致的 `detections` 对象。
+/// 用流式 Body 逐块发送，长视频不会把所有帧一次性读进内存。
+async fn indexed_detections_response(
+    base: Value,
+    entries: Vec<IndexEntry>,
+    result_dir: &std::path::Path,
+) -> Response {
+    type ByteStream = BoxStream<'static, Result<Bytes, std::io::Error>>;
+    let mut parts: Vec<ByteStream> = Vec::new();
+
+    let mut prefix = serde_json::to_string(&base).unwrap_or_else(|_| "{}".to_string());
+    if prefix.ends_with('}') {
+        prefix.pop();
+    }
+    prefix.push_str(",\"detections\":{");
+    parts.push(stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(prefix)) }).boxed());
+
+    let mut first = true;
+    for entry in entries {
+        let mut key = String::new();
+        if !first {
+            key.push(',');
+        }
+        first = false;
+        key.push_str(
+            &serde_json::to_string(&entry.name).unwrap_or_else(|_| "\"unknown\"".to_string()),
+        );
+        key.push(':');
+        parts.push(stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(key)) }).boxed());
+        match tokio::fs::File::open(result_dir.join(&entry.file)).await {
+            Ok(file) => parts.push(ReaderStream::new(file).boxed()),
+            Err(err) => {
+                tracing::warn!("[Result] 结果分片缺失 {}: {err}", entry.file);
+                parts.push(
+                    stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"[]")) })
+                        .boxed(),
+                );
+            }
+        }
+    }
+    parts.push(stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"}}")) }).boxed());
+
+    Body::from_stream(stream::iter(parts).flatten()).into_response()
 }
 
 #[derive(Deserialize)]
@@ -165,6 +278,11 @@ pub async fn detection_records(
                 "detected_at": record_iso(r),
                 "timestamp_ms": record_abs_ms(r),
                 "media_pts_ms": r.media_pts_ms,
+                "model_id": r.model_id,
+                "model_version": r.model_version,
+                "modality": r.modality,
+                "backend": r.backend,
+                "output_kind": r.output_kind,
             })
         })
         .collect();
@@ -206,6 +324,12 @@ fn event_to_json(e: &EventRow) -> Value {
         "max_confidence": e.max_confidence,
         "avg_confidence": e.avg_confidence,
         "update_count": e.update_count,
+        "model_id": e.model_id,
+        "model_version": e.model_version,
+        "modality": e.modality,
+        "backend": e.backend,
+        "output_kind": e.output_kind,
+        "models": e.models,
     })
 }
 
@@ -342,11 +466,21 @@ fn default_channel() -> String {
     "rgb".to_string()
 }
 
+/// 只允许已知的标注/原始通道。`channel` 会拼进 `stream_{channel}.m3u8`，
+/// 不限定枚举就能用 `../` 读取任意文件（P-A03）。
+const VOD_CHANNELS: [&str; 4] = ["rgb", "ir", "annotated", "ir_annotated"];
+
 pub async fn vod_stream(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
     Query(q): Query<VodQuery>,
 ) -> ApiResult<Response> {
+    if !VOD_CHANNELS.contains(&q.channel.as_str()) {
+        return Err(ApiError::bad_request(format!(
+            "不支持的 channel 参数: {}（允许 rgb/ir/annotated/ir_annotated）",
+            q.channel
+        )));
+    }
     let dir = state.cfg.video_storage_dir.join(&task_id);
     let content = fg_media::vod::generate_snapshot(&dir, &q.channel, q.end_time)?;
     Ok((
@@ -383,44 +517,102 @@ pub async fn playback_log(
     Ok(Json(json!({ "status": "ok" })))
 }
 
+/// 临时 zip 的清理守卫：流结束、客户端断开或构建失败时都会触发。
+///
+/// Windows 上文件句柄关闭是异步的，删除可能短暂失败，因此带重试；
+/// 清理在独立线程执行，不阻塞响应流的 drop。
+struct TempZipGuard(PathBuf);
+
+impl Drop for TempZipGuard {
+    fn drop(&mut self) {
+        let path = self.0.clone();
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => return,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
+            }
+            tracing::warn!("[Download] 临时文件清理失败: {}", path.display());
+        });
+    }
+}
+
 pub async fn download(
     State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
 ) -> ApiResult<Response> {
-    let row = load_task(&state, &task_id, &user.id).await?;
+    let row = load_task(&state, &task_id, &auth.user.id).await?;
     if row.status != "completed" {
         return Err(ApiError::bad_request("Task not completed"));
     }
-    let result_dir = state.cfg.results_dir.join(&user.id).join(&task_id);
+    let result_dir = state.cfg.results_dir.join(&auth.user.id).join(&task_id);
     if !result_dir.is_dir() {
         return Err(ApiError::not_found("Results directory not found"));
     }
 
-    let zip_path = std::env::temp_dir().join(format!("fireguard_{task_id}.zip"));
-    {
-        let file = std::fs::File::create(&zip_path)?;
+    // 唯一临时名：并发下载同一任务时不会互相覆盖/删除。
+    let zip_path =
+        std::env::temp_dir().join(format!("fireguard_{task_id}_{}.zip", uuid::Uuid::new_v4()));
+    let build_path = zip_path.clone();
+    let build_dir = result_dir.clone();
+    let built = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let file = std::fs::File::create(&build_path)?;
         let mut zip = zip::ZipWriter::new(file);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        for entry in std::fs::read_dir(&result_dir)?.filter_map(|e| e.ok()) {
+        for entry in std::fs::read_dir(&build_dir)? {
+            let entry = entry?;
             let path = entry.path();
             if !path.is_file() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_string();
             zip.start_file(name, options)
-                .map_err(|err| ApiError::internal(format!("打包失败: {err}")))?;
-            use std::io::Write;
-            zip.write_all(&std::fs::read(&path)?)
-                .map_err(|err| ApiError::internal(format!("打包失败: {err}")))?;
+                .map_err(|err| std::io::Error::other(format!("打包失败: {err}")))?;
+            // 逐文件流式拷贝，避免把图片/视频整包读入内存。
+            let mut src = std::fs::File::open(&path)?;
+            std::io::copy(&mut src, &mut zip)?;
         }
         zip.finish()
-            .map_err(|err| ApiError::internal(format!("打包失败: {err}")))?;
+            .map_err(|err| std::io::Error::other(format!("打包失败: {err}")))?;
+        Ok(())
+    })
+    .await;
+
+    match built {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(ApiError::internal(format!("打包失败: {err}")));
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(ApiError::internal(format!("打包任务异常: {err}")));
+        }
     }
 
-    let bytes = std::fs::read(&zip_path)?;
-    let _ = std::fs::remove_file(&zip_path);
+    let file = tokio::fs::File::open(&zip_path).await?;
+    // 守卫随流状态一起存活：正常结束、客户端断开都会删除临时文件。
+    let guarded = stream::unfold(
+        (ReaderStream::new(file), TempZipGuard(zip_path)),
+        |(mut stream, guard)| async move { stream.next().await.map(|item| (item, (stream, guard))) },
+    );
+
+    audit::record(
+        &state,
+        Some(&auth),
+        "task.export",
+        &format!("task:{task_id}"),
+        "download results",
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
+
     let safe_name = sanitize_filename(&row.name);
     Ok((
         StatusCode::OK,
@@ -434,7 +626,66 @@ pub async fn download(
                 format!("attachment; filename=\"{safe_name}_results.zip\""),
             ),
         ],
-        Body::from(bytes),
+        Body::from_stream(guarded),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_legacy_detections_object() {
+        let legacy = r#"{"annotated_a.jpg": [{"x":1}], "annotated_b.jpg": []}"#;
+        match parse_detections_payload(legacy) {
+            DetectionsPayload::Legacy(value) => {
+                assert_eq!(value["annotated_a.jpg"][0]["x"], 1);
+            }
+            DetectionsPayload::Indexed(_) => panic!("旧格式不应识别为索引"),
+        }
+    }
+
+    #[test]
+    fn parses_indexed_detections_and_skips_unsafe_names() {
+        let raw = r#"{"format":"detections-files-v1","files":[
+            {"name":"a.jpg","file":"detections_a.jpg.json"},
+            {"name":"b.jpg","file":"../escape.json"},
+            {"name":"c.jpg","file":"sub/dir.json"}
+        ]}"#;
+        match parse_detections_payload(raw) {
+            DetectionsPayload::Indexed(entries) => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].name, "a.jpg");
+                assert_eq!(entries[0].file, "detections_a.jpg.json");
+            }
+            DetectionsPayload::Legacy(_) => panic!("索引格式不应回退为旧格式"),
+        }
+    }
+
+    #[test]
+    fn indexed_format_without_files_yields_empty_index() {
+        let raw = r#"{"format":"detections-files-v1"}"#;
+        match parse_detections_payload(raw) {
+            DetectionsPayload::Indexed(entries) => assert!(entries.is_empty()),
+            DetectionsPayload::Legacy(_) => panic!("format 命中时应按索引处理"),
+        }
+    }
+
+    #[test]
+    fn rejects_path_traversal_sidecar_names() {
+        assert!(is_safe_sidecar_name("detections_a.jpg.json"));
+        assert!(!is_safe_sidecar_name("../a.json"));
+        assert!(!is_safe_sidecar_name("sub/a.json"));
+        assert!(!is_safe_sidecar_name(".."));
+        assert!(!is_safe_sidecar_name(""));
+    }
+
+    #[test]
+    fn only_known_vod_channels_are_accepted() {
+        assert!(VOD_CHANNELS.contains(&"annotated"));
+        assert!(VOD_CHANNELS.contains(&"ir_annotated"));
+        assert!(!VOD_CHANNELS.contains(&"../secret"));
+        assert!(!VOD_CHANNELS.contains(&"stream_rgb"));
+    }
 }

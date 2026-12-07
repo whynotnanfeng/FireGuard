@@ -1,19 +1,61 @@
 //! 任务生命周期：编辑、检测配置、删除、执行、停止与快照。
 
+use std::collections::HashSet;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
 
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_db, naive_to_epoch_ms, now_beijing};
 
-use super::{build_plans, load_task, record_abs_ms, record_iso, task_models_json, task_to_json};
+use super::{load_task, primary_model, record_abs_ms, record_iso, task_models_json, task_to_json};
+
+/// 进程内 execute 互斥集合。
+///
+/// 只覆盖“启动/登记”关键区：流任务在 session 插入 `engine.streams` 后即释放，
+/// 文件任务在 spawn 后释放。不能锁住整个运行期，否则 stop 无法进入，
+/// 用户在任务运行中也永远点不动停止。
+fn executing_tasks() -> &'static Mutex<HashSet<String>> {
+    static EXECUTING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    EXECUTING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// RAII：函数返回（含 `?` 提前返回）时自动释放任务占用。
+struct ExecuteClaim {
+    task_id: String,
+}
+
+impl Drop for ExecuteClaim {
+    fn drop(&mut self) {
+        let mut set = executing_tasks()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.remove(&self.task_id);
+    }
+}
+
+/// 登记一次 execute；已有同任务在执行关键区时返回 `None`（并发双击不双启）。
+fn claim_execute(task_id: &str) -> Option<ExecuteClaim> {
+    let mut set = executing_tasks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if set.insert(task_id.to_string()) {
+        Some(ExecuteClaim {
+            task_id: task_id.to_string(),
+        })
+    } else {
+        None
+    }
+}
 
 #[derive(Deserialize)]
 pub struct TaskUpdate {
@@ -39,13 +81,11 @@ pub async fn update(
         .update_name_desc(&task_id, &name, &description, &fmt_db(now_beijing()))
         .await?;
     let updated = load_task(&state, &task_id, &user.id).await?;
-    let model_name = fg_store::repo::TaskRepository::new(state.pool.clone())
-        .model_name(&updated.model_id)
-        .await
-        .ok()
-        .flatten();
+    let (model_id, model_name) = primary_model(&state, &task_id).await;
     let tms = task_models_json(&state, &task_id).await;
-    Ok(Json(task_to_json(&state, &updated, model_name, tms)))
+    Ok(Json(task_to_json(
+        &state, &updated, &model_id, model_name, tms,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -55,16 +95,15 @@ pub struct DetectionConfigUpdate {
 
 pub async fn update_detection_config(
     State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
     Json(body): Json<DetectionConfigUpdate>,
 ) -> ApiResult<Json<Value>> {
+    let user = &auth.user;
     let row = load_task(&state, &task_id, &user.id).await?;
-    if row.status != "pending" {
-        return Err(ApiError::bad_request(
-            "Can only configure tasks in pending status",
-        ));
-    }
+    // 运行中允许热更检测配置（阈值/融合参数），由流会话的配置版本 watcher 生效；
+    // 任务类型、源地址等不可热更项不在本接口内。
     // 版本号由服务端写入，避免前端传入旧值导致配置指纹与算法不一致。
     let mut config = body.detection_config;
     if let Some(obj) = config.as_object_mut() {
@@ -80,14 +119,171 @@ pub async fn update_detection_config(
             &fmt_db(now_beijing()),
         )
         .await?;
-    Ok(Json(json!({ "message": "Detection config updated" })))
+    let version = fg_store::repo::TaskRepository::new(state.pool.clone())
+        .bump_config_version(&task_id)
+        .await?;
+    audit::record(
+        &state,
+        Some(&auth),
+        "task.config.update",
+        &format!("task:{task_id}"),
+        &format!("name={} config_version={version}", row.name),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
+    Ok(Json(json!({
+        "message": "Detection config updated",
+        "config_version": version,
+    })))
+}
+
+/// 热变更请求：结构与创建任务时的 `model_ids` 一致。
+#[derive(Deserialize)]
+pub struct TaskModelsUpdate {
+    pub model_ids: Vec<TaskModelBinding>,
+    /// 可选：仅合并融合/阈值相关字段，保留保留策略等任务级配置。
+    #[serde(default)]
+    pub detection_config: Option<Value>,
+}
+
+#[derive(Deserialize)]
+pub struct TaskModelBinding {
+    pub model_id: String,
+    #[serde(default)]
+    pub weight: Option<f64>,
+    #[serde(default)]
+    pub per_class_thresholds: Option<Value>,
+    #[serde(default)]
+    pub enabled_classes: Option<Value>,
+}
+
+/// `PUT /api/tasks/{id}/models`：运行时增删模型分支、改权重/阈值。
+///
+/// 视频流任务允许在 running/initializing 状态下热更，引擎 watcher 在
+/// `config_version` 变化后重建计划，无需 stop→execute。
+/// 文件任务（图片/视频）没有可交换的推理会话，运行中修改会误导用户，
+/// 因此明确返回 409 并要求重新执行。
+pub async fn update_models(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(body): Json<TaskModelsUpdate>,
+) -> ApiResult<Json<Value>> {
+    let user = &auth.user;
+    let row = load_task(&state, &task_id, &user.id).await?;
+    if row.task_type != "stream"
+        && matches!(
+            row.status.as_str(),
+            "running" | "initializing" | "queued" | "creating"
+        )
+    {
+        return Err(ApiError::conflict(
+            "文件任务运行中不支持热变更模型，请停止后重新执行",
+        ));
+    }
+    if body.model_ids.is_empty() {
+        return Err(ApiError::bad_request("至少需要绑定一个模型"));
+    }
+
+    let repo = fg_store::repo::TaskRepository::new(state.pool.clone());
+    // 先整体校验再落库：任一模型不存在或不属于当前用户时不修改任何绑定。
+    let mut normalized: Vec<(String, f64, String, String)> = Vec::new();
+    for binding in &body.model_ids {
+        if repo
+            .model_owned(&binding.model_id, &user.id)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::not_found(format!(
+                "Model {} not found",
+                binding.model_id
+            )));
+        }
+        let per_class = binding
+            .per_class_thresholds
+            .clone()
+            .unwrap_or_else(|| json!({}));
+        let enabled = binding.enabled_classes.clone().unwrap_or_else(|| json!([]));
+        normalized.push((
+            binding.model_id.clone(),
+            binding.weight.unwrap_or(1.0),
+            serde_json::to_string(&per_class).unwrap_or_else(|_| "{}".into()),
+            serde_json::to_string(&enabled).unwrap_or_else(|_| "[]".into()),
+        ));
+    }
+    // 顺序即 order_index：第一条仍为主模型，与创建任务保持同一规则。
+    let entries: Vec<fg_store::repo::TaskModelEntry<'_>> = normalized
+        .iter()
+        .enumerate()
+        .map(
+            |(idx, (model_id, weight, per_class, enabled))| fg_store::repo::TaskModelEntry {
+                model_id: model_id.as_str(),
+                weight: *weight,
+                per_class_thresholds: per_class.as_str(),
+                enabled_classes: enabled.as_str(),
+                order_index: idx as i64,
+            },
+        )
+        .collect();
+    repo.replace_task_models(&task_id, &entries).await?;
+
+    if let Some(Value::Object(patch)) = body.detection_config {
+        let mut config: serde_json::Map<String, Value> =
+            serde_json::from_str(&row.detection_config).unwrap_or_default();
+        for key in ["global_threshold", "fusion_config", "categories"] {
+            if let Some(value) = patch.get(key) {
+                config.insert(key.to_string(), value.clone());
+            }
+        }
+        config.insert(
+            "fusion_profile_version".into(),
+            json!(fg_contracts::runmeta::FUSION_PROFILE_VERSION),
+        );
+        repo.update_detection_config(
+            &task_id,
+            &serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
+            &fmt_db(now_beijing()),
+        )
+        .await?;
+    }
+
+    let version = repo.bump_config_version(&task_id).await?;
+    let model_ids = normalized
+        .iter()
+        .map(|(id, _, _, _)| id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    audit::record(
+        &state,
+        Some(&auth),
+        "task.models.update",
+        &format!("task:{task_id}"),
+        &format!(
+            "name={} config_version={version} models={model_ids}",
+            row.name
+        ),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
+
+    let updated = load_task(&state, &task_id, &user.id).await?;
+    let (model_id, model_name) = primary_model(&state, &task_id).await;
+    let tms = task_models_json(&state, &task_id).await;
+    Ok(Json(task_to_json(
+        &state, &updated, &model_id, model_name, tms,
+    )))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    let user = &auth.user;
     let row = load_task(&state, &task_id, &user.id).await?;
     // 停止/取消可能 join 采集与编码线程，统一放到阻塞线程池。
     let engine = state.engine.clone();
@@ -121,6 +317,17 @@ pub async fn delete(
     })
     .await;
 
+    audit::record(
+        &state,
+        Some(&auth),
+        "task.delete",
+        &format!("task:{task_id}"),
+        &format!("name={}", row.name),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
+
     Ok(Json(json!({ "message": "Task deleted" })))
 }
 
@@ -141,15 +348,22 @@ pub async fn execute(
         )));
     }
 
+    // 关键区互斥：并发双击只会有一个请求真正启动，另一个立即 409。
+    let _claim =
+        claim_execute(&task_id).ok_or_else(|| ApiError::conflict("任务正在启动，请勿重复执行"))?;
+
     if row.task_type == "stream" {
-        let plans = build_plans(&state, &row).await?;
+        let plans = fg_app::plans::build_plans(&state.pool, &row, state.cfg.gpu_auto).await?;
         let run_hash = fg_contracts::runmeta::run_config_hash(
             &row.task_type,
             &row.input_types,
             &row.detection_config,
             &plans,
         );
-        state.engine.stop_stream(&task_id);
+        // stop_stream 会 join 采集/编码线程，必须放到阻塞线程池，避免卡住 async worker。
+        let engine = state.engine.clone();
+        let tid = task_id.clone();
+        let _ = tokio::task::spawn_blocking(move || engine.stop_stream(&tid)).await;
         // 停止旧 session 后槽位已释放，再为新 session 申请并发配额。
         let permit = state
             .engine
@@ -188,6 +402,11 @@ pub async fn execute(
             .await
             .unwrap_or(0);
         let track_start_id = (max_track_id.max(0) + 1).min(u32::MAX as i64) as u32;
+        // 会话启动时把当前配置版本一起快照进去：热更 watcher 只在版本变化时重建。
+        let config_version = fg_store::repo::TaskRepository::new(state.pool.clone())
+            .config_version(&task_id)
+            .await?;
+        let run_plans = fg_app::plans::RunPlans::from_task(&row, plans, config_version);
         let engine = state.engine.clone();
         let task_id_for_start = task_id.clone();
 
@@ -198,7 +417,7 @@ pub async fn execute(
                 sources,
                 output_dir,
                 has_segments,
-                plans,
+                run_plans,
                 session_start_ms,
                 track_start_id,
                 video_retention_hours,
@@ -247,7 +466,7 @@ pub async fn execute(
         fg_store::repo::TaskRepository::new(state.pool.clone())
             .queue_file_task(&task_id, &fmt_db(now_beijing()))
             .await?;
-        let plans = build_plans(&state, &row).await?;
+        let plans = fg_app::plans::build_plans(&state.pool, &row, state.cfg.gpu_auto).await?;
         let run_hash = fg_contracts::runmeta::run_config_hash(
             &row.task_type,
             &row.input_types,
@@ -345,13 +564,9 @@ pub async fn snapshot(
     Path(task_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let row = load_task(&state, &task_id, &user.id).await?;
-    let model_name = fg_store::repo::TaskRepository::new(state.pool.clone())
-        .model_name(&row.model_id)
-        .await
-        .ok()
-        .flatten();
+    let (model_id, model_name) = primary_model(&state, &task_id).await;
     let tms = task_models_json(&state, &task_id).await;
-    let task_json = task_to_json(&state, &row, model_name, tms);
+    let task_json = task_to_json(&state, &row, &model_id, model_name, tms);
 
     let recent_detections = state.bus.recent(&format!("detections:{task_id}"));
     let last_status = state.bus.get_status(&format!("status:{task_id}"));

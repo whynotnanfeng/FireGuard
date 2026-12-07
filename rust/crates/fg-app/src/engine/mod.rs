@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
-use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -18,6 +17,7 @@ use crate::bus::EventBus;
 use fg_contracts::config::Config;
 use fg_infer::runtime::InferenceRuntime;
 use fg_media::mediamtx::MediaServer;
+use fg_store::DbPool;
 use stream::StreamSession;
 
 /// 一条检测记录（批量写库用）。
@@ -25,12 +25,13 @@ pub use fg_store::repo::{DetectionWrite as DetectionInsert, TrackWrite as TrackI
 
 pub enum RecordJob {
     Detections(Vec<DetectionInsert>),
-    Track(TrackInsert),
+    /// 追踪事件单条写入，字段较多，装箱避免枚举整体被最大变体撑大。
+    Track(Box<TrackInsert>),
 }
 
 pub struct Engine {
     pub cfg: Arc<Config>,
-    pub pool: SqlitePool,
+    pub pool: DbPool,
     pub bus: Arc<EventBus>,
     pub media: Arc<MediaServer>,
     pub runtime: Mutex<InferenceRuntime>,
@@ -54,7 +55,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(
         cfg: Arc<Config>,
-        pool: SqlitePool,
+        pool: DbPool,
         bus: Arc<EventBus>,
         media: Arc<MediaServer>,
         onnxruntime_dll: PathBuf,
@@ -97,7 +98,7 @@ impl Engine {
                     let is_track = matches!(returned, RecordJob::Track(_));
                     if !is_track || attempt >= 50 {
                         let dropped = self.dropped_records.fetch_add(1, Ordering::Relaxed) + 1;
-                        if dropped == 1 || dropped % 100 == 0 {
+                        if dropped == 1 || dropped.is_multiple_of(100) {
                             tracing::error!(
                                 "[DB] 记录写入队列持续满载，累计丢弃 {dropped} 条（track={is_track}）"
                             );
@@ -134,6 +135,21 @@ impl Engine {
         self.streams.lock().contains_key(task_id)
     }
 
+    /// 当前活跃的流任务数（供指标采集，避免外部直接访问 `streams` 锁）。
+    pub fn active_stream_count(&self) -> usize {
+        self.streams.lock().len()
+    }
+
+    /// 记录写队列的 `(剩余容量, 最大容量)`。
+    pub fn record_queue_stats(&self) -> (usize, usize) {
+        (self.records.capacity(), self.records.max_capacity())
+    }
+
+    /// 队列持续满载时累计丢弃的记录数。
+    pub fn dropped_record_count(&self) -> u64 {
+        self.dropped_records.load(Ordering::Relaxed)
+    }
+
     /// 开始一次文件任务：总是换一个新的取消标志，避免上一轮的 cancel 状态泄漏。
     pub fn begin_file_task(&self, task_id: &str) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
@@ -167,6 +183,10 @@ impl Engine {
     }
 
     /// 广播任务状态（通知页 + 监控页共用）。
+    ///
+    /// 通知页按用户隔离：状态消息发布到 `notifications:{owner_user_id}`，
+    /// 不再有全局主题。属主查询是异步的（本函数在采集/编码线程里同步调用），
+    /// 任务状态变更频率很低，spawn 一次查询不会造成压力。
     pub fn broadcast_status(&self, task_id: &str, status: &str, message: &str) {
         let payload = serde_json::json!({
             "type": "task_status_update",
@@ -174,7 +194,6 @@ impl Engine {
             "status": status,
             "message": message,
         });
-        self.bus.publish("notifications", payload);
         self.bus.set_status(
             task_id,
             serde_json::json!({ "status": status, "message": message }),
@@ -188,6 +207,26 @@ impl Engine {
                 serde_json::json!({ "type": "status", "status": status, "message": message }),
             );
         }
+
+        let pool = self.pool.clone();
+        let bus = self.bus.clone();
+        let task_id = task_id.to_string();
+        self.tokio.spawn(async move {
+            match fg_store::repo::TaskRepository::new(pool)
+                .owner_id(&task_id)
+                .await
+            {
+                Ok(Some(owner)) => {
+                    bus.publish(&format!("notifications:{owner}"), payload);
+                }
+                Ok(None) => {
+                    tracing::warn!("[WS] 任务 {task_id} 无属主，状态通知未发布");
+                }
+                Err(err) => {
+                    tracing::warn!("[WS] 查询任务 {task_id} 属主失败: {err}");
+                }
+            }
+        });
     }
 
     /// 发布本次运行的配置指纹：日志用于事后追溯，WS 消息供前端诊断展示。
@@ -262,6 +301,15 @@ impl Engine {
                         Err(err) => tracing::warn!("[Retention] 清理检测记录失败: {err:#}"),
                     }
                     last_history_prune = Instant::now();
+
+                    // 审计轮转与记录清理同周期（默认 10 分钟），保留天数由环境变量覆盖。
+                    match engine.prune_audit_logs().await {
+                        Ok(deleted) if deleted > 0 => {
+                            tracing::info!("[Audit] 已清理 {deleted} 条过期审计记录")
+                        }
+                        Ok(_) => {}
+                        Err(err) => tracing::warn!("[Audit] 清理审计记录失败: {err:#}"),
+                    }
                 }
             }
         });
@@ -298,6 +346,21 @@ impl Engine {
             repo.optimize().await;
         }
         Ok(deleted)
+    }
+
+    /// 审计留存清理：`AUDIT_RETENTION_DAYS`（默认 180，<=0 表示不清理）。
+    async fn prune_audit_logs(&self) -> anyhow::Result<u64> {
+        let days = std::env::var("AUDIT_RETENTION_DAYS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(180.0);
+        if days <= 0.0 {
+            return Ok(0);
+        }
+        let cutoff = fg_domain::time::now_epoch_ms() - (days * 86_400_000.0) as i64;
+        Ok(fg_store::audit::AuditRepository::new(self.pool.clone())
+            .purge_before(cutoff)
+            .await?)
     }
 
     fn enforce_storage(&self, retentions: &HashMap<String, (f64, f64)>) -> anyhow::Result<u64> {
@@ -461,7 +524,7 @@ fn sweep_unlisted_segments(dir: &std::path::Path, grace: Duration) -> u64 {
 }
 
 /// 记录写线程：把短时间内的多条记录合并成一次事务提交。
-async fn run_record_writer(mut rx: mpsc::Receiver<RecordJob>, pool: SqlitePool) {
+async fn run_record_writer(mut rx: mpsc::Receiver<RecordJob>, pool: DbPool) {
     loop {
         let Some(first) = rx.recv().await else { break };
         let mut detections: Vec<DetectionInsert> = Vec::new();
@@ -486,7 +549,7 @@ async fn run_record_writer(mut rx: mpsc::Receiver<RecordJob>, pool: SqlitePool) 
 fn collect(job: RecordJob, detections: &mut Vec<DetectionInsert>, tracks: &mut Vec<TrackInsert>) {
     match job {
         RecordJob::Detections(mut rows) => detections.append(&mut rows),
-        RecordJob::Track(row) => tracks.push(row),
+        RecordJob::Track(row) => tracks.push(*row),
     }
 }
 

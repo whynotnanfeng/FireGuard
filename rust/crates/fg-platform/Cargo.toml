@@ -1,0 +1,27 @@
+[package]
+name = "fg-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FireGuard 平台抽象：进程/控制台/对话框、目录解析、生命周期 profile 与密钥托管"
+
+# 依赖门禁（P-C04）：平台层是最底层，只允许 std 与少量基础库。
+# 禁止依赖任何 fg-* 业务 crate，也禁止 axum/sqlx/ort/reqwest/tokio。
+[dependencies]
+base64 = "0.22"
+rand = "0.8"
+serde_json = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+# 非 Windows 的密文容器用密钥流 + 完整性标签，SHA-256 作为唯一原语。
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod logs;
+pub mod metrics;
 pub mod models;
 pub mod onvif;
 pub mod system;
@@ -25,6 +26,8 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use fg_app::state::AppState;
 
+use crate::auth::{decode_media_ticket, decode_token, CurrentUser};
+
 /// 仅上传接口允许大 body；其余接口回到 axum 默认的 2MB。
 const UPLOAD_BODY_LIMIT: usize = 8 * 1024 * 1024 * 1024;
 
@@ -32,16 +35,24 @@ pub fn build_router(state: AppState) -> Router {
     let dist = state.cfg.frontend_dist.clone();
     let storage_dir = state.cfg.video_storage_dir.clone();
     let results_dir = state.cfg.results_dir.clone();
+    let guard_state = state.clone();
+
+    // 慢变量（磁盘水位/CPU/GPU）由后台采样线程刷新，HTTP 请求只读缓存；重复调用幂等。
+    fg_app::metrics::spawn_disk_sampler(storage_dir.clone(), results_dir.clone());
 
     let api = Router::new()
         .route("/health", get(system::health))
+        .route("/health/live", get(metrics::live))
+        .route("/health/ready", get(metrics::ready))
         .route("/health/pixel", get(system::health_pixel))
+        .route("/metrics", get(metrics::metrics))
         .route("/heartbeat", post(heartbeat))
         .route("/startup/status", get(startup_status))
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/me", get(auth::me))
         .route("/auth/ws-ticket", post(auth::ws_ticket))
+        .route("/auth/media-ticket", post(auth::media_ticket))
         .route(
             "/models",
             get(models::list)
@@ -73,6 +84,8 @@ pub fn build_router(state: AppState) -> Router {
             "/tasks/{task_id}/detection-config",
             put(tasks::update_detection_config),
         )
+        // 运行时热变更模型分支/权重/阈值，无需 stop→execute。
+        .route("/tasks/{task_id}/models", put(tasks::update_models))
         .route("/tasks/{task_id}/execute", post(tasks::execute))
         // 暂停/停止统一：旧客户端的 /pause 仍可用，行为等同停止。
         .route("/tasks/{task_id}/pause", post(tasks::stop))
@@ -101,10 +114,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{task_id}/download", get(task_media::download))
         .route("/logs/diag", post(logs::diag))
         .route("/logs/batch", post(logs::batch))
+        .route("/audit-logs", get(logs::audit_logs))
         .route("/webrtc", post(webrtc_proxy))
         // 历史分片列表/检测记录在长时间运行后可能很大，压缩只作用于 JSON API；
         // /storage（HLS）与 /results（媒体文件）在压缩层之外，避免白白消耗 CPU。
-        .layer(CompressionLayer::new());
+        .layer(CompressionLayer::new())
+        // 统一鉴权放在最外层：健康检查/登录注册之外全部要求有效登录态。
+        .layer(middleware::from_fn_with_state(
+            guard_state,
+            crate::middleware::auth_guard,
+        ));
 
     let spa = ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html")));
 
@@ -141,20 +160,11 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// 从 Authorization / Cookie / query 中取媒体访问 token。
-fn media_token(req: &Request) -> Option<String> {
-    if let Some(query) = req.uri().query() {
-        for kv in query.split('&') {
-            if let Some(value) = kv.strip_prefix("token=") {
-                if !value.is_empty() {
-                    return Some(value.to_string());
-                }
-            }
-        }
-    }
-    let cookie = req.headers().get(header::COOKIE)?.to_str().ok()?;
-    for part in cookie.split(';') {
-        if let Some(value) = part.trim().strip_prefix("fg_token=") {
+/// 从 query 中取 `token=`：只接受短期媒体票据（60 秒），长期 JWT 不允许进 URL。
+fn query_token(req: &Request) -> Option<String> {
+    let query = req.uri().query()?;
+    for kv in query.split('&') {
+        if let Some(value) = kv.strip_prefix("token=") {
             if !value.is_empty() {
                 return Some(value.to_string());
             }
@@ -176,46 +186,52 @@ fn media_task_id(path: &str) -> Option<String> {
     }
 }
 
-/// `/storage` 与 `/results` 的鉴权：HLS 分片/图片由媒体标签直接请求，
-/// 只能依赖登录时下发的 HttpOnly Cookie，或显式 `?token=`。
-/// 除 token 有效外，还必须校验当前用户拥有该 task，避免任意账号读取他人媒体。
+/// `/storage` 与 `/results` 的鉴权。
+///
+/// 媒体标签只能依赖登录时下发的 HttpOnly Cookie，或显式 `?token=`；
+/// query token 仅接受 60 秒媒体票据，避免长期 JWT 进入浏览器历史与代理日志。
+/// 除凭证有效外，还必须校验当前用户拥有该 task，避免任意账号读取他人媒体。
 async fn media_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let Some(token) = media_token(&req) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "detail": "Unauthorized" })),
-        )
-            .into_response();
-    };
-    let Ok(claims) = crate::auth::decode_token(&token, &state.cfg.secret_key) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "detail": "Unauthorized" })),
-        )
-            .into_response();
+    let ip = crate::audit::client_ip(req.headers());
+    let claims = if let Some(ticket) = query_token(&req) {
+        match decode_media_ticket(&ticket, &state.cfg.secret_key) {
+            Ok(claims) => claims,
+            Err(err) => return err.into_response(),
+        }
+    } else if let Some(token) = crate::auth::extract_access_token(req.headers()) {
+        match decode_token(&token, &state.cfg.secret_key) {
+            Ok(claims) => claims,
+            Err(err) => return err.into_response(),
+        }
+    } else {
+        return crate::error::ApiError::unauthorized("Unauthorized").into_response();
     };
 
-    if let Some(task_id) = media_task_id(req.uri().path()) {
+    let path = req.uri().path().to_string();
+    if let Some(task_id) = media_task_id(&path) {
         let owner = fg_store::repo::TaskRepository::new(state.pool.clone())
             .owner_id(&task_id)
             .await
             .unwrap_or(None);
         match owner {
             Some(user_id) if user_id == claims.sub => {}
-            Some(_) => {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({ "detail": "Forbidden" })),
-                )
-                    .into_response()
-            }
-            None => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "detail": "Not found" })),
-                )
-                    .into_response()
-            }
+            Some(_) => return crate::error::ApiError::forbidden("Forbidden").into_response(),
+            None => return crate::error::ApiError::not_found("Not found").into_response(),
+        }
+
+        // HLS 每分钟有数十个分片请求，按 user+task+分钟去重，避免审计表被打爆。
+        if crate::audit::media_access_first(&claims.sub, &task_id) {
+            crate::audit::record_actor(
+                &state,
+                &claims.sub,
+                claims.username.as_deref().unwrap_or(""),
+                "media_access",
+                &task_id,
+                &path,
+                &ip,
+                "success",
+            )
+            .await;
         }
     }
 
@@ -284,9 +300,13 @@ pub struct HeartbeatQuery {
 }
 
 /// 前端心跳：证明已经有浏览器页面在用这个服务。
+///
+/// 必须携带登录态（Cookie 或 Bearer）。未登录心跳不续命，登录页停留超过
+/// idle timeout 后进程退出属于预期行为；`leaving=1` 同样只在登录态生效。
 async fn heartbeat(
     State(state): State<AppState>,
     Query(q): Query<HeartbeatQuery>,
+    _user: CurrentUser,
 ) -> Json<serde_json::Value> {
     if q.leaving == Some(1) {
         state.heartbeat.mark_leaving();
@@ -316,13 +336,72 @@ pub struct WebrtcQuery {
     pub stream: String,
 }
 
+/// 校验 MediaMTX 路径名 `fg_{task_id}_{rgb|ir}`，返回任务 ID。
+///
+/// 旧实现把 `stream` 原样拼进 MediaMTX 的 API URL，任何登录用户都能借代理
+/// 访问任意 MediaMTX 路径；这里先限定格式与属主，再转发信令。
+fn parse_stream_path(stream: &str) -> Option<String> {
+    let rest = stream.strip_prefix("fg_")?;
+    let (task_id, channel) = rest.rsplit_once('_')?;
+    if !matches!(channel, "rgb" | "ir") {
+        return None;
+    }
+    let valid = !task_id.is_empty()
+        && task_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    valid.then(|| task_id.to_string())
+}
+
 /// 把前端的 SDP offer 转发给 MediaMTX，避免浏览器跨端口访问。
 pub async fn webrtc_proxy(
     State(state): State<AppState>,
+    CurrentUser { user }: CurrentUser,
     Query(q): Query<WebrtcQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let ip = crate::audit::client_ip(&headers);
+    let Some(task_id) = parse_stream_path(&q.stream) else {
+        return crate::error::ApiError::bad_request("Invalid stream name").into_response();
+    };
+    match fg_store::repo::TaskRepository::new(state.pool.clone())
+        .owner_id(&task_id)
+        .await
+    {
+        Ok(Some(owner)) if owner == user.id => {}
+        Ok(Some(_)) => {
+            crate::audit::record_actor(
+                &state,
+                &user.id,
+                &user.username,
+                "webrtc_proxy",
+                &task_id,
+                &q.stream,
+                &ip,
+                "denied",
+            )
+            .await;
+            return crate::error::ApiError::forbidden("Forbidden").into_response();
+        }
+        Ok(None) => return crate::error::ApiError::not_found("Task not found").into_response(),
+        Err(err) => {
+            tracing::error!("[WebRTC] 查询任务属主失败: {err}");
+            return crate::error::ApiError::internal("数据库操作失败").into_response();
+        }
+    }
+    crate::audit::record_actor(
+        &state,
+        &user.id,
+        &user.username,
+        "webrtc_proxy",
+        &task_id,
+        &q.stream,
+        &ip,
+        "success",
+    )
+    .await;
+
     let url = format!("{}/api/webrtc?stream={}", state.media.api_url(), q.stream);
     let content_type = headers
         .get(header::CONTENT_TYPE)

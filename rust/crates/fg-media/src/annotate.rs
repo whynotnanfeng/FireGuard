@@ -7,6 +7,29 @@
 
 use fg_domain::Detection;
 
+/// 画框输入：检测值对象 + 可选的跟踪 ID。
+///
+/// 标注层不依赖跟踪器；文件任务/纯检测场景 `track_id` 为 `None`，
+/// 流任务由跟踪器赋值后传入。
+#[derive(Debug, Clone)]
+pub struct AnnotationBox {
+    pub xyxy: [i32; 4],
+    pub class_name: String,
+    pub confidence: f32,
+    pub track_id: Option<u32>,
+}
+
+impl From<&Detection> for AnnotationBox {
+    fn from(det: &Detection) -> Self {
+        Self {
+            xyxy: det.bbox,
+            class_name: det.class_name.clone(),
+            confidence: det.confidence,
+            track_id: None,
+        }
+    }
+}
+
 const FONT_SCALE: usize = 2;
 const CHAR_W: usize = 5;
 const CHAR_H: usize = 7;
@@ -22,10 +45,10 @@ fn color_for(class_name: &str) -> [u8; 3] {
     }
 }
 
-/// 在帧上绘制所有检测框。`buf` 为 BGR24 连续内存。
-pub fn draw_detections(buf: &mut [u8], width: usize, height: usize, detections: &[Detection]) {
+/// 在帧上绘制所有标注框。`buf` 为 BGR24 连续内存。
+pub fn draw_detections(buf: &mut [u8], width: usize, height: usize, detections: &[AnnotationBox]) {
     for det in detections {
-        let [x1, y1, x2, y2] = det.bbox;
+        let [x1, y1, x2, y2] = det.xyxy;
         let color = color_for(&det.class_name);
         draw_rect(buf, width, height, x1, y1, x2, y2, color, 2);
 

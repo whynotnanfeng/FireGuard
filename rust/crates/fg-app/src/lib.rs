@@ -1,7 +1,11 @@
 //! 应用编排层：事件总线、任务引擎与共享状态。
 
+pub mod boot;
 pub mod bus;
 pub mod engine;
+pub mod metrics;
+pub mod plans;
+pub mod ports;
 pub mod state;
 
 use fg_contracts::config::Config;

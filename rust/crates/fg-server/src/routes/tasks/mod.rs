@@ -3,9 +3,6 @@
 mod create;
 mod lifecycle;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
@@ -13,19 +10,35 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use fg_app::engine::stream::ModelPlan;
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_iso, ms_to_iso, naive_to_epoch_ms, parse_dt};
-use fg_infer::fusion::ClassConfig;
 use fg_store::models::{RecordRow, TaskRow};
 use fg_store::repo::TaskRepository;
 
 pub use create::create;
-pub use lifecycle::{delete, execute, snapshot, stop, update, update_detection_config};
+pub use lifecycle::{
+    delete, execute, snapshot, stop, update, update_detection_config, update_models,
+};
+
+/// 计划构建错误到接口错误的映射：未绑定模型 400、模型不存在 404、其余 500。
+impl From<fg_app::plans::PlanError> for ApiError {
+    fn from(err: fg_app::plans::PlanError) -> Self {
+        use fg_app::plans::PlanError;
+        match err {
+            PlanError::NoModels => ApiError::bad_request("任务未绑定模型，无法执行"),
+            PlanError::ModelNotFound(id) => ApiError::not_found(format!("Model {id} not found")),
+            PlanError::Db(db) => {
+                tracing::error!("数据库错误: {db}");
+                ApiError::internal("数据库操作失败")
+            }
+        }
+    }
+}
 
 fn task_to_json(
     state: &AppState,
     row: &TaskRow,
+    model_id: &str,
     model_name: Option<String>,
     task_models: Vec<Value>,
 ) -> Value {
@@ -35,7 +48,9 @@ fn task_to_json(
         "name": row.name,
         "task_type": row.task_type,
         "input_types": serde_json::from_str::<Value>(&row.input_types).unwrap_or(json!([])),
-        "model_id": row.model_id,
+        // 兼容字段：tasks 表已不存 model_id，这里取 task_models 中 order_index 最小的主模型；
+        // 无绑定时输出空字符串而不是 null，前端按原逻辑判断。
+        "model_id": model_id,
         "model_name": model_name,
         "task_models": if task_models.is_empty() { Value::Null } else { Value::Array(task_models) },
         "source_type": row.source_type,
@@ -50,6 +65,8 @@ fn task_to_json(
         "session_start_time": row.session_start_time.as_deref().and_then(parse_dt).map(fmt_iso),
         "first_session_start_time": row.first_session_start_time.as_deref().and_then(parse_dt).map(fmt_iso),
         "session_count": row.session_count,
+        // 配置版本：热变更每次自增，前端与审计可据此确认引擎已加载最新配置。
+        "config_version": row.config_version,
         "resolution_width": row.resolution_width,
         "resolution_height": row.resolution_height,
         "created_at": row.created_at.as_deref().and_then(parse_dt).map(fmt_iso).unwrap_or_default(),
@@ -87,100 +104,19 @@ async fn task_models_json(state: &AppState, task_id: &str) -> Vec<Value> {
     out
 }
 
-/// 构建推理计划：优先使用 task_models，回退到单一 model_id。
-pub async fn build_plans(state: &AppState, task: &TaskRow) -> ApiResult<Vec<ModelPlan>> {
+/// 主模型（`task_models` 中 `order_index` 最小）的 id 与名称。
+///
+/// API 的 `model_id` 字段由它派生；无绑定返回空 id 与 `None` 名称。
+pub(crate) async fn primary_model(state: &AppState, task_id: &str) -> (String, Option<String>) {
     let repo = TaskRepository::new(state.pool.clone());
-    let task_models = repo.task_models(&task.id).await.unwrap_or_default();
-
-    // 唯一阈值策略：任务未显式配置时统一使用 0.6，避免 UI 0.6 / 引擎 0.25 双默认。
-    const DEFAULT_THRESHOLD: f32 = 0.6;
-    let config: Value = serde_json::from_str(&task.detection_config).unwrap_or(json!({}));
-    let global_threshold = config
-        .get("global_threshold")
-        .and_then(|v| v.as_f64())
-        .map(|v| v as f32)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(DEFAULT_THRESHOLD);
-    let fusion_iou = config
-        .get("fusion_config")
-        .and_then(|v| v.get("wbf_iou_threshold"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.55) as f32;
-
-    let mut plans = Vec::new();
-    let entries: Vec<(String, f32, String, String, i64)> = if task_models.is_empty() {
-        vec![(task.model_id.clone(), 1.0, "{}".into(), "[]".into(), 0)]
-    } else {
-        task_models
-            .iter()
-            .map(|tm| {
-                (
-                    tm.model_id.clone(),
-                    tm.weight as f32,
-                    tm.per_class_thresholds.clone(),
-                    tm.enabled_classes.clone(),
-                    tm.order_index,
-                )
-            })
-            .collect()
-    };
-
-    for (model_id, weight, per_class_json, enabled_json, order) in entries {
-        let model = repo
-            .model(&model_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found(format!("Model {model_id} not found")))?;
-
-        let class_names: Vec<String> = serde_json::from_str(&model.class_names).unwrap_or_default();
-        let thresholds: HashMap<String, f64> =
-            serde_json::from_str(&per_class_json).unwrap_or_default();
-        let enabled: Vec<String> = serde_json::from_str(&enabled_json).unwrap_or_default();
-        let label_mapping: HashMap<String, String> = model
-            .label_config
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default();
-
-        let mut per_class_config = HashMap::new();
-        for (idx, class_name) in class_names.iter().enumerate() {
-            let id_str = idx.to_string();
-            let is_enabled = if enabled.is_empty() {
-                true
-            } else {
-                enabled.contains(&id_str)
-            };
-            let threshold = thresholds
-                .get(&id_str)
-                .copied()
-                .map(|v| v as f32)
-                .unwrap_or(global_threshold);
-            per_class_config.insert(
-                class_name.clone(),
-                ClassConfig {
-                    enabled: is_enabled,
-                    threshold,
-                },
-            );
-        }
-
-        let input_types: Vec<String> =
-            serde_json::from_str(&model.input_types).unwrap_or_else(|_| vec!["rgb".into()]);
-        let is_rgbir = input_types.len() > 1 && input_types.iter().any(|t| t == "ir");
-        let _ = order;
-
-        plans.push(ModelPlan {
-            model_path: PathBuf::from(&model.file_path),
-            label_mapping,
-            weight,
-            input_types,
-            is_rgbir,
-            per_class_config,
-            threshold: global_threshold,
-            fusion_iou,
-            use_gpu: task.use_gpu != 0 || state.cfg.gpu_auto,
-        });
-    }
-    Ok(plans)
+    let id = repo
+        .primary_model_id(task_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let name = repo.primary_model_name(task_id).await.ok().flatten();
+    (id, name)
 }
 
 #[derive(Deserialize)]
@@ -225,13 +161,9 @@ pub async fn list(
 
     let mut items = Vec::new();
     for row in rows {
-        let model_name = TaskRepository::new(state.pool.clone())
-            .model_name(&row.model_id)
-            .await
-            .ok()
-            .flatten();
+        let (model_id, model_name) = primary_model(&state, &row.id).await;
         let tms = task_models_json(&state, &row.id).await;
-        items.push(task_to_json(&state, &row, model_name, tms));
+        items.push(task_to_json(&state, &row, &model_id, model_name, tms));
     }
 
     Ok(Json(json!({ "total": total, "items": items })))
@@ -243,13 +175,9 @@ pub async fn get(
     Path(task_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let row = load_task(&state, &task_id, &user.id).await?;
-    let model_name = TaskRepository::new(state.pool.clone())
-        .model_name(&row.model_id)
-        .await
-        .ok()
-        .flatten();
+    let (model_id, model_name) = primary_model(&state, &task_id).await;
     let tms = task_models_json(&state, &task_id).await;
-    Ok(Json(task_to_json(&state, &row, model_name, tms)))
+    Ok(Json(task_to_json(&state, &row, &model_id, model_name, tms)))
 }
 
 pub(crate) fn sanitize_filename(name: &str) -> String {

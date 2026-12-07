@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use fg_domain::Detection;
 use fg_infer::runtime::InferenceRuntime;
-use fg_infer::tracking::{TrackEvent, Tracker};
+use fg_infer::tracking::{TrackEvent, TrackedDetection, Tracker};
 
 /// 固定输入：来自 `testdata/image/rgb` 的真实火焰帧，顺序即跟踪时序。
 const FRAMES: [&str; 4] = [
@@ -110,12 +110,13 @@ fn load_bgr(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
     Some((bgr, w as usize, h as usize))
 }
 
-fn to_golden(det: &Detection) -> GoldenDetection {
+fn to_golden(tracked: &TrackedDetection) -> GoldenDetection {
+    let det = &tracked.detection;
     GoldenDetection {
         bbox: det.bbox,
         confidence: round3(det.confidence),
         class_name: det.class_name.clone(),
-        track_id: det.track_id,
+        track_id: Some(tracked.track_id),
     }
 }
 
@@ -164,18 +165,13 @@ fn run_golden(root: &Path) -> Option<GoldenFile> {
             eprintln!("[golden] 读取帧失败，跳过: {}", path.display());
             return None;
         };
-        let mut detections =
-            detector.detect(&bgr, width, height, None, CONF_THRESHOLD, &label_mapping);
+        let detections = detector.detect(&bgr, width, height, None, CONF_THRESHOLD, &label_mapping);
         let now_ms = index as i64 * FRAME_INTERVAL_MS;
-        events.extend(
-            tracker
-                .update(&mut detections, now_ms)
-                .iter()
-                .map(event_to_golden),
-        );
+        let (tracked, events_this_frame) = tracker.update(&detections, now_ms);
+        events.extend(events_this_frame.iter().map(event_to_golden));
         frames.push(GoldenFrame {
             file: rel.rsplit('/').next().unwrap_or(rel).to_string(),
-            detections: detections.iter().map(to_golden).collect(),
+            detections: tracked.iter().map(to_golden).collect(),
         });
     }
     // 收尾：把仍存活的目标显式结束，避免基线里只有 enter 没有 leave。
@@ -301,4 +297,222 @@ fn golden_baseline_matches() {
     };
     let expected: GoldenFile = serde_json::from_str(&raw).expect("基线 JSON 解析失败");
     assert_close(&actual, &expected);
+}
+
+/// 融合 + 跟踪的确定性金标准（M0-10 C1）。
+///
+/// 与上面的检测金标准互补：不依赖模型文件与 `onnxruntime.dll`，纯 CPU 跑
+/// WBF 融合与跟踪状态机，覆盖"多模型重叠框合并、fire/smoke 并存、链式重叠、
+/// track_id 稳定、Enter/Leave 语义"这些重构时最容易被改坏的回归点。
+#[cfg(test)]
+mod fusion_tracking_baseline {
+    use super::*;
+    use fg_infer::fusion::{FusionEngine, ModelDetection};
+
+    fn det(bbox: [i32; 4], confidence: f32, class_name: &str) -> Detection {
+        Detection {
+            bbox,
+            confidence,
+            class_name: class_name.to_string(),
+        }
+    }
+
+    fn model(weight: f32, detections: Vec<Detection>) -> ModelDetection {
+        ModelDetection {
+            model_weight: weight,
+            detections,
+            input_types: vec!["rgb".to_string()],
+            is_rgbir: false,
+            per_class_config: HashMap::new(),
+        }
+    }
+
+    fn fuse(models: Vec<ModelDetection>) -> Vec<Detection> {
+        let mut engine = FusionEngine::new(FUSION_IOU, 0.6);
+        engine.fuse(models, None)
+    }
+
+    fn assert_detections(actual: &[Detection], expected: &[([i32; 4], f32, &str)]) {
+        assert_eq!(actual.len(), expected.len(), "融合框数量变化");
+        for (a, e) in actual.iter().zip(expected) {
+            assert_eq!(a.bbox, e.0, "bbox 变化（类别 {}）", e.2);
+            assert_eq!(a.class_name, e.2, "类别变化");
+            assert!(
+                (round3(a.confidence) - e.1).abs() <= 1e-3,
+                "置信度变化：期望 {}，实际 {}",
+                e.1,
+                a.confidence
+            );
+        }
+    }
+
+    fn event_tuple(event: &TrackEvent) -> (u32, &'static str, String, [i32; 4], f32) {
+        let (track, kind) = match event {
+            TrackEvent::Enter(t) => (t, "enter"),
+            TrackEvent::Leave(t) => (t, "leave"),
+        };
+        (
+            track.id,
+            kind,
+            track.class_name.clone(),
+            track.bbox,
+            round3(track.avg_confidence()),
+        )
+    }
+
+    /// 基线生成依据：当前 `FusionEngine`（WBF IoU 0.55、置信度加权平均）与
+    /// `Tracker`（全局贪心、连续两帧确认、max_age=1500ms）在该内联输入上的输出，
+    /// 2026-12-07 固化。改动融合/跟踪后此测试失败，应按预期行为确认后更新基线。
+    #[test]
+    fn fusion_tracking_golden_matches_inline_baseline() {
+        let frame0 = fuse(vec![
+            model(
+                1.0,
+                vec![
+                    det([0, 0, 100, 100], 0.90, "fire"),
+                    det([10, 10, 110, 110], 0.80, "smoke"),
+                ],
+            ),
+            model(
+                0.5,
+                vec![
+                    det([2, 2, 102, 102], 0.70, "fire"),
+                    det([36, 0, 136, 100], 0.65, "fire"),
+                ],
+            ),
+        ]);
+        let frame1 = fuse(vec![
+            model(
+                1.0,
+                vec![
+                    det([4, 4, 104, 104], 0.88, "fire"),
+                    det([12, 12, 112, 112], 0.78, "smoke"),
+                ],
+            ),
+            model(0.5, vec![det([6, 6, 106, 106], 0.72, "fire")]),
+        ]);
+        let frame2 = fuse(vec![
+            model(
+                1.0,
+                vec![
+                    det([8, 8, 108, 108], 0.86, "fire"),
+                    det([40, 0, 140, 100], 0.66, "fire"),
+                    det([14, 14, 114, 114], 0.76, "smoke"),
+                ],
+            ),
+            model(0.5, vec![det([10, 10, 110, 110], 0.70, "fire")]),
+        ]);
+        let frame3 = fuse(vec![
+            model(
+                1.0,
+                vec![
+                    det([12, 12, 112, 112], 0.84, "fire"),
+                    det([16, 16, 116, 116], 0.74, "smoke"),
+                ],
+            ),
+            model(0.5, vec![det([14, 14, 114, 114], 0.68, "fire")]),
+        ]);
+
+        // 同位置 fire/smoke 必须保留两个类别；第三个 fire 框与首个融合簇
+        // IoU≈0.47 < 0.55，保持为独立目标（不能过度合并）。
+        assert_detections(
+            &frame0,
+            &[
+                ([0, 0, 100, 100], 0.833, "fire"),
+                ([36, 0, 136, 100], 0.65, "fire"),
+                ([10, 10, 110, 110], 0.8, "smoke"),
+            ],
+        );
+        assert_detections(
+            &frame1,
+            &[
+                ([4, 4, 104, 104], 0.827, "fire"),
+                ([12, 12, 112, 112], 0.78, "smoke"),
+            ],
+        );
+        assert_detections(
+            &frame2,
+            &[
+                ([8, 8, 108, 108], 0.807, "fire"),
+                ([40, 0, 140, 100], 0.66, "fire"),
+                ([14, 14, 114, 114], 0.76, "smoke"),
+            ],
+        );
+        assert_detections(
+            &frame3,
+            &[
+                ([12, 12, 112, 112], 0.787, "fire"),
+                ([16, 16, 116, 116], 0.74, "smoke"),
+            ],
+        );
+
+        let mut tracker = Tracker::with_start_id(1500, 100);
+        let mut ids_per_frame: Vec<Vec<Option<u32>>> = Vec::new();
+        let mut events = Vec::new();
+        for (index, fused) in [frame0, frame1, frame2, frame3].into_iter().enumerate() {
+            let now_ms = index as i64 * FRAME_INTERVAL_MS;
+            let (tracked, events_this_frame) = tracker.update(&fused, now_ms);
+            events.extend(events_this_frame);
+            ids_per_frame.push(tracked.iter().map(|t| Some(t.track_id)).collect());
+        }
+        // 第三个 fire 目标在最后一帧消失：超过 max_age 后必须显式 Leave；
+        // 其余目标在任务结束时由 flush 关闭，不能留下未闭合的 Enter。
+        let empty: Vec<Detection> = Vec::new();
+        events.extend(tracker.update(&empty, 2600).1);
+        events.extend(tracker.flush(3000));
+
+        assert_eq!(
+            ids_per_frame,
+            vec![
+                vec![Some(100), Some(101), Some(102)],
+                vec![Some(100), Some(102)],
+                vec![Some(100), Some(101), Some(102)],
+                vec![Some(100), Some(102)],
+            ],
+            "track_id 必须跨帧稳定"
+        );
+
+        let mut actual: Vec<_> = events.iter().map(event_tuple).collect();
+        actual.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        let expected = vec![
+            (100, "enter", "fire".to_string(), [4, 4, 104, 104], 0.83),
+            (100, "leave", "fire".to_string(), [12, 12, 112, 112], 0.813),
+            (101, "enter", "fire".to_string(), [40, 0, 140, 100], 0.655),
+            (101, "leave", "fire".to_string(), [40, 0, 140, 100], 0.655),
+            (102, "enter", "smoke".to_string(), [12, 12, 112, 112], 0.79),
+            (102, "leave", "smoke".to_string(), [16, 16, 116, 116], 0.77),
+        ];
+        assert_eq!(actual.len(), expected.len(), "跟踪事件数量变化");
+        for (a, e) in actual.iter().zip(&expected) {
+            assert_eq!(
+                (a.0, a.1, a.2.as_str()),
+                (e.0, e.1, e.2.as_str()),
+                "事件身份/类型变化"
+            );
+            assert_eq!(a.3, e.3, "事件 bbox 变化");
+            assert!(
+                (a.4 - e.4).abs() <= 1e-3,
+                "事件置信度变化：期望 {}，实际 {}",
+                e.4,
+                a.4
+            );
+        }
+    }
+
+    /// 链式重叠：A 与 C 的 IoU≈0.47 < 0.55，但 A-B、B-C 都 >0.55，
+    /// 迭代式聚类必须把三框合并成一个目标（只比较种子框会留下两个）。
+    #[test]
+    fn fusion_chained_overlap_golden() {
+        let fused = fuse(vec![
+            model(
+                1.0,
+                vec![
+                    det([0, 0, 100, 100], 0.90, "fire"),
+                    det([36, 0, 136, 100], 0.70, "fire"),
+                ],
+            ),
+            model(1.0, vec![det([18, 0, 118, 100], 0.80, "fire")]),
+        ]);
+        assert_detections(&fused, &[([18, 0, 118, 100], 0.8, "fire")]);
+    }
 }

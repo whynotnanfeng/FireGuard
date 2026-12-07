@@ -1,5 +1,9 @@
 //! 接口层：Axum 路由、认证与资源归属校验、WebSocket、静态资源。
 
+pub mod audit;
 pub mod auth;
 pub mod error;
+pub mod middleware;
+pub mod model_guard;
+pub mod ratelimit;
 pub mod routes;

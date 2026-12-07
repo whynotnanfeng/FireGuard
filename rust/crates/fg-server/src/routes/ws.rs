@@ -22,10 +22,11 @@ pub async fn notifications(
     Query(q): Query<TicketQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    if decode_ws_ticket(&q.ticket, &state.cfg.secret_key).is_err() {
-        return Err(ApiError::unauthorized("Invalid or missing ws ticket"));
-    }
-    let mut rx = state.bus.subscribe("notifications");
+    let claims = decode_ws_ticket(&q.ticket, &state.cfg.secret_key)
+        .map_err(|_| ApiError::unauthorized("Invalid or missing ws ticket"))?;
+    // 主题按用户隔离：任务状态只发给属主，避免多账号部署时互相看到通知。
+    let topic = format!("notifications:{}", claims.sub);
+    let mut rx = state.bus.subscribe(&topic);
     Ok(ws.on_upgrade(move |socket| async move {
         let (mut sender, mut receiver) = socket.split();
         loop {

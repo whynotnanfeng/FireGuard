@@ -80,6 +80,38 @@ fn validate_model_inputs(supported: &[String], selected: &[String]) -> ApiResult
     Ok(())
 }
 
+/// 模型是否要求双光（RGB+IR）输入。文件任务没有配对的 IR 源，选了这类模型
+/// 会“创建成功、执行完成、零检测”，因此在创建期直接拒绝（P-B01）。
+fn requires_rgbir(input_types: &[String]) -> bool {
+    input_types.iter().any(|t| t == "rgb") && input_types.iter().any(|t| t == "ir")
+}
+
+/// 文件任务（图片/视频）的诚实降级：明确告诉用户改用视频流任务或单光模型。
+fn reject_rgbir_for_file_task(task_type: &str, supported: &[String]) -> ApiResult<()> {
+    if task_type != "stream" && requires_rgbir(supported) {
+        return Err(ApiError::bad_request(
+            "文件任务不支持双光（RGBIR）模型：请改用视频流任务，或选择单光 RGB 模型",
+        ));
+    }
+    Ok(())
+}
+
+/// 任务源地址的 SSRF 校验：内网摄像机放行，loopback/link-local/元数据地址拒绝。
+/// DNS 解析放在阻塞线程池，避免拖住 async worker。
+async fn validate_media_source(raw: &str) -> Result<(), String> {
+    let url = raw.to_string();
+    tokio::task::spawn_blocking(move || {
+        fg_media::netguard::validate_outbound_url(
+            &url,
+            &fg_media::netguard::OutboundPolicy::media(),
+        )
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .unwrap_or_else(|err| Err(format!("源地址校验任务异常: {err}")))
+}
+
 pub async fn create(
     State(state): State<AppState>,
     AuthUser { user }: AuthUser,
@@ -124,6 +156,7 @@ pub async fn create(
             .ok_or_else(|| ApiError::not_found("Model not found"))?;
         let supported: Vec<String> = serde_json::from_str(&model.input_types).unwrap_or_default();
         validate_model_inputs(&supported, &types_list)?;
+        reject_rgbir_for_file_task(&task_type, &supported)?;
         for t in &types_list {
             if !supported.contains(t) {
                 return Err(ApiError::bad_request(format!(
@@ -146,6 +179,7 @@ pub async fn create(
             let supported: Vec<String> =
                 serde_json::from_str(&model.input_types).unwrap_or_default();
             validate_model_inputs(&supported, &types_list)?;
+            reject_rgbir_for_file_task(&task_type, &supported)?;
             for t in &supported {
                 if !all_types.contains(t) {
                     all_types.push(t.clone());
@@ -164,6 +198,43 @@ pub async fn create(
         }
     }
     let primary = primary_model.ok_or_else(|| ApiError::not_found("Model not found"))?;
+
+    // 模型绑定统一落到 task_models（tasks.model_id 已由 P-B11 删除）。
+    // 单模型表单也写一条 order_index=0 的绑定，保证主模型派生规则一致。
+    struct ModelBinding {
+        model_id: String,
+        weight: f64,
+        per_class: Value,
+        enabled: Value,
+    }
+    let bindings: Vec<ModelBinding> = if parsed_models.is_empty() {
+        vec![ModelBinding {
+            model_id: single_model_id.clone(),
+            weight: 1.0,
+            per_class: json!({}),
+            enabled: json!([]),
+        }]
+    } else {
+        parsed_models
+            .iter()
+            .map(|item| ModelBinding {
+                model_id: item
+                    .get("model_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                weight: item.get("weight").and_then(|v| v.as_f64()).unwrap_or(1.0),
+                per_class: item
+                    .get("per_class_thresholds")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+                enabled: item
+                    .get("enabled_classes")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            })
+            .collect()
+    };
 
     // 检测配置（阈值 / 类别开关 / 融合参数）
     let mut detection_config = serde_json::Map::new();
@@ -234,7 +305,6 @@ pub async fn create(
 
     let task_id = Uuid::new_v4().to_string();
     let now = now_beijing();
-    let effective_model_id = primary.id.clone();
     let input_types_json = serde_json::to_string(&types_list).unwrap_or_else(|_| "[]".into());
     let description = fields.get("description").cloned().unwrap_or_default();
     let detection_config_json =
@@ -252,7 +322,6 @@ pub async fn create(
     repo.insert_task(&fg_store::repo::NewTask {
         id: &task_id,
         user_id: &user.id,
-        model_id: &effective_model_id,
         name: &name,
         task_type: &task_type,
         input_types: &input_types_json,
@@ -264,34 +333,19 @@ pub async fn create(
     })
     .await?;
 
-    // 多模型关联
-    if !parsed_models.is_empty() {
-        for (idx, item) in parsed_models.iter().enumerate() {
-            let mid = item
-                .get("model_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let weight = item.get("weight").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            let per_class = item
-                .get("per_class_thresholds")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let enabled = item
-                .get("enabled_classes")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            repo.insert_task_model(
-                &Uuid::new_v4().to_string(),
-                &task_id,
-                mid,
-                weight,
-                &serde_json::to_string(&per_class).unwrap_or_else(|_| "{}".into()),
-                &serde_json::to_string(&enabled).unwrap_or_else(|_| "[]".into()),
-                idx as i64,
-                &now_db,
-            )
-            .await?;
-        }
+    // 多模型关联：主模型顺序即表单顺序/m单模型的第一条（order_index 从 0 递增）。
+    for (idx, binding) in bindings.iter().enumerate() {
+        repo.insert_task_model(
+            &Uuid::new_v4().to_string(),
+            &task_id,
+            &binding.model_id,
+            binding.weight,
+            &serde_json::to_string(&binding.per_class).unwrap_or_else(|_| "{}".into()),
+            &serde_json::to_string(&binding.enabled).unwrap_or_else(|_| "[]".into()),
+            idx as i64,
+            &now_db,
+        )
+        .await?;
     }
 
     // 双光任务必须两个输入都齐全；否则运行期只会得到空检测。
@@ -304,25 +358,31 @@ pub async fn create(
         if needs_ir && files.get("ir_files").map(|v| v.is_empty()).unwrap_or(true) {
             return Err(ApiError::bad_request("IR 输入缺少上传文件"));
         }
-    } else if (source_type == "url" || source_type == "rtsp") && needs_ir {
+    } else if source_type == "url" || source_type == "rtsp" {
         let raw = fields.get("source_url").cloned().unwrap_or_default();
         let sources: Vec<&str> = raw
             .split(';')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
-        if sources.len() < 2 {
+        if sources.is_empty() {
+            return Err(ApiError::bad_request("source_url is required"));
+        }
+        if needs_ir && sources.len() < 2 {
             return Err(ApiError::bad_request(
                 "RGBIR 任务必须提供 RGB 与 IR 两个源地址（分号分隔）",
             ));
         }
-        // 只填空格或写错协议都算无效：否则任务能创建成功，但 IR 通道永远取不到流。
+        // 只填空格或写错协议都算无效：否则任务能创建成功，但通道永远取不到流。
+        // 每个地址还要过出口白名单，阻止后端被用来探测本机/云元数据地址。
         for (idx, src) in sources.iter().enumerate() {
             let lower = src.to_ascii_lowercase();
             let valid = if source_type == "rtsp" {
                 lower.starts_with("rtsp://")
             } else {
-                lower.starts_with("http://") || lower.starts_with("https://")
+                lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("rtmp://")
             };
             if !valid {
                 return Err(ApiError::bad_request(format!(
@@ -330,6 +390,9 @@ pub async fn create(
                     idx + 1
                 )));
             }
+            validate_media_source(src).await.map_err(|reason| {
+                ApiError::bad_request(format!("第 {} 路源地址被拒绝: {reason}", idx + 1))
+            })?;
         }
     }
 
@@ -376,9 +439,79 @@ pub async fn create(
         .find(&task_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Task not found"))?;
+    // 主模型从刚写入的 junction 派生，与列表/详情保持同一规则。
+    let primary_id = repo
+        .primary_model_id(&task_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let tms = task_models_json(&state, &task_id).await;
     Ok((
         StatusCode::CREATED,
-        Json(task_to_json(&state, &row, Some(primary.name), tms)),
+        Json(task_to_json(
+            &state,
+            &row,
+            &primary_id,
+            Some(primary.name),
+            tms,
+        )),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn types(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn detects_rgbir_models() {
+        assert!(requires_rgbir(&types(&["rgb", "ir"])));
+        assert!(requires_rgbir(&types(&["ir", "rgb"])));
+        assert!(!requires_rgbir(&types(&["rgb"])));
+        assert!(!requires_rgbir(&types(&["ir"])));
+    }
+
+    #[test]
+    fn file_tasks_reject_rgbir_models() {
+        let rgbir = types(&["rgb", "ir"]);
+        assert!(reject_rgbir_for_file_task("image", &rgbir).is_err());
+        assert!(reject_rgbir_for_file_task("video", &rgbir).is_err());
+        // 视频流任务仍然支持双光模型。
+        assert!(reject_rgbir_for_file_task("stream", &rgbir).is_ok());
+        assert!(reject_rgbir_for_file_task("video", &types(&["rgb"])).is_ok());
+    }
+
+    #[test]
+    fn model_input_validation_requires_both_modalities() {
+        assert!(validate_model_inputs(&types(&["rgb", "ir"]), &types(&["rgb"])).is_err());
+        assert!(validate_model_inputs(&types(&["rgb", "ir"]), &types(&["rgb", "ir"])).is_ok());
+        assert!(validate_model_inputs(&types(&["ir"]), &types(&["ir"])).is_err());
+        assert!(validate_model_inputs(&types(&["rgb"]), &types(&["ir"])).is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_loopback_and_metadata_media_sources() {
+        // 内网摄像机地址必须放行。
+        assert!(
+            validate_media_source("rtsp://192.168.1.64:554/Streaming/Channels/101")
+                .await
+                .is_ok()
+        );
+        assert!(validate_media_source("http://192.168.1.10/live")
+            .await
+            .is_ok());
+        // loopback 与云元数据地址必须拒绝。
+        assert!(validate_media_source("http://127.0.0.1/live")
+            .await
+            .is_err());
+        assert!(
+            validate_media_source("http://169.254.169.254/latest/meta-data/")
+                .await
+                .is_err()
+        );
+    }
 }

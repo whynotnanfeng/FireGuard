@@ -1,20 +1,80 @@
 //! 模型管理接口：列表 / 上传 / 元数据解析 / 更新 / 删除。
 
 use std::collections::HashMap;
+use std::path::Path as FsPath;
+use std::time::Duration;
 
 use axum::extract::{Multipart, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
+use crate::model_guard::{self, ModelLimits, ModelReject};
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_db, fmt_iso, now_beijing, parse_dt};
 use fg_store::models::ModelRow;
 use fg_store::repo::ModelRepository;
+
+const DEFAULT_MODEL_LOAD_TIMEOUT_SECS: u64 = 30;
+
+/// 模型加载超时：可由 `MODEL_LOAD_TIMEOUT_SECS` 调整，避免损坏模型长期占住阻塞线程。
+fn model_load_timeout() -> Duration {
+    let secs = std::env::var("MODEL_LOAD_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MODEL_LOAD_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
+fn reject_to_api(reject: ModelReject) -> ApiError {
+    let status = match reject {
+        ModelReject::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+        ModelReject::ExternalData => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    ApiError::new(status, reject.message())
+}
+
+/// 在阻塞线程池中解析模型元数据并限时；失败只把可读原因返回给前端，
+/// 完整 ort 错误写日志，不暴露堆栈。
+async fn inspect_model(
+    state: &AppState,
+    path: &FsPath,
+) -> ApiResult<(Vec<String>, HashMap<String, String>)> {
+    let engine = state.engine.clone();
+    let display_path = path.to_path_buf();
+    let load_path = path.to_path_buf();
+    let handle = tokio::task::spawn_blocking(move || {
+        let mut runtime = engine.runtime.lock();
+        runtime
+            .inspect(&load_path)
+            .map(|(names, map, _)| (names, map))
+    });
+    match tokio::time::timeout(model_load_timeout(), handle).await {
+        Err(_) => Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "模型解析超时（{} 秒），请确认运行环境后重试",
+                model_load_timeout().as_secs()
+            ),
+        )),
+        Ok(Err(join_err)) => Err(ApiError::internal(format!("模型解析任务异常: {join_err}"))),
+        Ok(Ok(Err(err))) => {
+            tracing::warn!("模型加载失败 {}: {err:#}", display_path.display());
+            Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "模型加载失败：文件损坏或包含不支持的算子",
+            ))
+        }
+        Ok(Ok(Ok(value))) => Ok(value),
+    }
+}
 
 struct UploadedFile {
     filename: String,
@@ -110,16 +170,9 @@ pub async fn analyze(
     let Some(file) = file else {
         return Err(ApiError::bad_request("缺少模型文件"));
     };
-    if !file.filename.to_ascii_lowercase().ends_with(".onnx") {
-        return Err(ApiError::bad_request("Only {'.onnx'} files allowed"));
-    }
-    let (class_names, label_map) = {
-        let mut runtime = state.engine.runtime.lock();
-        match runtime.inspect(&file.path) {
-            Ok((names, map, _)) => (names, map),
-            Err(err) => return Err(ApiError::bad_request(format!("模型解析失败: {err}"))),
-        }
-    };
+    let limits = ModelLimits::from_env();
+    model_guard::validate_model_file(&file.path, &file.filename, &limits).map_err(reject_to_api)?;
+    let (class_names, label_map) = inspect_model(&state, &file.path).await?;
     Ok(Json(json!({
         "label_config": label_map,
         "class_names": class_names,
@@ -129,9 +182,11 @@ pub async fn analyze(
 
 pub async fn create(
     State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let user = &auth.user;
     let model_dir = state.cfg.models_dir.join(&user.id);
     let temp = crate::routes::upload::temp_dir(&model_dir);
     let (fields, file) = read_multipart(multipart, &temp.0).await?;
@@ -151,9 +206,11 @@ pub async fn create(
             "input_types must be JSON array of \"rgb\"/\"ir\"",
         ));
     }
-    if !file.filename.to_ascii_lowercase().ends_with(".onnx") {
-        return Err(ApiError::bad_request("Only {'.onnx'} files allowed"));
-    }
+
+    let limits = ModelLimits::from_env();
+    // 先校验再加载：违规文件在落盘前就被拒绝，磁盘上不会留下半成品。
+    model_guard::validate_model_file(&file.path, &file.filename, &limits).map_err(reject_to_api)?;
+    let (class_names, label_map) = inspect_model(&state, &file.path).await?;
 
     let id = Uuid::new_v4().to_string();
     tokio::fs::create_dir_all(&model_dir).await?;
@@ -161,17 +218,6 @@ pub async fn create(
     // 临时文件与目标同卷，rename 是原子操作，不会出现半个模型文件被加载。
     tokio::fs::rename(&file.path, &file_path).await?;
 
-    // 解析类别元数据；解析失败不影响模型可用性
-    let (class_names, label_map) = {
-        let mut runtime = state.engine.runtime.lock();
-        match runtime.inspect(&file_path) {
-            Ok((names, map, _)) => (names, map),
-            Err(err) => {
-                tracing::warn!("模型元数据解析失败: {err}");
-                (Vec::new(), HashMap::new())
-            }
-        }
-    };
     let label_config = fields
         .get("label_config")
         .filter(|v| !v.is_empty() && *v != "null")
@@ -198,6 +244,17 @@ pub async fn create(
         created_at: &fmt_db(created),
     })
     .await?;
+
+    audit::record(
+        &state,
+        Some(&auth),
+        "model.upload",
+        &format!("model:{id}"),
+        &format!("name={name}"),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
 
     let row = repo
         .model(&id)
@@ -264,9 +321,11 @@ pub async fn update(
 
 pub async fn delete(
     State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(model_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    let user = &auth.user;
     let repo = ModelRepository::new(state.pool.clone());
     let row = repo
         .model(&model_id)
@@ -292,5 +351,17 @@ pub async fn delete(
         .lock()
         .unload_model(std::path::Path::new(&row.file_path));
     repo.delete_model(&model_id).await?;
+
+    audit::record(
+        &state,
+        Some(&auth),
+        "model.delete",
+        &format!("model:{model_id}"),
+        &format!("name={}", row.name),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
+
     Ok(Json(json!({ "message": "Model deleted" })))
 }
