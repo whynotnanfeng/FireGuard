@@ -23,6 +23,9 @@
         @seeked="onVideoSeeked"
       ></video>
 
+      <!-- 实时观看原始流时由前端叠框；历史/证据流已烧框，画布保持空白。 -->
+      <canvas ref="detectionCanvasRef" class="detection-canvas"></canvas>
+
       <PlayerFrameOverlay
         :stream-state="streamState"
         :is-detection-stale="isDetectionStale"
@@ -109,6 +112,11 @@ const props = defineProps<{
 const emit = defineEmits(['close', 'status-change', 'time-update', 'playback-absolute-time', 'play-mode-change'])
 
 const videoPlayerRef = ref<HTMLVideoElement | null>(null)
+const detectionCanvasRef = ref<HTMLCanvasElement | null>(null)
+// 检测框坐标系（采集管线分辨率），来自 WS 检测批次；用于把框缩放到原始流分辨率。
+const detectionFrameSize = ref<{ width: number; height: number } | null>(null)
+// 当前观看流类型：raw = 原始流（前端叠框），annotated = 烧框流（画面已含框）。
+const watchMode = ref<'raw' | 'annotated'>('raw')
 const streamState = ref<StreamState>('connecting')
 const errorMsg = ref('')
 const retryAttempt = ref(0)
@@ -262,6 +270,13 @@ const renderer = useDetectionRenderer({
   getAbsTimeSource: lastAbsTimeSource,
   getLastDetectionMessageTime: () => lastDetectionMessageTime,
   getTaskResolution: () => `${currentTask.value?.resolution_width}x${currentTask.value?.resolution_height}`,
+  getCanvas: () => detectionCanvasRef.value,
+  getDetectionFrameSize: () => detectionFrameSize.value
+    ?? (currentTask.value?.resolution_width && currentTask.value?.resolution_height
+      ? { width: currentTask.value.resolution_width, height: currentTask.value.resolution_height }
+      : null),
+  // 只有实时 + 原始流需要前端叠框；历史回放播的是烧框证据流。
+  isOverlayEnabled: () => playMode.value === 'live' && watchMode.value === 'raw',
   onEmitAbsoluteTime: (time) => emit('playback-absolute-time', time),
   onEvaluateStale: evaluateDetectionStale,
 })
@@ -273,7 +288,15 @@ const { currentChannel, currentTask, isDualStream, toggleChannel, liveStreamUrl,
   setSwitching: (value) => { isSwitchingStream = value },
   resetCalibration: renderer.resetCalibration,
   clearLastValidRecord: () => { lastValidRecord.value = null },
-  onChannelSwap: (channel, time) => sendDebugLog('CHANNEL_SWAP', { channel, time }),
+  getPlayMode: () => playMode.value,
+  isRawWatch: () => watchMode.value === 'raw',
+  reloadSource: (time) => { void initHls(time) },
+  onChannelSwap: (channel, time) => {
+    // 换通道后旧框属于上一条流，先清掉，等新流的检测批次到达再画。
+    renderer.resetOverlay()
+    detectionFrameSize.value = null
+    sendDebugLog('CHANNEL_SWAP', { channel, time })
+  },
 })
 
 // 进度条与“实时 ↔ 历史”切换状态机。
@@ -535,6 +558,9 @@ onMounted(async () => {
               if (msg.type === 'detection') {
                 const batch = msg.batch || (msg.payload ? [msg.payload] : [])
                 batch.forEach((item: any) => {
+                  if (item?.frame_width && item?.frame_height) {
+                    detectionFrameSize.value = { width: item.frame_width, height: item.frame_height }
+                  }
                   if (item && item.boxes && item.timestamp && item.timestamp > cutoffTime) {
                     allBoxes.push({
                       timestamp: item.timestamp,
@@ -566,6 +592,7 @@ onMounted(async () => {
               waitForFirstDetection(unifiedReadyTimeout)
             }
             if (lastStatus.server_time) clockOffset = lastStatus.server_time - Date.now()
+            // 观看流类型由 initHls 按实际加载的 URL 判定，避免消息乱序导致叠框开关错位。
             initHls(undefined, lastStatus.hls_url)
           } else {
             streamState.value = 'model_loading'
@@ -941,6 +968,11 @@ async function connect() {
           {
             const items = data.batch || (data.payload ? [data.payload] : [])
             lastDetectionMessageTime = Date.now()
+            // 每批都带帧尺寸：原始流分辨率与采集管线不一致时用它换算框坐标。
+            const sized = items.find((item: any) => item?.frame_width && item?.frame_height)
+            if (sized) {
+              detectionFrameSize.value = { width: sized.frame_width, height: sized.frame_height }
+            }
 
             if (playMode.value === 'history') {
               // 历史模式下实时检测数据也进入 detectionBuffer（标记为 history），避免 buffer 清空后无数据
@@ -1082,6 +1114,8 @@ async function initHls(seekToSeconds?: number, overrideUrl?: string) {
       : vodStreamUrl(frozenDuration.value || totalDuration.value)
   }
 
+  // 以实际加载的地址判定叠框：烧框流（annotated）画面自带框，只有原始流才需要前端画。
+  watchMode.value = streamUrl.includes('annotated') ? 'annotated' : 'raw'
   streamState.value = playMode.value === 'history' ? 'loading' : 'connecting'
 
   if (Hls.isSupported()) {
@@ -1239,9 +1273,11 @@ function destroyPlayer() {
   hls = destroyHls(hls)
   isVideoActuallyPlaying.value = false
   isDetectionStale.value = false
+  detectionFrameSize.value = null
   resetMediaClock()
   renderer.resetCalibration()
   renderer.resetFirstFrame()
+  renderer.resetOverlay()
   stopRunningSecondsCounter()
 }
 
@@ -1475,6 +1511,16 @@ video.video-frame {
   height: 100%;
   object-fit: contain;
   background: #000;
+}
+
+/* 与视频同容器、同透视：按 content-rect 把采集坐标系的框换算到 black-bar 内侧。 */
+.detection-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
 }
 
 .playback-video {

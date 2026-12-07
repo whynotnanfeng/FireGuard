@@ -30,6 +30,83 @@ const MAX_RECORDS_PER_SECOND = 30
 const FORCE_RELEASE_THRESHOLD_MS = 5000
 const LAST_VALID_RECORD_TIMEOUT_MS = 5000
 
+/**
+ * 叠框时间容差（毫秒）：当前播放位置的绝对时间与检测帧的绝对时间差
+ * 在此窗口内才画，避免把上一帧/下一帧的框画到错误时刻。
+ *
+ * 前端读不到后端 env，这里写死合理默认；检测推送频率 15fps（66ms），
+ * 容差 150ms 可覆盖 2 个检测周期，同时不会让人眼看出框与目标错位。
+ */
+export const DETECTION_OVERLAY_TOLERANCE_MS = 150
+/** 超过该时长没有任何检测批次更新时清空残留框，防止画面静止后一直挂着旧框。 */
+export const DETECTION_OVERLAY_STALE_MS = 1500
+
+export interface OverlayBox {
+  x: number
+  y: number
+  w: number
+  h: number
+  conf?: number
+  label?: string
+  track_id?: number | null
+}
+
+export interface ContainRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * `object-fit: contain` 下视频内容在容器内的实际绘制区域（含黑边偏移）。
+ * 纯函数，便于单测/复用。
+ */
+export function computeContainRect(
+  containerWidth: number,
+  containerHeight: number,
+  videoWidth: number,
+  videoHeight: number,
+): ContainRect {
+  if (containerWidth <= 0 || containerHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
+  const scale = Math.min(containerWidth / videoWidth, containerHeight / videoHeight)
+  const width = videoWidth * scale
+  const height = videoHeight * scale
+  return {
+    x: (containerWidth - width) / 2,
+    y: (containerHeight - height) / 2,
+    width,
+    height,
+  }
+}
+
+/**
+ * 在缓冲池中挑出与当前播放位置时间差最小、且落在容差内的检测帧。
+ *
+ * 空 `boxes` 的批次同样参与匹配：它代表“此刻确实没有目标”，应立即清框，
+ * 不能被上一帧的框覆盖。
+ */
+export function pickOverlayRecord(
+  buffer: DetectionBufferEntry[],
+  videoAbsMs: number,
+  toleranceMs: number,
+): DetectionBufferEntry | null {
+  let best: DetectionBufferEntry | null = null
+  let bestDiff = Infinity
+  for (const entry of buffer) {
+    const ts = entry.timestamp_ms ?? entry.timestamp
+    if (!Number.isFinite(ts)) continue
+    const diff = Math.abs(videoAbsMs - ts)
+    if (diff <= toleranceMs && diff < bestDiff) {
+      bestDiff = diff
+      best = entry
+    }
+  }
+  return best
+}
+
 export interface DetectionRendererOptions {
   isActive: () => boolean
   getVideo: () => HTMLVideoElement | null
@@ -48,6 +125,12 @@ export interface DetectionRendererOptions {
   getAbsTimeSource: () => string
   getLastDetectionMessageTime: () => number
   getTaskResolution: () => string
+  /** 叠框用的 canvas（与视频同容器，绝对定位覆盖）。 */
+  getCanvas: () => HTMLCanvasElement | null
+  /** 检测框坐标系（采集管线分辨率）；null 时按视频原始分辨率处理。 */
+  getDetectionFrameSize: () => { width: number; height: number } | null
+  /** 是否需要前端叠框：仅实时原始流需要，历史/证据流已烧框。 */
+  isOverlayEnabled: () => boolean
   onEmitAbsoluteTime: (time: number) => void
   onEvaluateStale: (lastDetectionMessageTime: number) => void
 }
@@ -97,6 +180,147 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
 
   function resetEmittedAbsoluteTime() {
     lastEmittedAbsoluteTime = 0
+  }
+
+  // ── 第 2 层：前端叠框（观看原始流时使用） ──────────────────────────────
+  // 历史/证据流是烧框视频，这里必须关闭，否则会叠出两套框。
+
+  let overlayHasContent = false
+  // 同一批检测框在多个视频帧上重复绘制没有意义（检测 15fps / 视频 10fps / rAF 60fps）。
+  let lastOverlayKey = ''
+
+  function clearOverlay() {
+    lastOverlayKey = ''
+    const canvas = options.getCanvas()
+    if (!canvas) {
+      overlayHasContent = false
+      return
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      overlayHasContent = false
+      return
+    }
+    const dpr = window.devicePixelRatio || 1
+    const width = Math.max(1, Math.round(canvas.clientWidth * dpr))
+    const height = Math.max(1, Math.round(canvas.clientHeight * dpr))
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, width, height)
+    overlayHasContent = false
+  }
+
+  function drawOverlay(boxes: OverlayBox[], video: HTMLVideoElement) {
+    const canvas = options.getCanvas()
+    if (!canvas) return
+    const videoWidth = video.videoWidth
+    const videoHeight = video.videoHeight
+    if (!videoWidth || !videoHeight) return
+
+    const cssWidth = Math.max(1, Math.round(canvas.clientWidth))
+    const cssHeight = Math.max(1, Math.round(canvas.clientHeight))
+    const dpr = window.devicePixelRatio || 1
+    const backingWidth = Math.round(cssWidth * dpr)
+    const backingHeight = Math.round(cssHeight * dpr)
+    if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+      // 设置尺寸会清空画布，必须紧跟一次完整重绘。
+      canvas.width = backingWidth
+      canvas.height = backingHeight
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, cssWidth, cssHeight)
+
+    const content = computeContainRect(cssWidth, cssHeight, videoWidth, videoHeight)
+    if (content.width <= 0 || content.height <= 0) return
+
+    // 框坐标来自采集管线分辨率，原始流（RTSP 常见 -c copy）分辨率可能不同，需换算。
+    const frame = options.getDetectionFrameSize()
+    const sourceWidth = frame && frame.width > 0 ? frame.width : videoWidth
+    const sourceHeight = frame && frame.height > 0 ? frame.height : videoHeight
+    const scaleX = content.width / sourceWidth
+    const scaleY = content.height / sourceHeight
+    const right = content.x + content.width
+    const bottom = content.y + content.height
+
+    ctx.lineWidth = 2
+    ctx.font = '12px sans-serif'
+    ctx.textBaseline = 'bottom'
+    overlayHasContent = false
+
+    for (const box of boxes) {
+      if (!Number.isFinite(box.x) || !Number.isFinite(box.y)
+        || !Number.isFinite(box.w) || !Number.isFinite(box.h)) continue
+      const x = content.x + box.x * scaleX
+      const y = content.y + box.y * scaleY
+      const w = box.w * scaleX
+      const h = box.h * scaleY
+      // 视口外不画：只保留与画面区域有交集的框，减少无效绘制。
+      if (x + w < content.x || y + h < content.y || x > right || y > bottom) continue
+
+      ctx.strokeStyle = '#ff4d4f'
+      ctx.strokeRect(x, y, w, h)
+
+      const label = `#${box.track_id ?? '-'} ${box.label ?? ''} ${Math.round((box.conf ?? 0) * 100)}%`
+      const textWidth = ctx.measureText(label).width
+      const labelY = Math.max(content.y, y - 2)
+      ctx.fillStyle = 'rgba(255, 77, 79, 0.85)'
+      ctx.fillRect(x, labelY - 14, textWidth + 6, 14)
+      ctx.fillStyle = '#fff'
+      ctx.fillText(label, x + 3, labelY - 2)
+      overlayHasContent = true
+    }
+  }
+
+  /**
+   * 按媒体时钟把框贴到画面上。
+   *
+   * - 只画与当前播放位置绝对时间差在容差内的帧，避免框滞后/超前；
+   * - 容差内没有匹配帧时保留上一帧（覆盖检测抖动/net jitter），
+   *   超过 1.5s 没有任何检测更新则清空，防止长期错位；
+   * - 暂停时画面冻结，不重绘（上一帧的框随画面一起定格）。
+   */
+  function updateOverlay(videoAbsTime: number, isPaused: boolean) {
+    if (!options.isOverlayEnabled()) {
+      if (overlayHasContent) clearOverlay()
+      return
+    }
+    if (isPaused && !options.isUserSeeking.value) return
+
+    const record = pickOverlayRecord(
+      options.detectionBuffer.value,
+      videoAbsTime,
+      DETECTION_OVERLAY_TOLERANCE_MS,
+    )
+    if (record) {
+      if (record.boxes.length > 0) {
+        const key = String(record.timestamp_ms ?? record.timestamp)
+        if (key === lastOverlayKey && overlayHasContent) return
+        const video = options.getVideo()
+        if (video) {
+          drawOverlay(record.boxes as OverlayBox[], video)
+          lastOverlayKey = key
+        }
+      } else if (overlayHasContent) {
+        // 空批次代表“此刻无目标”，立即清框。
+        clearOverlay()
+        lastOverlayKey = ''
+      }
+      return
+    }
+
+    if (overlayHasContent && Date.now() - options.getLastDetectionMessageTime() > DETECTION_OVERLAY_STALE_MS) {
+      clearOverlay()
+    }
+  }
+
+  function resetOverlay() {
+    clearOverlay()
   }
 
   function releasePendingRecords(effectiveTime: number, preferTimestampMs: boolean) {
@@ -379,6 +603,9 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
       options.lastValidRecord.value = null
     }
 
+    // 前端叠框：与上面的记录释放共用同一个 rAF，不额外新增定时器。
+    updateOverlay(calibratedVideoTime, isPaused)
+
     // 保持高达 60FPS 的丝滑渲染循环
     rafId = requestAnimationFrame(renderLoop)
   }
@@ -399,5 +626,13 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
     return rafId !== null
   }
 
-  return { start, stop, isRunning, resetCalibration, resetFirstFrame, resetEmittedAbsoluteTime }
+  return {
+    start,
+    stop,
+    isRunning,
+    resetCalibration,
+    resetFirstFrame,
+    resetEmittedAbsoluteTime,
+    resetOverlay,
+  }
 }

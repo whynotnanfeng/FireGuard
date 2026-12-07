@@ -36,8 +36,8 @@ export const zhCN = {
       play: '播放',
       pause: '暂停',
       backToLive: '返回实时监控',
-      switchToIr: '切换到IR标注流',
-      switchToRgb: '切换到RGB标注流',
+      switchToIr: '切换到 IR 原始流',
+      switchToRgb: '切换到 RGB 原始流',
     },
     error: {
       historyUnavailable: '历史视频数据不可用',

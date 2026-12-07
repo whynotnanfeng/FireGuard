@@ -33,7 +33,7 @@
         </a-button>
       </a-tooltip>
 
-      <a-tooltip :title="currentChannel === 'annotated' ? t('player.controls.switchToIr') : t('player.controls.switchToRgb')">
+      <a-tooltip :title="currentChannel === 'rgb' ? t('player.controls.switchToIr') : t('player.controls.switchToRgb')">
         <a-button
           v-show="isDualStream"
           shape="circle"
