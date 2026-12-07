@@ -1,0 +1,145 @@
+# ============================================================
+# FireGuard - Git Ignore Configuration
+# ============================================================
+
+# --- System & OS ---
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak
+*.pid
+.directory
+
+# --- Secrets & local configuration ---
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json
+
+# --- AI Agent & Developer Tools ---
+.agents/
+.gemini/
+.claude/
+.agent/
+.antigravity/
+.trae/
+.kiro/
+.cursor/
+.windsurf/
+.workbuddy/
+brain/
+scratch/
+plan_act_agent*/
+CLAUDE.md
+AGENTS.md
+skills/
+skills-lock.json
+*.session
+
+# --- Frontend (Vue 3 / Vite) ---
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/*.local
+frontend/.env.local
+frontend/.env.*.local
+frontend/.eslintcache
+frontend/.stylelintcache
+
+# --- Backend & Python ---
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/.venv/
+**/venv/
+**/env/
+**/ENV/
+**/build/
+**/dist/
+**/*.egg-info/
+.coverage
+.coverage.*
+**/.coverage
+**/.coverage.*
+coverage.xml
+**/coverage.xml
+htmlcov/
+**/htmlcov/
+.pytest_cache/
+**/.pytest_cache/
+
+# --- Rust core ---
+rust/target/
+**/target/debug/
+**/target/release/
+
+# --- Project data & databases ---
+data/
+*.db
+*.sqlite3
+*.sqlite
+*.rdb
+
+# --- Simulator ---
+simulator/bin/
+simulator/data/*
+!simulator/data/.gitkeep
+simulator/uploads/
+
+# --- Test data & media ---
+testdata/
+uploads/
+
+# --- IDEs ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.history/
+
+# --- Third-party binaries ---
+bin/
+**/bin/ffmpeg.exe
+**/bin/ffmpeg
+**/ffmpeg.zip
+**/MediaMTX/
+
+# --- Build artefacts (never committed; produced by packaging scripts) ---
+packaging/installer/Output/
+*.exe
+*.msi
+*.zip
+
+# --- Copyright registration material (not published) ---
+ruanzhu/
+
+# --- Internal documentation (not part of the open-source release) ---
+docs/development/
+PROJECT_VARIANTS.md
+CLAUDE.md
+skills-lock.json
+.mcp.json
+.claude/mcp.json
+
+# --- Local artefacts (training outputs, backups; never published) ---
+artifacts/
+
+# --- Ad-hoc local verification scripts ---
+_verify*.py
+
+# --- git history rewrite artefacts ---
+.git-rewrite/
+
+# --- OS / editor noise ---
+*.html.bak
+.DS_Store

@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FireGuard 流模拟控制台 正在启动</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --line: #eceef1;
+    --text: #1f2329;
+    --muted: #8f959e;
+    --accent: #ff7a45;
+    --ok: #52c41a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .card {
+    width: min(460px, calc(100vw - 40px));
+    padding: 32px 32px 24px;
+    border-radius: 16px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    box-shadow: 0 8px 28px rgba(31, 35, 41, 0.06);
+    animation: rise 0.35s ease-out both;
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 44px; height: 44px;
+    display: grid; place-items: center;
+    font-size: 22px;
+    border-radius: 12px;
+    background: #fff5f0;
+    border: 1px solid #ffe2d3;
+  }
+  h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: 0.2px; }
+  .sub { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); letter-spacing: 1px; }
+  .status {
+    display: flex; align-items: center; gap: 8px;
+    margin: 26px 0 10px;
+    font-size: 13px; color: #4e5969;
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent);
+    animation: pulse 1.6s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(255, 122, 69, 0.35); }
+    70% { box-shadow: 0 0 0 7px rgba(255, 122, 69, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(255, 122, 69, 0); }
+  }
+  .percent { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; }
+  .track {
+    height: 6px; border-radius: 999px;
+    background: #f0f1f3;
+    overflow: hidden;
+  }
+  .bar {
+    height: 100%; width: 0%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width 0.35s ease;
+  }
+  .steps {
+    list-style: none; margin: 20px 0 0; padding: 0;
+    display: grid; gap: 9px;
+  }
+  .steps li {
+    display: flex; align-items: center; gap: 9px;
+    font-size: 12.5px; color: var(--muted);
+    transition: color 0.25s ease;
+  }
+  .steps li::before {
+    content: "";
+    width: 6px; height: 6px; border-radius: 50%;
+    background: #d9dce1;
+    transition: background 0.25s ease;
+  }
+  .steps li.done { color: #4e5969; }
+  .steps li.done::before { background: var(--ok); }
+  .steps li.active { color: var(--text); }
+  .steps li.active::before { background: var(--accent); }
+  .hint { margin: 20px 0 0; font-size: 11.5px; color: var(--muted); text-align: center; }
+  .manual {
+    display: none; margin: 14px auto 0; width: fit-content;
+    padding: 6px 14px; border-radius: 999px;
+    color: #d4612f; text-decoration: none; font-size: 12px;
+    border: 1px solid #ffd6c2;
+    background: #fff8f5;
+  }
+  .manual:hover { background: #fff1ea; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="logo">🔥</div>
+      <div>
+        <h1>流模拟控制台</h1>
+        <p class="sub">FIREGUARD · STREAM SIMULATOR</p>
+      </div>
+    </div>
+
+    <div class="status">
+      <span class="dot"></span>
+      <span id="statusText">正在启动服务...</span>
+      <span class="percent" id="percent">0%</span>
+    </div>
+    <div class="track"><div class="bar" id="bar"></div></div>
+
+    <ul class="steps" id="steps">
+      <li>初始化运行环境</li>
+      <li>加载流媒体工具</li>
+      <li>启动 RTSP 服务</li>
+      <li>准备控制台</li>
+    </ul>
+
+    <p class="hint" id="hint">首次启动可能需要几秒，请稍候</p>
+    <a class="manual" id="manual" href="#">手动打开</a>
+  </main>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const port = params.get('port') || '8001';
+  const target = `http://127.0.0.1:${port}/`;
+  document.getElementById('manual').href = target;
+
+  const bar = document.getElementById('bar');
+  const percent = document.getElementById('percent');
+  const statusText = document.getElementById('statusText');
+  const hint = document.getElementById('hint');
+  const manual = document.getElementById('manual');
+  const items = [...document.querySelectorAll('#steps li')];
+
+  let progress = 0;
+  let finished = false;
+
+  function render() {
+    const p = Math.min(100, Math.round(progress));
+    bar.style.width = p + '%';
+    percent.textContent = p + '%';
+    const stage = Math.min(items.length - 1, Math.floor(p / 25));
+    items.forEach((el, i) => {
+      el.classList.toggle('done', i < stage || p >= 100);
+      el.classList.toggle('active', i === stage && p < 100);
+    });
+  }
+
+  const timer = setInterval(() => {
+    if (finished) return;
+    // 估算进度；真实就绪由下方健康探测决定。
+    if (progress < 30) progress += 2.4;
+    else if (progress < 60) progress += 1.4;
+    else if (progress < 88) progress += 0.55;
+    render();
+  }, 220);
+
+  function complete() {
+    if (finished) return;
+    finished = true;
+    clearInterval(timer);
+    progress = 100;
+    render();
+    statusText.textContent = '启动完成，正在进入...';
+    hint.textContent = '即将打开控制台';
+    setTimeout(() => location.replace(target), 450);
+  }
+
+  function probeOnce() {
+    return new Promise((resolve, reject) => {
+      // <img> 请求不受 CORS 限制，file:// 直接打开时也能探测。
+      const img = new Image();
+      img.onload = () => resolve();
+      img.onerror = () => reject();
+      img.src = target + 'health/pixel?t=' + Date.now();
+    });
+  }
+
+  async function probe() {
+    if (finished) return;
+    try {
+      await probeOnce();
+      complete();
+    } catch (e) {
+      setTimeout(probe, 600);
+    }
+  }
+
+  setTimeout(probe, 350);
+  setTimeout(() => {
+    if (!finished) {
+      hint.textContent = '仍在启动中，若长时间无响应请查看日志目录';
+      manual.style.display = 'block';
+    }
+  }, 25000);
+</script>
+</body>
+</html>

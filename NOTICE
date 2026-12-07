@@ -1,0 +1,14 @@
+FireGuard
+Copyright (c) 2026 FireGuard Contributors
+
+This product is licensed under the MIT License (see LICENSE).
+
+This product includes or depends on third-party software components. Their
+licences are listed in THIRD_PARTY_LICENSES.md. Model weights are NOT included
+in this distribution; users supply their own trained or appropriately licensed
+models, and each registered model carries its own licence metadata.
+
+Runtime binaries (FFmpeg, MediaMTX, ONNX Runtime, DirectML, CUDA runtime) are
+not distributed in this repository. When you obtain them separately, their
+respective licences apply — see THIRD_PARTY_LICENSES.md for the obligations
+that attach to redistribution.
