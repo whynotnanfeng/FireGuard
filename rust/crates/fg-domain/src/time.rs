@@ -3,6 +3,7 @@
 //! SQLite 里存 `YYYY-MM-DD HH:MM:SS.ffffff`；API 输出 ISO8601（带毫秒）。
 
 use chrono::{Duration, FixedOffset, NaiveDateTime, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 
 pub fn beijing_offset() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).unwrap()
@@ -82,6 +83,23 @@ pub fn epoch_ms_to_beijing_naive(ms: i64) -> NaiveDateTime {
         chrono::LocalResult::Single(dt) => dt.naive_utc() + Duration::hours(8),
         _ => now_beijing(),
     }
+}
+
+/// 推理结果的时间锚点。
+///
+/// `media_pts_ms` 与 `abs_ms` 必须来自同一条媒体时间线：前者是会话内位置，
+/// 后者是首帧锚定的 UTC epoch 毫秒。历史回放按 `media_pts_ms` 对齐，
+/// 跨进程审计按 `abs_ms` 对齐，两者不得混用。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TimeAnchor {
+    pub media_pts_ms: i64,
+    pub abs_ms: i64,
+    /// 数据采样率（音频 16000、传感器 1 等）；视频帧可缺省。
+    #[serde(default)]
+    pub sample_rate_hz: Option<f64>,
+    /// 该结果覆盖的时间窗长度（毫秒），用于跨采样率对齐。
+    #[serde(default)]
+    pub window_ms: Option<i64>,
 }
 
 #[cfg(test)]

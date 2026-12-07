@@ -1,15 +1,18 @@
-//! 三层融合：阈值过滤 → 光照感知自适应 → WBF 加权框融合。
+//! 三层融合：阈值过滤 → 光照感知自适应（可选） → WBF 加权框融合。
 //!
 //! 与 Python 版 `fusion_engine.py` 参数保持一致（亮度阈值 40、IR 增强 1.5、
 //! EMA 0.3、每 20 帧计算一次亮度、WBF IoU 0.55）。
 //!
 //! 本模块已从 `fireguardd` 迁入 `fg-infer`：只依赖 `fg-domain` 的值对象，
-//! 不接触任务、数据库或媒体生命周期。
+//! 不接触任务、数据库或媒体生命周期。策略接口见 [`crate::fusion_policy`]，
+//! 本模块的公共入口保留为薄委托，调用方无需改动。
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use fg_domain::Detection;
+
+use crate::fusion_policy::{FusionKind, FusionParams, FusionRegistry};
 
 #[derive(Debug, Clone)]
 pub struct ModelDetection {
@@ -29,6 +32,9 @@ pub struct LightDetector {
     /// 缓存的是“光照增强系数”，不是检测结果：结果必须逐帧透传，
     /// 否则 19/20 帧会重复使用旧帧的框，画面上的检测框会冻结并让跟踪器误判。
     cached_boost: Option<f32>,
+    /// 光照自适应是 RGB/IR 场景的启发式策略，默认开启以保持原行为；
+    /// 纯 RGB、已配准或不需要光强调节的任务可关闭（P-B09）。
+    enabled: bool,
 }
 
 const LUMINANCE_THRESHOLD: f32 = 40.0;
@@ -44,17 +50,33 @@ impl Default for LightDetector {
 
 impl LightDetector {
     pub fn new() -> Self {
+        Self::with_enabled(true)
+    }
+
+    pub fn with_enabled(enabled: bool) -> Self {
         Self {
             smoothed_lum: None,
             frame_count: 0,
             cached_boost: None,
+            enabled,
         }
     }
 
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn adjust(&mut self, frame: &[u8], results: Vec<ModelDetection>) -> Vec<ModelDetection> {
+        if !self.enabled {
+            return results;
+        }
         self.frame_count += 1;
         let need_probe = self.frame_count == 1
-            || self.frame_count % COMPUTE_INTERVAL == 0
+            || self.frame_count.is_multiple_of(COMPUTE_INTERVAL)
             || self.cached_boost.is_none();
 
         if need_probe {
@@ -123,7 +145,7 @@ fn mean_luminance(frame: &[u8]) -> f32 {
     // BGR → 灰度（BT.601），避免整帧分配
     let mut sum = 0u64;
     let pixels = frame.len() / 3;
-    for chunk in frame.chunks_exact(3) {
+    for chunk in frame.as_chunks::<3>().0 {
         sum +=
             ((chunk[2] as u32 * 299 + chunk[1] as u32 * 587 + chunk[0] as u32 * 114) / 1000) as u64;
     }
@@ -132,6 +154,7 @@ fn mean_luminance(frame: &[u8]) -> f32 {
 
 pub struct FusionEngine {
     light: LightDetector,
+    registry: FusionRegistry,
     pub wbf_iou: f32,
     pub default_threshold: f32,
 }
@@ -140,9 +163,15 @@ impl FusionEngine {
     pub fn new(wbf_iou: f32, default_threshold: f32) -> Self {
         Self {
             light: LightDetector::new(),
+            registry: FusionRegistry::with_defaults(),
             wbf_iou,
             default_threshold,
         }
+    }
+
+    /// 光照自适应默认开启以保持 RGBIR 原行为；纯 RGB 或不需要光强调节时可关闭。
+    pub fn set_light_adaptation(&mut self, enabled: bool) {
+        self.light.set_enabled(enabled);
     }
 
     pub fn fuse(
@@ -172,6 +201,18 @@ impl FusionEngine {
         weighted_box_fusion(layer2, self.wbf_iou)
     }
 
+    /// 通过策略注册表融合一组已归一化的检测框（P-C03）。
+    ///
+    /// 与 [`FusionEngine::fuse`] 的区别：这里没有模型权重信息，按等权重融合，
+    /// 供后续"按 output_kind 分派策略"的调用方使用；现有 `fuse` 行为保持不变。
+    pub fn fuse_detections(&self, detections: &[Detection]) -> Vec<Detection> {
+        let params = FusionParams {
+            iou_threshold: self.wbf_iou,
+            default_threshold: self.default_threshold,
+        };
+        self.registry.fuse(FusionKind::Bbox, detections, &params)
+    }
+
     fn layer1_filter(&self, results: Vec<ModelDetection>) -> Vec<ModelDetection> {
         results
             .into_iter()
@@ -189,15 +230,24 @@ impl FusionEngine {
 }
 
 fn weighted_box_fusion(results: Vec<ModelDetection>, iou_threshold: f32) -> Vec<Detection> {
-    // BTreeMap 保证类别输出顺序稳定，不受 HashMap 遍历顺序影响。
-    let mut by_class: BTreeMap<String, Vec<(Detection, f32)>> = BTreeMap::new();
+    let mut items = Vec::new();
     for md in results {
         for det in md.detections {
-            by_class
-                .entry(det.class_name.clone())
-                .or_default()
-                .push((det, md.model_weight));
+            items.push((det, md.model_weight));
         }
+    }
+    fuse_weighted(items, iou_threshold)
+}
+
+/// 融合带权重的检测框；`fusion_policy` 的等权重路径也复用它。
+pub(crate) fn fuse_weighted(items: Vec<(Detection, f32)>, iou_threshold: f32) -> Vec<Detection> {
+    // BTreeMap 保证类别输出顺序稳定，不受 HashMap 遍历顺序影响。
+    let mut by_class: BTreeMap<String, Vec<(Detection, f32)>> = BTreeMap::new();
+    for (det, weight) in items {
+        by_class
+            .entry(det.class_name.clone())
+            .or_default()
+            .push((det, weight));
     }
 
     let mut output = Vec::new();
@@ -216,20 +266,20 @@ fn weighted_box_fusion(results: Vec<ModelDetection>, iou_threshold: f32) -> Vec<
             }
             used[i] = true;
             let mut cluster = vec![items[i].clone()];
+            // 迭代式聚类：新框与“已融合的簇框”比较 IoU，而不是只与种子框比较。
+            // 这样 A-B-C 的链式重叠（A 与 C 不相交）也能合并成一个目标。
+            let mut fused = items[i].0.clone();
             for j in (i + 1)..items.len() {
                 if used[j] {
                     continue;
                 }
-                if iou(&items[i].0.bbox, &items[j].0.bbox) > iou_threshold {
+                if iou(&fused.bbox, &items[j].0.bbox) > iou_threshold {
                     cluster.push(items[j].clone());
                     used[j] = true;
+                    fused = merge_cluster(&cluster);
                 }
             }
-            if cluster.len() == 1 {
-                output.push(cluster[0].0.clone());
-            } else {
-                output.push(merge_cluster(&cluster));
-            }
+            output.push(fused);
         }
     }
     output
@@ -244,13 +294,15 @@ fn merge_cluster(cluster: &[(Detection, f32)]) -> Detection {
     let mut y1 = 0.0;
     let mut x2 = 0.0;
     let mut y2 = 0.0;
-    let mut max_conf = 0f32;
+    // 置信度取加权平均而不是 max(conf×w)：max 会让单个高权重模型的框虚高，
+    // 多个模型一致给出的中等置信度反而被低估；加权平均反映证据共识。
+    let mut weighted_confidence = 0.0;
     for (det, w) in cluster {
         x1 += det.bbox[0] as f32 * w;
         y1 += det.bbox[1] as f32 * w;
         x2 += det.bbox[2] as f32 * w;
         y2 += det.bbox[3] as f32 * w;
-        max_conf = max_conf.max(det.confidence * w);
+        weighted_confidence += det.confidence * w;
     }
     Detection {
         bbox: [
@@ -259,9 +311,8 @@ fn merge_cluster(cluster: &[(Detection, f32)]) -> Detection {
             (x2 / total) as i32,
             (y2 / total) as i32,
         ],
-        confidence: max_conf.min(1.0),
+        confidence: (weighted_confidence / total).clamp(0.0, 1.0),
         class_name: cluster[0].0.class_name.clone(),
-        track_id: None,
     }
 }
 
@@ -293,7 +344,6 @@ mod tests {
             bbox,
             confidence,
             class_name: class_name.to_string(),
-            track_id: None,
         }
     }
 
@@ -445,5 +495,86 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(make(true), make(false), "聚类结果不能依赖输入顺序");
+    }
+
+    #[test]
+    fn wbf_confidence_is_weighted_average() {
+        // 同一目标：权重 1 的 conf 0.8、权重 3 的 conf 0.6 → (0.8+1.8)/4 = 0.65。
+        let make = || {
+            vec![
+                ModelDetection {
+                    model_weight: 1.0,
+                    detections: vec![det([0, 0, 100, 100], 0.8, "fire")],
+                    input_types: vec!["rgb".into()],
+                    is_rgbir: false,
+                    per_class_config: HashMap::new(),
+                },
+                ModelDetection {
+                    model_weight: 3.0,
+                    detections: vec![det([2, 2, 102, 102], 0.6, "fire")],
+                    input_types: vec!["rgb".into()],
+                    is_rgbir: false,
+                    per_class_config: HashMap::new(),
+                },
+            ]
+        };
+        let fused = weighted_box_fusion(make(), 0.55);
+        assert_eq!(fused.len(), 1);
+        assert!((fused[0].confidence - 0.65).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wbf_merges_chained_overlaps() {
+        // A 与 C 的 IoU≈0.47 < 0.55，但 A-B、B-C 都 >0.55；
+        // 迭代式聚类必须把三个框链式合并成一个（只与种子框比较会留下 2 个）。
+        let boxes = vec![
+            det([0, 0, 100, 100], 0.9, "fire"),
+            det([18, 0, 118, 100], 0.8, "fire"),
+            det([36, 0, 136, 100], 0.7, "fire"),
+        ];
+        let md = ModelDetection {
+            model_weight: 1.0,
+            detections: boxes,
+            input_types: vec!["rgb".into()],
+            is_rgbir: false,
+            per_class_config: HashMap::new(),
+        };
+        let fused = weighted_box_fusion(vec![md], 0.55);
+        assert_eq!(fused.len(), 1, "链式重叠必须合并为一个目标");
+    }
+
+    #[test]
+    fn light_adjust_disabled_keeps_confidence() {
+        let mut light = LightDetector::with_enabled(false);
+        let dark = vec![0u8; 64 * 64 * 3];
+        let out = light.adjust(&dark, rgbir_dets([0, 0, 10, 10], 0.4));
+        assert!((out[0].detections[0].confidence - 0.4).abs() < 1e-6);
+        assert_eq!(out[0].detections[0].bbox, [0, 0, 10, 10]);
+    }
+
+    #[test]
+    fn fusion_engine_can_disable_light_adaptation() {
+        let mut engine = FusionEngine::new(0.55, 0.1);
+        engine.set_light_adaptation(false);
+        assert!(!engine.light.is_enabled());
+        // 暗光 + RGBIR/RGB 混合：关闭后两路置信度都保持原值。
+        let rgbir = ModelDetection {
+            model_weight: 1.0,
+            detections: vec![det([0, 0, 50, 50], 0.4, "fire")],
+            input_types: vec!["rgb".into(), "ir".into()],
+            is_rgbir: true,
+            per_class_config: HashMap::new(),
+        };
+        let rgb = ModelDetection {
+            model_weight: 1.0,
+            detections: vec![det([0, 0, 50, 50], 0.6, "smoke")],
+            input_types: vec!["rgb".into()],
+            is_rgbir: false,
+            per_class_config: HashMap::new(),
+        };
+        let dark = vec![0u8; 64 * 64 * 3];
+        let fused = engine.fuse(vec![rgbir, rgb], Some(&dark));
+        let fire = fused.iter().find(|d| d.class_name == "fire").unwrap();
+        assert!((fire.confidence - 0.4).abs() < 1e-6);
     }
 }

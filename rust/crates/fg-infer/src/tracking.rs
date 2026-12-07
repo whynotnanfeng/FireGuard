@@ -9,6 +9,16 @@
 
 use fg_domain::Detection;
 
+/// 跟踪层产物：模型输出 `Detection` 与跟踪器分配的目标 ID 成对出现。
+///
+/// `track_id` 刻意不放进 `Detection`：模型输出与跟踪结果必须分开，
+/// 检测/融合链路只处理 `Detection`，跟踪器在融合之后单独赋值。
+#[derive(Debug, Clone)]
+pub struct TrackedDetection {
+    pub detection: Detection,
+    pub track_id: u32,
+}
+
 /// 匹配分数下限。低于它宁可新建候选，也不要错误续接（会把两个目标串成一条）。
 const MIN_MATCH_SCORE: f32 = 0.18;
 /// 类别不一致时的惩罚：多模型融合后同类目标偶尔会在 fire/smoke 之间跳变，
@@ -91,11 +101,19 @@ impl Tracker {
         }
     }
 
-    /// 更新跟踪并给检测框分配 track_id（左侧画框直接使用）。
-    pub fn update(&mut self, detections: &mut [Detection], now_ms: i64) -> Vec<TrackEvent> {
+    /// 更新跟踪并为每个检测框分配 track_id。
+    ///
+    /// 返回与输入同序的 [`TrackedDetection`] 和本帧产生的事件；
+    /// 调用方用前者绘制/推送/落库，用后者维护 Enter/Leave 事件表。
+    pub fn update(
+        &mut self,
+        detections: &[Detection],
+        now_ms: i64,
+    ) -> (Vec<TrackedDetection>, Vec<TrackEvent>) {
         let mut events = Vec::new();
         let mut matched_tracks = vec![false; self.tracks.len()];
         let mut matched_detections = vec![false; detections.len()];
+        let mut assigned: Vec<Option<u32>> = vec![None; detections.len()];
 
         // 全局贪心：先把所有 (track, detection) 候选按分数排序，再依次占用，
         // 避免"先遍历到的检测抢走最佳轨迹"导致的错配与断轨。
@@ -135,7 +153,7 @@ impl Tracker {
             track.max_confidence = track.max_confidence.max(det_conf);
             track.sum_confidence += det_conf;
             track.updates += 1;
-            detections[di].track_id = Some(track.id);
+            assigned[di] = Some(track.id);
             // 第二次命中才确认目标出现：单帧误检不会进入事件表。
             if !track.confirmed {
                 track.confirmed = true;
@@ -163,7 +181,7 @@ impl Tracker {
                 vx: 0.0,
                 vy: 0.0,
             };
-            detections[di].track_id = Some(track.id);
+            assigned[di] = Some(track.id);
             self.next_id += 1;
             self.created += 1;
             self.tracks.push(track);
@@ -184,7 +202,18 @@ impl Tracker {
             }
         }
 
-        events
+        let tracked = detections
+            .iter()
+            .cloned()
+            .zip(assigned)
+            .filter_map(|(detection, track_id)| {
+                track_id.map(|track_id| TrackedDetection {
+                    detection,
+                    track_id,
+                })
+            })
+            .collect();
+        (tracked, events)
     }
 
     /// 当前活跃目标的快照，用于周期性把累计统计回写到事件行。
@@ -325,30 +354,30 @@ mod tests {
             bbox,
             confidence,
             class_name: class_name.into(),
-            track_id: None,
         }
     }
 
     #[test]
     fn assigns_stable_id_across_frames() {
         let mut tracker = Tracker::with_start_id(1500, 10);
-        let mut first = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        let first = vec![det([0, 0, 100, 100], 0.9, "fire")];
         // 首帧只建候选，不产生 Enter；第二帧命中后才确认。
-        assert!(tracker.update(&mut first, 0).is_empty());
-        assert_eq!(first[0].track_id, Some(10));
+        let (tracked, events) = tracker.update(&first, 0);
+        assert!(events.is_empty());
+        assert_eq!(tracked[0].track_id, 10);
 
-        let mut second = vec![det([5, 5, 105, 105], 0.8, "fire")];
-        let events = tracker.update(&mut second, 100);
+        let second = vec![det([5, 5, 105, 105], 0.8, "fire")];
+        let (tracked, events) = tracker.update(&second, 100);
         assert!(matches!(events[0], TrackEvent::Enter(_)));
-        assert_eq!(second[0].track_id, Some(10), "同一目标必须复用 ID");
+        assert_eq!(tracked[0].track_id, 10, "同一目标必须复用 ID");
     }
 
     #[test]
     fn single_frame_noise_never_enters() {
         let mut tracker = Tracker::with_start_id(1500, 1);
-        let mut first = vec![det([0, 0, 100, 100], 0.9, "fire")];
-        tracker.update(&mut first, 0);
-        let events = tracker.update(&mut [], 2000);
+        let first = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        tracker.update(&first, 0);
+        let (_, events) = tracker.update(&[], 2000);
         assert!(events.is_empty(), "单帧误检不应产生 Enter/Leave");
         assert_eq!(tracker.stats().dropped, 1, "未确认候选必须计入丢弃数");
     }
@@ -356,71 +385,71 @@ mod tests {
     #[test]
     fn emits_leave_after_max_age() {
         let mut tracker = Tracker::with_start_id(1500, 1);
-        let mut first = vec![det([0, 0, 100, 100], 0.9, "fire")];
-        tracker.update(&mut first, 0);
-        let mut second = vec![det([0, 0, 100, 100], 0.9, "fire")];
-        tracker.update(&mut second, 100);
+        let first = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        tracker.update(&first, 0);
+        let second = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        tracker.update(&second, 100);
         // 目标消失超过 max_age 后必须产生 Leave，活跃目标才不会永不结束。
-        let events = tracker.update(&mut [], 1700);
+        let (_, events) = tracker.update(&[], 1700);
         assert!(matches!(events[0], TrackEvent::Leave(_)));
     }
 
     #[test]
     fn center_distance_keeps_id_when_box_scales() {
         let mut tracker = Tracker::with_start_id(1500, 1);
-        let mut first = vec![det([0, 0, 100, 100], 0.9, "fire")];
-        tracker.update(&mut first, 0);
-        let mut second = vec![det([0, 0, 100, 100], 0.9, "fire")];
-        tracker.update(&mut second, 100);
+        let first = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        tracker.update(&first, 0);
+        let second = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        tracker.update(&second, 100);
         // 火焰扩散：框明显变大、IoU 低于阈值，但中心接近，仍应沿用原 ID。
-        let mut grown = vec![det([-10, -10, 120, 120], 0.9, "fire")];
-        tracker.update(&mut grown, 200);
-        assert_eq!(grown[0].track_id, Some(1));
+        let grown = vec![det([-10, -10, 120, 120], 0.9, "fire")];
+        let (tracked, _) = tracker.update(&grown, 200);
+        assert_eq!(tracked[0].track_id, 1);
     }
 
     #[test]
     fn keeps_id_when_moving_fast() {
         let mut tracker = Tracker::with_start_id(1500, 1);
-        let mut f0 = vec![det([0, 0, 60, 60], 0.9, "smoke")];
-        tracker.update(&mut f0, 0);
-        let mut f1 = vec![det([40, 0, 100, 60], 0.9, "smoke")];
-        tracker.update(&mut f1, 200);
+        let f0 = vec![det([0, 0, 60, 60], 0.9, "smoke")];
+        tracker.update(&f0, 0);
+        let f1 = vec![det([40, 0, 100, 60], 0.9, "smoke")];
+        tracker.update(&f1, 200);
         // 目标持续向右移动：第三帧位移更大，速度预测应把它接回同一目标。
-        let mut f2 = vec![det([80, 0, 140, 60], 0.9, "smoke")];
-        tracker.update(&mut f2, 400);
-        assert_eq!(f2[0].track_id, Some(1), "匀速移动不能换 ID");
+        let f2 = vec![det([80, 0, 140, 60], 0.9, "smoke")];
+        let (tracked, _) = tracker.update(&f2, 400);
+        assert_eq!(tracked[0].track_id, 1, "匀速移动不能换 ID");
         assert_eq!(tracker.stats().entered, 1);
     }
 
     #[test]
     fn tolerates_class_flicker() {
         let mut tracker = Tracker::with_start_id(1500, 1);
-        let mut f0 = vec![det([0, 0, 100, 100], 0.9, "fire")];
-        tracker.update(&mut f0, 0);
+        let f0 = vec![det([0, 0, 100, 100], 0.9, "fire")];
+        tracker.update(&f0, 0);
         // 多模型融合后同一目标偶尔被判成 smoke，不能因此断轨。
-        let mut f1 = vec![det([2, 2, 102, 102], 0.8, "smoke")];
-        tracker.update(&mut f1, 100);
-        assert_eq!(f1[0].track_id, Some(1));
+        let f1 = vec![det([2, 2, 102, 102], 0.8, "smoke")];
+        let (tracked, _) = tracker.update(&f1, 100);
+        assert_eq!(tracked[0].track_id, 1);
     }
 
     #[test]
     fn separates_two_similar_objects() {
         let mut tracker = Tracker::with_start_id(1500, 1);
-        let mut f0 = vec![
+        let f0 = vec![
             det([0, 0, 50, 50], 0.9, "fire"),
             det([200, 0, 250, 50], 0.9, "fire"),
         ];
-        tracker.update(&mut f0, 0);
-        let id_left = f0[0].track_id.unwrap();
-        let id_right = f0[1].track_id.unwrap();
+        let (tracked, _) = tracker.update(&f0, 0);
+        let id_left = tracked[0].track_id;
+        let id_right = tracked[1].track_id;
         assert_ne!(id_left, id_right);
         // 两框同时各移动一点，全局贪心必须保持左右不串。
-        let mut f1 = vec![
+        let f1 = vec![
             det([10, 0, 60, 50], 0.9, "fire"),
             det([190, 0, 240, 50], 0.9, "fire"),
         ];
-        tracker.update(&mut f1, 100);
-        assert_eq!(f1[0].track_id, Some(id_left));
-        assert_eq!(f1[1].track_id, Some(id_right));
+        let (tracked, _) = tracker.update(&f1, 100);
+        assert_eq!(tracked[0].track_id, id_left);
+        assert_eq!(tracked[1].track_id, id_right);
     }
 }

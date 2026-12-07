@@ -87,6 +87,7 @@ mod tests {
         let mut label_mapping = HashMap::new();
         label_mapping.insert("fire".to_string(), "火焰".to_string());
         ModelPlan {
+            model_id: "fire".to_string(),
             model_path: PathBuf::from("models/fire.onnx"),
             label_mapping,
             weight: 1.0,

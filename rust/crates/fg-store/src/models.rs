@@ -33,7 +33,6 @@ pub struct ModelRow {
 pub struct TaskRow {
     pub id: String,
     pub user_id: String,
-    pub model_id: String,
     pub name: String,
     pub task_type: String,
     pub input_types: String,
@@ -52,6 +51,8 @@ pub struct TaskRow {
     pub resolution_height: Option<i64>,
     pub first_session_start_time: Option<String>,
     pub session_count: i64,
+    /// 任务配置版本号：模型绑定/阈值/融合参数每次热变更自增，供引擎热加载与审计追溯。
+    pub config_version: i64,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }
@@ -75,6 +76,11 @@ pub struct RecordRow {
     pub detected_at: Option<String>,
     pub abs_ms: Option<i64>,
     pub media_pts_ms: Option<i64>,
+    pub model_id: String,
+    pub model_version: String,
+    pub modality: String,
+    pub backend: String,
+    pub output_kind: String,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -92,4 +98,10 @@ pub struct EventRow {
     pub max_confidence: f64,
     pub avg_confidence: f64,
     pub update_count: i64,
+    pub model_id: String,
+    pub model_version: String,
+    pub modality: String,
+    pub backend: String,
+    pub output_kind: String,
+    pub models: String,
 }

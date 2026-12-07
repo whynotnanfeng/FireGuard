@@ -11,9 +11,6 @@ pub struct Detection {
     pub bbox: [i32; 4],
     pub confidence: f32,
     pub class_name: String,
-    /// 跟踪器分配的目标 ID；文件任务/纯检测场景为 None。
-    #[serde(default)]
-    pub track_id: Option<u32>,
 }
 
 /// 单个类别的启用状态与阈值；缺省值代表“启用 + 使用全局阈值”。
@@ -26,6 +23,8 @@ pub struct ClassConfig {
 /// 单个模型的运行配置。
 #[derive(Clone)]
 pub struct ModelPlan {
+    /// 模型注册 id，用于把推理结果溯源回具体模型。
+    pub model_id: String,
     pub model_path: PathBuf,
     pub label_mapping: HashMap<String, String>,
     pub weight: f32,

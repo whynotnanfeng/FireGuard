@@ -2,14 +2,20 @@
 //!
 //! 配置来源优先级：环境变量 > `data/instance.json` > 内置默认值。
 //! 打包安装时必须把可写数据放在程序目录之外，所以 `FIREGUARD_DATA_DIR` 永远优先。
+//!
+//! 数据目录与 JWT 密钥的实际解析/托管在 `fg-platform`（路径规则与 DPAPI 密文），
+//! 本模块只负责把结果装配进 `Config`。生命周期 profile 见 `fg_platform::profile`。
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use rand::Rng;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-pub const INSTANCE_FILE: &str = "instance.json";
+use fg_platform::paths;
+use fg_platform::profile::Profile;
+use fg_platform::secret::{self, SecretStatus};
+
+pub use fg_platform::secret::INSTANCE_FILE;
 
 /// 任务未显式配置时使用的保守保留策略。
 /// 检测记录保留 30 天；录像保留 12 小时（与历史监控窗口一致）。
@@ -71,7 +77,12 @@ fn env_bool(key: &str, default: bool) -> bool {
 pub struct Config {
     pub host: String,
     pub port: u16,
+    /// 旧 `FIREGUARD_MODE` 原样回显（`/api/startup-status`），不再决定生命周期行为。
     pub mode: String,
+    /// 生命周期 profile（4.7 配置契约第一层）：决定常驻/界面/自动打开浏览器。
+    pub profile: Profile,
+    /// JWT 密钥来源状态，供启动日志提示"明文迁移/首次生成"。
+    pub secret_status: SecretStatus,
     pub resource_dir: PathBuf,
     pub data_dir: PathBuf,
     pub uploads_dir: PathBuf,
@@ -129,7 +140,7 @@ impl Config {
             .unwrap_or_else(|| PathBuf::from("."));
 
         let resource_dir = env_path("FIREGUARD_RESOURCE_DIR").unwrap_or_else(|| exe_dir.clone());
-        let data_dir = resolve_data_dir(&resource_dir);
+        let data_dir = paths::resolve_data_dir(&resource_dir).path;
 
         for dir in [
             &data_dir,
@@ -157,6 +168,13 @@ impl Config {
             find_binary(&resource_dir, "ffprobe.exe").unwrap_or_else(|| PathBuf::from("ffprobe"));
 
         let mode = std::env::var("FIREGUARD_MODE").unwrap_or_else(|_| "production".to_string());
+        // 显式 profile 非法值必须让启动失败（4.7：明确失败，不静默 clamp）。
+        let profile_env = std::env::var(Profile::ENV_KEY).ok();
+        let profile = Profile::resolve(profile_env.as_deref(), Some(mode.as_str()))
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let secret_env = std::env::var("SECRET_KEY").ok();
+        let secret_outcome = secret::load_or_create_with_override(&data_dir, secret_env.as_deref())
+            .with_context(|| format!("初始化 JWT 密钥失败（{}）", data_dir.display()))?;
         let gpu_default = default_gpu_enabled(&resource_dir);
 
         let detection_fps_stream = env_float("DETECTION_FPS_STREAM", 15.0);
@@ -168,7 +186,9 @@ impl Config {
             host: std::env::var("FIREGUARD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
             port: env_int("FIREGUARD_PORT", 8000) as u16,
             mode,
-            secret_key: resolve_secret(&data_dir)?,
+            profile,
+            secret_status: secret_outcome.status,
+            secret_key: secret_outcome.secret,
             resource_dir,
             uploads_dir: data_dir.join("uploads"),
             models_dir: data_dir.join("models"),
@@ -236,24 +256,7 @@ fn default_gpu_enabled(resource_dir: &Path) -> bool {
     candidates.iter().any(|p| p.is_file())
 }
 
-/// 数据目录：显式环境变量 > 便携包标记 > 程序目录可写则就地存 > ProgramData。
-fn resolve_data_dir(resource_dir: &Path) -> PathBuf {
-    if let Some(path) = env_path("FIREGUARD_DATA_DIR") {
-        return path;
-    }
-    if resource_dir.join("portable.txt").is_file() {
-        return resource_dir.join("data");
-    }
-    let probe = resource_dir.join(".fireguard_write_test");
-    if std::fs::write(&probe, b"1").is_ok() {
-        let _ = std::fs::remove_file(&probe);
-        return resource_dir.join("data");
-    }
-    let program_data =
-        std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_string());
-    PathBuf::from(program_data).join("FireGuard").join("data")
-}
-
+/// 数据目录与密钥的解析已迁移到 `fg-platform`（见 `paths` / `secret` 模块）。
 fn find_binary(resource_dir: &Path, name: &str) -> Option<PathBuf> {
     let candidates = [
         resource_dir.join("bin").join(name),
@@ -261,58 +264,6 @@ fn find_binary(resource_dir: &Path, name: &str) -> Option<PathBuf> {
         resource_dir.join("_internal/bin").join(name),
     ];
     candidates.into_iter().find(|p| p.is_file())
-}
-
-/// JWT 签名密钥：环境变量优先；否则复用 `instance.json`，缺失时生成并持久化。
-fn resolve_secret(data_dir: &Path) -> Result<String> {
-    if let Ok(key) = std::env::var("SECRET_KEY") {
-        if !key.trim().is_empty() {
-            return Ok(key);
-        }
-    }
-
-    let instance = data_dir.join(INSTANCE_FILE);
-    if let Ok(raw) = std::fs::read_to_string(&instance) {
-        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
-            if let Some(key) = value.get("secret_key").and_then(|v| v.as_str()) {
-                if !key.is_empty() {
-                    return Ok(key.to_string());
-                }
-            }
-        }
-    }
-
-    let generated: String = {
-        let mut rng = rand::thread_rng();
-        let bytes: Vec<u8> = (0..48).map(|_| rng.gen::<u8>()).collect();
-        base64_url(&bytes)
-    };
-    let payload = json!({ "secret_key": generated, "ports": {} });
-    std::fs::write(&instance, serde_json::to_vec_pretty(&payload)?)
-        .with_context(|| format!("无法写入 {}", instance.display()))?;
-    Ok(generated)
-}
-
-fn base64_url(bytes: &[u8]) -> String {
-    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(n >> 6) as usize & 63] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[n as usize & 63] as char);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
