@@ -39,6 +39,10 @@
           <span class="nav-icon"><ApartmentOutlined /></span>
           <span class="nav-label">组织架构</span>
         </router-link>
+        <router-link to="/audit-logs" class="nav-item" active-class="active">
+          <span class="nav-icon"><AuditOutlined /></span>
+          <span class="nav-label">审计日志</span>
+        </router-link>
         <router-link to="/workers" class="nav-item" active-class="active">
           <span class="nav-icon"><ClusterOutlined /></span>
           <span class="nav-label">Worker 调度</span>
@@ -102,6 +106,10 @@
           <ApartmentOutlined />
           <span>组织</span>
         </router-link>
+        <router-link to="/audit-logs" class="mobile-nav-item" active-class="active">
+          <AuditOutlined />
+          <span>审计</span>
+        </router-link>
         <router-link to="/workers" class="mobile-nav-item" active-class="active">
           <ClusterOutlined />
           <span>调度</span>
@@ -125,6 +133,7 @@ import {
   SafetyOutlined,
   TeamOutlined,
   ApartmentOutlined,
+  AuditOutlined,
   ClusterOutlined,
 } from '@ant-design/icons-vue'
 
@@ -139,6 +148,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/rules': '规则管理',
   '/users': '用户管理',
   '/organizations': '组织架构',
+  '/audit-logs': '审计日志',
   '/workers': 'Worker 调度',
 }
 
