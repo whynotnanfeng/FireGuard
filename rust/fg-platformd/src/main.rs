@@ -1,0 +1,100 @@
+//! 中心版 role 二进制（M1-03）。
+//!
+//! - `control`：完整内核 + Web 控制面（复用 `fg_app::boot`）；
+//! - `media-worker` / `inference-worker` / `fusion-worker`：能力探测 + 健康端点骨架，
+//!   调度协议未接入（见 `worker.rs` 的完成度说明）。
+
+mod cli;
+mod control;
+mod signal;
+mod worker;
+
+use std::process::ExitCode;
+
+use tracing_subscriber::EnvFilter;
+
+fn main() -> ExitCode {
+    // Windows 上把进程放进 KILL_ON_JOB_CLOSE 的 Job，异常退出时连带结束
+    // MediaMTX/FFmpeg 子进程；非 Windows 是空实现。守卫必须活到进程退出。
+    let _job = fg_platform::process::JobGuard::install();
+
+    init_tracing();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{}", cli::USAGE);
+        return ExitCode::SUCCESS;
+    }
+
+    let cli = match cli::Cli::parse(&args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            tracing::error!("参数错误：{err:#}");
+            eprintln!("参数错误：{err:#}\n\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+
+    tracing::info!(
+        role = cli.role.as_str(),
+        bind = %format!("{}:{}", cli.bind.host, cli.bind.port),
+        keep_alive = cli.keep_alive,
+        no_open = cli.no_open,
+        "fg-platformd 启动（平台版恒常驻、不拉起浏览器）"
+    );
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(
+            (std::thread::available_parallelism()
+                .map(|v| v.get())
+                .unwrap_or(4))
+            .clamp(2, 16),
+        )
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            tracing::error!("创建 Tokio 运行时失败: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let result = runtime.block_on(async {
+        if cli.role.is_worker() {
+            worker::run(cli.role, cli.bind).await
+        } else {
+            control::run(cli).await
+        }
+    });
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            tracing::error!("fg-platformd 退出：{err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// 初始化 tracing（env-filter）。容器内只写 stdout，由 Docker/编排系统收集。
+fn init_tracing() {
+    let filter = EnvFilter::try_from_env("FIREGUARD_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,fg_platformd=info"));
+    let json = std::env::var("LOG_FORMAT")
+        .map(|value| value.trim().eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stdout);
+    let initialized = if json {
+        builder.json().try_init().is_ok()
+    } else {
+        builder.try_init().is_ok()
+    };
+    if !initialized {
+        eprintln!("tracing 订阅器已初始化，跳过重复初始化");
+    }
+}

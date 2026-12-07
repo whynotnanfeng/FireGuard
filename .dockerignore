@@ -1,0 +1,39 @@
+# 构建上下文裁剪（仓库根）。目标是让镜像只拿到源码与前端构建产物。
+# 排除：构建产物（target/dist/artifacts）、本地数据（data/testdata）、
+# 二进制（bin）、密钥/模型权重与前端开发依赖；保留 frontend/dist。
+.git
+.gitignore
+.github
+.trae
+.vscode
+**/node_modules
+frontend/node_modules
+frontend/src
+frontend/public
+frontend/*.json
+frontend/*.ts
+frontend/*.js
+frontend/*.html
+frontend/dist/**/*.map
+
+# 构建产物与本地数据
+/target
+/rust/target
+/dist
+/artifacts
+/data
+/testdata
+/bin
+simulator
+packaging
+
+# 本机配置、密钥与模型权重
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+**/*.onnx
+**/*.db
+**/instance.json
+!frontend/dist

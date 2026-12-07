@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: '{{ include "fireguard.fullname" . }}-control'
+  labels:
+  # {{- include "fireguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control
+spec:
+# {{- printf "  replicas: %d" (int .Values.control.replicas) | nindent 0 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: '{{ include "fireguard.name" . }}'
+      app.kubernetes.io/instance: '{{ .Release.Name }}'
+      app.kubernetes.io/component: control
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: '{{ include "fireguard.name" . }}'
+        app.kubernetes.io/instance: '{{ .Release.Name }}'
+        app.kubernetes.io/component: control
+      annotations:
+      # {{- with .Values.podAnnotations }}
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+    spec:
+      # {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+      # {{- with .Values.serviceAccount.name }}
+      serviceAccountName: '{{ . }}'
+      # {{- end }}
+      containers:
+        - name: control
+          image: '{{ .Values.image.repository }}:{{ .Values.image.tag }}'
+          imagePullPolicy: '{{ .Values.image.pullPolicy }}'
+          args:
+            - "--role"
+            - "control"
+            - "--bind"
+            - "0.0.0.0:{{ .Values.control.port }}"
+          ports:
+            - name: http
+# {{- printf "              containerPort: %d" (int .Values.control.port) | nindent 0 }}
+              protocol: TCP
+            - name: rtsp
+              containerPort: 8554
+              protocol: TCP
+            - name: hls
+              containerPort: 8888
+              protocol: TCP
+            - name: webrtc
+              containerPort: 8889
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: '{{ include "fireguard.fullname" . }}-config'
+          # {{- if .Values.secrets.existingSecret }}
+            - secretRef:
+                name: '{{ .Values.secrets.existingSecret }}'
+          # {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /api/health/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+          # {{ toYaml .Values.control.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+      # {{- if .Values.control.persistence.enabled }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: '{{ include "fireguard.fullname" . }}-data'
+      # {{- else }}
+        - name: data
+          emptyDir: {}
+      # {{- end }}
+      # {{- with .Values.control.nodeSelector }}
+      nodeSelector:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+      # {{- with .Values.control.tolerations }}
+      tolerations:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}
+      # {{- with .Values.control.affinity }}
+      affinity:
+      # {{ toYaml . | nindent 8 }}
+      # {{- end }}

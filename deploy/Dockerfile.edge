@@ -1,0 +1,66 @@
+# FireGuard 边缘版镜像（portable-edge profile）
+#
+# 与 Dockerfile（中心版）的区别：
+#   - 运行 all-in-one 的 fireguardd，而不是 role 化的 fg-platformd；
+#   - FIREGUARD_PROFILE=portable-edge，常驻、无 UI 依赖、不自动打开浏览器；
+#   - MediaMTX 需要 Linux 二进制，镜像不打包，放到 PATH（如 /usr/local/bin/mediamtx）
+#     或用 volume 挂载到该路径。
+#
+# 边缘设备推荐 systemd（见 deploy/systemd/），容器与 systemd **二选一**：
+#   - 用容器：由 Docker restart 策略守护；
+#   - 用 systemd：直接跑 fireguardd 二进制，由 systemd 守护。
+# 同时启用会导致两个实例抢占同一批端口（8554/8888/9997），不要混用。
+#
+# 构建上下文必须是仓库根：
+#   docker build -f deploy/Dockerfile.edge -t fireguard-edge:3.0.0 .
+
+# ---------- 构建阶段 ----------
+FROM rust:1.92-bookworm AS builder
+
+WORKDIR /src
+
+COPY rust/Cargo.toml rust/Cargo.lock ./rust/
+COPY rust/crates ./rust/crates
+COPY rust/fireguardd ./rust/fireguardd
+COPY rust/fg-platformd ./rust/fg-platformd
+
+RUN cargo build --release --locked -p fireguardd --manifest-path rust/Cargo.toml
+
+# ---------- 运行阶段 ----------
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        ca-certificates \
+        curl \
+        libgomp1 \
+        libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --gid 10001 fireguard \
+    && useradd --uid 10001 --gid fireguard --create-home --shell /usr/sbin/nologin fireguard
+
+COPY --from=builder /src/rust/target/release/fireguardd /usr/local/bin/fireguardd
+COPY frontend/dist /app/frontend/dist
+
+ENV FIREGUARD_PROFILE=portable-edge \
+    FIREGUARD_DATA_DIR=/data \
+    FIREGUARD_RESOURCE_DIR=/app \
+    FIREGUARD_HOST=0.0.0.0 \
+    FIREGUARD_PORT=8000 \
+    FIREGUARD_LOG=info,fireguardd=info
+
+RUN mkdir -p /data /app/bin && chown -R fireguard:fireguard /data /app
+
+USER fireguard
+WORKDIR /app
+VOLUME ["/data"]
+
+EXPOSE 8000 8554 8888 8889 9997
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/api/health/ready || exit 1
+
+# --no-open/--keep-alive 与 edge profile 语义一致；--console 让日志写 stdout 供 docker logs 采集。
+ENTRYPOINT ["fireguardd", "--no-open", "--keep-alive", "--console"]

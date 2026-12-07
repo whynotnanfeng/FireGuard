@@ -1,0 +1,23 @@
+# M1-05 之前 control 仍用 SQLite + 本地 HLS/结果目录，必须持久化，否则重建 Pod 丢数据。
+# 接入 PG/对象存储后可设置 control.persistence.enabled=false，让 control 变为无状态。
+
+# {{- if .Values.control.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: '{{ include "fireguard.fullname" . }}-data'
+  labels:
+  # {{- include "fireguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control
+spec:
+  accessModes:
+  # {{- range .Values.control.persistence.accessModes }}
+    - "{{ . }}"
+  # {{- end }}
+  # {{- with .Values.control.persistence.storageClassName }}
+  storageClassName: '{{ . }}'
+  # {{- end }}
+  resources:
+    requests:
+      storage: '{{ .Values.control.persistence.size }}'
+# {{- end }}

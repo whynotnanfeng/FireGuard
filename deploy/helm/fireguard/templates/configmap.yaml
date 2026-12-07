@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: '{{ include "fireguard.fullname" . }}-config'
+  labels:
+  # {{- include "fireguard.labels" . | nindent 4 }}
+data:
+  FIREGUARD_PROFILE: "{{ .Values.config.profile }}"
+  FIREGUARD_LOG: "{{ .Values.config.logFilter }}"
+  FIREGUARD_DATA_DIR: "{{ .Values.config.dataDir }}"
+  FIREGUARD_RESOURCE_DIR: "{{ .Values.config.resourceDir }}"
+  FIREGUARD_HOST: "{{ .Values.config.host }}"
+  FIREGUARD_PORT: "{{ .Values.control.port }}"
+  FIREGUARD_IDLE_TIMEOUT: "{{ .Values.config.idleTimeoutSecs }}"
+  # M1-05 之前的占位项（当前 control 不读取，仍用 SQLite/本地盘）。
+  FIREGUARD_STORAGE_BACKEND: "local"
+  # {{- range $key, $value := .Values.config.extraEnv }}
+  "{{ $key }}": "{{ $value }}"
+  # {{- end }}
