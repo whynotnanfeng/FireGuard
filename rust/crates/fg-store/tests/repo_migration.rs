@@ -57,6 +57,8 @@ async fn seed_task(pool: &SqlitePool, task_id: &str) {
             description: "",
             detection_config: "{}",
             use_gpu: 0,
+            org_id: "",
+            tenant_id: "",
             created_at: NOW,
         })
         .await

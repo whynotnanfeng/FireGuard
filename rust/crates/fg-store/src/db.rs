@@ -41,6 +41,19 @@ pub async fn open_pool(path: &Path) -> Result<SqlitePool> {
         .context("无法打开 SQLite 数据库")
 }
 
+/// 建立 PostgreSQL 连接池（中心版）；不执行迁移。
+///
+/// 连接串里可能带密码，错误信息不打印原串，只保留 sqlx 的分类原因。
+#[cfg(feature = "postgres")]
+pub async fn open_postgres(url: &str) -> Result<sqlx::PgPool> {
+    use sqlx::postgres::PgPoolOptions;
+    PgPoolOptions::new()
+        .max_connections(8)
+        .connect(url)
+        .await
+        .context("无法连接 PostgreSQL（请检查 FIREGUARD_PG_URL 与服务状态）")
+}
+
 /// 数据库连通性探测：供 readiness 探针使用，不暴露 SQL 给上层。
 pub async fn ping(pool: &SqlitePool) -> bool {
     sqlx::query("SELECT 1").fetch_one(pool).await.is_ok()

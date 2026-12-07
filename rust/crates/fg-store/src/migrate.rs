@@ -17,7 +17,7 @@ use sqlx::{Connection, FromRow, SqlitePool, Transaction};
 use crate::db;
 
 /// 最新 schema 版本，必须与 [`MIGRATIONS`] 最后一项一致（有测试校验）。
-pub const LATEST_VERSION: i64 = 5;
+pub const LATEST_VERSION: i64 = 7;
 
 /// 一个迁移单元；SQL 只能出现在 `fg-store` 内。
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +109,157 @@ const V5_UP: &[&str] = &["ALTER TABLE tasks ADD COLUMN config_version INTEGER NO
 /// 回滚 v5：该列未被任何索引引用，可直接删除。
 const V5_DOWN: &[&str] = &["ALTER TABLE tasks DROP COLUMN config_version"];
 
+/// v6：规则定义与告警持久化（M5-01 / M5-02）。
+///
+/// 告警查询固定按任务 + 创建时间/状态/规则过滤，四个索引与这三条访问路径对齐；
+/// `rule_definitions.enabled` 索引服务于会话启动时的“只加载启用规则”查询。
+const V6_UP: &[&str] = &[
+    r#"CREATE TABLE IF NOT EXISTS rule_definitions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        config_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS alerts (
+        id TEXT PRIMARY KEY,
+        dedupe_key TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        escalation_level INTEGER NOT NULL DEFAULT 0,
+        hit_count INTEGER NOT NULL DEFAULT 1,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        acked_by TEXT NOT NULL DEFAULT '',
+        resolved_at_ms INTEGER NOT NULL DEFAULT 0
+    )"#,
+    "CREATE INDEX IF NOT EXISTS ix_alerts_task_created ON alerts(task_id, created_at_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_status ON alerts(status)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_rule_id ON alerts(rule_id)",
+    "CREATE INDEX IF NOT EXISTS ix_rule_definitions_enabled ON rule_definitions(enabled)",
+];
+
+const V6_DOWN: &[&str] = &[
+    "DROP INDEX IF EXISTS ix_rule_definitions_enabled",
+    "DROP INDEX IF EXISTS ix_alerts_rule_id",
+    "DROP INDEX IF EXISTS ix_alerts_status",
+    "DROP INDEX IF EXISTS ix_alerts_task_created",
+    "DROP TABLE IF EXISTS alerts",
+    "DROP TABLE IF EXISTS rule_definitions",
+];
+
+/// v7：组织树、用户角色/组织、任务数据范围与会话归属、审计哈希链（M5-03 / M5-04 / M2-05）。
+///
+/// 全部新增列都带常量默认值，旧行读取时得到空串，不会破坏已有查询。
+/// 审计链的 seq/prev_hash/hash/entry_digest 需要 Rust 计算（见 [`apply_v7_up`]），
+/// 因此 up 只包含 DDL，回填在迁移事务内单独完成。
+const V7_UP: &[&str] = &[
+    // 防御性建表：极少数旧库记录了 v2 版本却没有 audit_logs（历史手工修补），
+    // 先按 v2 结构补建，再由下面的 ALTER 追加链字段。
+    r#"CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        occurred_at_ms INTEGER NOT NULL,
+        user_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        action TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT 'success'
+    )"#,
+    "ALTER TABLE users ADD COLUMN org_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN roles TEXT NOT NULL DEFAULT 'system_admin'",
+    r#"CREATE TABLE IF NOT EXISTS organizations (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        parent_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )"#,
+    "CREATE INDEX IF NOT EXISTS ix_organizations_parent ON organizations(parent_id)",
+    "CREATE INDEX IF NOT EXISTS ix_organizations_tenant ON organizations(tenant_id)",
+    "ALTER TABLE tasks ADD COLUMN org_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN session_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN session_owner TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_org_id ON tasks(org_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_tenant_id ON tasks(tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_session_owner ON tasks(session_owner)",
+    "ALTER TABLE audit_logs ADD COLUMN seq INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE audit_logs ADD COLUMN hash TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE audit_logs ADD COLUMN entry_digest TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS ix_audit_logs_seq ON audit_logs(seq)",
+    r#"CREATE TABLE IF NOT EXISTS audit_chain_anchors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        seq INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+    )"#,
+    "CREATE INDEX IF NOT EXISTS ix_audit_chain_anchors_seq ON audit_chain_anchors(seq)",
+];
+
+/// 回滚 v7：先删索引再删列（SQLite 不允许删除被索引引用的列）。
+///
+/// 不可逆部分：审计链的 seq/hash/prev_hash/entry_digest 与锚点被删除后，
+/// 已计算的历史链信息无法恢复；任务的 org/session 归属同样丢失。
+const V7_DOWN: &[&str] = &[
+    "DROP INDEX IF EXISTS ix_audit_chain_anchors_seq",
+    "DROP TABLE IF EXISTS audit_chain_anchors",
+    "DROP INDEX IF EXISTS ix_audit_logs_seq",
+    "ALTER TABLE audit_logs DROP COLUMN entry_digest",
+    "ALTER TABLE audit_logs DROP COLUMN hash",
+    "ALTER TABLE audit_logs DROP COLUMN prev_hash",
+    "ALTER TABLE audit_logs DROP COLUMN seq",
+    "DROP INDEX IF EXISTS ix_tasks_session_owner",
+    "DROP INDEX IF EXISTS ix_tasks_tenant_id",
+    "DROP INDEX IF EXISTS ix_tasks_org_id",
+    "ALTER TABLE tasks DROP COLUMN session_owner",
+    "ALTER TABLE tasks DROP COLUMN session_id",
+    "ALTER TABLE tasks DROP COLUMN tenant_id",
+    "ALTER TABLE tasks DROP COLUMN org_id",
+    "DROP INDEX IF EXISTS ix_organizations_tenant",
+    "DROP INDEX IF EXISTS ix_organizations_parent",
+    "DROP TABLE IF EXISTS organizations",
+    "ALTER TABLE users DROP COLUMN roles",
+    "ALTER TABLE users DROP COLUMN org_id",
+];
+
+/// 审计链回填时读取的旧行（不含链字段）。
+#[derive(Debug, FromRow)]
+struct AuditBackfillRow {
+    id: String,
+    occurred_at_ms: i64,
+    user_id: String,
+    username: String,
+    action: String,
+    resource: String,
+    detail: String,
+    ip: String,
+    result: String,
+}
+
+impl AuditBackfillRow {
+    /// 按 [`fg_contracts::audit_chain::AUDIT_FIELDS`] 的口径构造条目。
+    fn payload(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "occurred_at_ms": self.occurred_at_ms,
+            "user_id": self.user_id,
+            "username": self.username,
+            "action": self.action,
+            "resource": self.resource,
+            "detail": self.detail,
+            "ip": self.ip,
+            "result": self.result,
+        })
+    }
+}
+
 /// 有序迁移列表。v1 的 `up` 为空，因为基线由 [`db::create_schema`] 建立；
 /// 版本 1 只用于“盖基线”，后续增量从 v2 开始。
 static MIGRATIONS: &[Migration] = &[
@@ -141,6 +292,19 @@ static MIGRATIONS: &[Migration] = &[
         description: "add tasks.config_version for recipe hot-reload tracking",
         up: V5_UP,
         down: Some(V5_DOWN),
+    },
+    Migration {
+        version: 6,
+        description: "add rule_definitions and alerts tables for rule engine and alert lifecycle",
+        up: V6_UP,
+        down: Some(V6_DOWN),
+    },
+    Migration {
+        version: 7,
+        description:
+            "add organizations, user access, task data scope/session ownership and audit hash chain",
+        up: V7_UP,
+        down: Some(V7_DOWN),
     },
 ];
 
@@ -283,6 +447,10 @@ async fn apply_up(pool: &SqlitePool, migration: &Migration) -> Result<()> {
     // v3 需要整表重建，无法走通用 SQL 路径（见 apply_v3_up 说明）。
     if migration.version == 3 {
         return apply_v3_up(pool, migration).await;
+    }
+    // v7 需要 Rust 计算审计哈希链，DDL 与回填必须在同一事务内完成。
+    if migration.version == 7 {
+        return apply_v7_up(pool, migration).await;
     }
     let mut tx = pool.begin().await?;
     for stmt in migration.up {
@@ -452,6 +620,81 @@ async fn apply_v3_down(tx: &mut Transaction<'_, sqlx::Sqlite>) -> Result<()> {
     Ok(())
 }
 
+/// v7 正向迁移：建表/加列 → 回填任务组织 → 回填审计哈希链，全程单事务。
+///
+/// 回填顺序固定为 `occurred_at_ms, id`，与链路校验口径一致；回填失败整体回滚，
+/// 不会出现“版本号推进了但链没补齐”的半成品。
+async fn apply_v7_up(pool: &SqlitePool, migration: &Migration) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    for stmt in migration.up {
+        sqlx::query(stmt)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("迁移 v7 执行失败: {stmt}"))?;
+    }
+
+    // 任务数据范围：只能从属主的组织归属推导，用户没有组织时保持空串。
+    backfill_task_org(&mut tx).await?;
+
+    backfill_audit_chain_sqlite(&mut tx).await?;
+
+    record_version(&mut tx, migration).await?;
+    tx.commit().await?;
+    tracing::info!(
+        "[DB] 已应用迁移 v{}: {}",
+        migration.version,
+        migration.description
+    );
+    Ok(())
+}
+
+/// 把任务的 `org_id` 从属主用户的组织归属回填（仅补空值）。
+///
+/// 独立成函数便于单测直接验证回填 SQL，而不必伪造“旧库已有 org 列”的中间态。
+async fn backfill_task_org(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "UPDATE tasks SET org_id = COALESCE(\
+            (SELECT u.org_id FROM users u WHERE u.id = tasks.user_id), '') \
+         WHERE org_id = ''",
+    )
+    .execute(&mut *conn)
+    .await
+    .context("迁移 v7 回填任务组织失败")?;
+    Ok(())
+}
+
+/// 把旧审计行按时间顺序补进哈希链（SQLite）。已具备链字段的行不重复处理。
+async fn backfill_audit_chain_sqlite(tx: &mut Transaction<'_, sqlx::Sqlite>) -> Result<()> {
+    use fg_contracts::audit_chain::{next_link, AuditLink};
+
+    let rows = sqlx::query_as::<_, AuditBackfillRow>(
+        "SELECT id, occurred_at_ms, user_id, username, action, resource, detail, ip, result \
+         FROM audit_logs ORDER BY occurred_at_ms ASC, id ASC",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .context("v7 回填审计链：读取旧审计失败")?;
+
+    let mut prev: Option<AuditLink> = None;
+    for (seq, row) in rows.into_iter().enumerate() {
+        let seq = seq as u64;
+        let link = next_link(prev.as_ref(), seq, row.occurred_at_ms, &row.payload());
+        sqlx::query(
+            "UPDATE audit_logs SET seq = ?, prev_hash = ?, hash = ?, entry_digest = ? WHERE id = ?",
+        )
+        .bind(link.seq as i64)
+        .bind(&link.prev_hash)
+        .bind(&link.hash)
+        .bind(&link.entry_digest)
+        .bind(&row.id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("v7 回填审计链：更新 {} 失败", row.id))?;
+        prev = Some(link);
+    }
+    Ok(())
+}
+
 /// 读取表结构判断列是否存在；表不存在时 `PRAGMA table_info` 返回空集。
 async fn table_has_column(conn: &mut SqliteConnection, table: &str, column: &str) -> Result<bool> {
     use sqlx::Row;
@@ -509,6 +752,363 @@ async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool> {
     Ok(row.is_some())
 }
 
+// ---------------------------------------------------------------- PostgreSQL
+//
+// 中心版的结构演进与 SQLite 版本表共用版本号语义，但实现方式不同：
+// - 新库直接按 v5 结构一次建全（`CREATE TABLE IF NOT EXISTS` 幂等）；
+// - 已有库通过 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补齐后补列；
+// - 版本日志补齐到最新，`migrations()` / `LATEST_VERSION` 在两种后端一致。
+//
+// 时间列仍存 TEXT（与 SQLite 一致），数值列用 BIGINT / DOUBLE PRECISION，
+// SQLite 的 BOOLEAN 列（use_gpu / has_history）在 PG 侧同样用 BIGINT 保存 0/1，
+// 使两种后端的绑定值与 `models::TaskRow` 完全一致。
+//
+// 注意：fg-store 的 PG 迁移是 tasks/检测表结构的唯一事实源。不要让其他模块
+// （如 `fg-infra::postgres::ensure_schema`）在同一数据库上另行建表，否则
+// `IF NOT EXISTS` 会保留先建的类型定义，导致绑定类型不匹配。
+
+/// PostgreSQL 结构（v5）与索引；幂等执行。
+#[cfg(feature = "postgres")]
+static PG_SCHEMA: &[&str] = &[
+    r#"CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT,
+        org_id TEXT NOT NULL DEFAULT '',
+        roles TEXT NOT NULL DEFAULT 'system_admin'
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS detection_models (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        name TEXT NOT NULL,
+        format TEXT NOT NULL,
+        input_types TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        label_config TEXT,
+        default_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.25,
+        class_names TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        name TEXT NOT NULL,
+        task_type TEXT NOT NULL,
+        input_types TEXT NOT NULL,
+        source_path TEXT NOT NULL DEFAULT '',
+        source_type TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        progress BIGINT NOT NULL DEFAULT 0,
+        error_msg TEXT NOT NULL DEFAULT '',
+        detection_config TEXT NOT NULL DEFAULT '{}',
+        use_gpu BIGINT NOT NULL DEFAULT 0,
+        has_history BIGINT NOT NULL DEFAULT 0,
+        cumulative_running_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        session_start_time TEXT,
+        resolution_width BIGINT,
+        resolution_height BIGINT,
+        first_session_start_time TEXT,
+        session_count BIGINT NOT NULL DEFAULT 0,
+        config_version BIGINT NOT NULL DEFAULT 0,
+        org_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        session_id TEXT NOT NULL DEFAULT '',
+        session_owner TEXT NOT NULL DEFAULT '',
+        created_at TEXT,
+        updated_at TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS task_models (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        model_id TEXT NOT NULL REFERENCES detection_models(id),
+        weight DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+        per_class_thresholds TEXT NOT NULL DEFAULT '{}',
+        enabled_classes TEXT NOT NULL DEFAULT '[]',
+        order_index BIGINT NOT NULL DEFAULT 0,
+        created_at TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS detection_records (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        class_name TEXT NOT NULL,
+        confidence DOUBLE PRECISION NOT NULL,
+        box TEXT NOT NULL DEFAULT '[]',
+        detected_at TEXT,
+        abs_ms BIGINT,
+        media_pts_ms BIGINT,
+        model_id TEXT NOT NULL DEFAULT '',
+        model_version TEXT NOT NULL DEFAULT '',
+        modality TEXT NOT NULL DEFAULT '',
+        backend TEXT NOT NULL DEFAULT '',
+        output_kind TEXT NOT NULL DEFAULT 'bbox'
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS detection_events (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        track_id BIGINT NOT NULL,
+        event_type TEXT NOT NULL,
+        class_name TEXT NOT NULL,
+        confidence DOUBLE PRECISION NOT NULL,
+        box TEXT NOT NULL DEFAULT '[]',
+        entered_at TEXT,
+        left_at TEXT,
+        duration_ms BIGINT NOT NULL DEFAULT 0,
+        max_confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        avg_confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        update_count BIGINT NOT NULL DEFAULT 0,
+        model_id TEXT NOT NULL DEFAULT '',
+        model_version TEXT NOT NULL DEFAULT '',
+        modality TEXT NOT NULL DEFAULT '',
+        backend TEXT NOT NULL DEFAULT '',
+        output_kind TEXT NOT NULL DEFAULT 'bbox',
+        models TEXT NOT NULL DEFAULT ''
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS results (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+        result_path TEXT NOT NULL DEFAULT '',
+        detections TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        occurred_at_ms BIGINT NOT NULL,
+        user_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        action TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT 'success',
+        seq BIGINT NOT NULL DEFAULT 0,
+        prev_hash TEXT NOT NULL DEFAULT '',
+        hash TEXT NOT NULL DEFAULT '',
+        entry_digest TEXT NOT NULL DEFAULT ''
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS organizations (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        parent_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS audit_chain_anchors (
+        id BIGSERIAL PRIMARY KEY,
+        seq BIGINT NOT NULL,
+        hash TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS rule_definitions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled BIGINT NOT NULL DEFAULT 1,
+        config_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS alerts (
+        id TEXT PRIMARY KEY,
+        dedupe_key TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        updated_at_ms BIGINT NOT NULL,
+        escalation_level BIGINT NOT NULL DEFAULT 0,
+        hit_count BIGINT NOT NULL DEFAULT 1,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        acked_by TEXT NOT NULL DEFAULT '',
+        resolved_at_ms BIGINT NOT NULL DEFAULT 0
+    )"#,
+    // 旧库补列（与 SQLite v3/v4/v5 增量对齐），全部幂等。
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS detection_config TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS use_gpu BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS has_history BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS cumulative_running_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_start_time TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resolution_width BIGINT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resolution_height BIGINT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS first_session_start_time TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_count BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS config_version BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_owner TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS roles TEXT NOT NULL DEFAULT 'system_admin'",
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS seq BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS hash TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS entry_digest TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_records ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_records ADD COLUMN IF NOT EXISTS model_version TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_records ADD COLUMN IF NOT EXISTS modality TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_records ADD COLUMN IF NOT EXISTS backend TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_records ADD COLUMN IF NOT EXISTS output_kind TEXT NOT NULL DEFAULT 'bbox'",
+    "ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS model_version TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS modality TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS backend TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS output_kind TEXT NOT NULL DEFAULT 'bbox'",
+    "ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS models TEXT NOT NULL DEFAULT ''",
+    // 索引与 SQLite 基线一致。
+    "CREATE INDEX IF NOT EXISTS ix_users_username ON users(username)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_models_user_id ON detection_models(user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_user_id ON tasks(user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_task_models_task_id ON task_models(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_task_models_model_id ON task_models(model_id)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_task_id ON detection_records(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_detected_at ON detection_records(detected_at)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_media_pts ON detection_records(media_pts_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_task_abs ON detection_records(task_id, abs_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_task_detected ON detection_records(task_id, detected_at)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_events_task_id ON detection_events(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_events_entered_at ON detection_events(entered_at)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_events_task_entered ON detection_events(task_id, entered_at)",
+    "CREATE INDEX IF NOT EXISTS ix_audit_logs_occurred_at ON audit_logs(occurred_at_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_audit_logs_seq ON audit_logs(seq)",
+    "CREATE INDEX IF NOT EXISTS ix_audit_chain_anchors_seq ON audit_chain_anchors(seq)",
+    "CREATE INDEX IF NOT EXISTS ix_organizations_parent ON organizations(parent_id)",
+    "CREATE INDEX IF NOT EXISTS ix_organizations_tenant ON organizations(tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_org_id ON tasks(org_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_tenant_id ON tasks(tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_session_owner ON tasks(session_owner)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_task_created ON alerts(task_id, created_at_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_status ON alerts(status)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_rule_id ON alerts(rule_id)",
+    "CREATE INDEX IF NOT EXISTS ix_rule_definitions_enabled ON rule_definitions(enabled)",
+];
+
+/// PostgreSQL 迁移入口：建结构并把版本日志补齐到最新。
+///
+/// 与 SQLite 的差异：PG 新库直接落 v5 结构（无 v3 整表重建需求），随后把
+/// v1..=LATEST_VERSION 的版本行补齐；已有库重复执行只做幂等 `CREATE/ALTER`。
+#[cfg(feature = "postgres")]
+pub async fn run_migrations_pg(pool: &sqlx::PgPool) -> Result<SchemaStatus> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version BIGINT PRIMARY KEY,
+            applied_at TEXT NOT NULL,
+            description TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await
+    .context("创建 schema_migrations 失败")?;
+
+    for stmt in PG_SCHEMA {
+        sqlx::query(stmt)
+            .execute(pool)
+            .await
+            .with_context(|| format!("PostgreSQL 建表/建索引失败: {stmt}"))?;
+    }
+
+    // v7 回填：旧库的组织归属与审计哈希链。全部幂等，可重复执行。
+    sqlx::query(
+        "UPDATE tasks SET org_id = COALESCE(\
+            (SELECT u.org_id FROM users u WHERE u.id = tasks.user_id), '') \
+         WHERE org_id = ''",
+    )
+    .execute(pool)
+    .await
+    .context("PostgreSQL v7 回填任务组织失败")?;
+    backfill_audit_chain_pg(pool).await?;
+
+    let applied = load_applied_pg(pool).await?;
+    let current = applied.last().map(|m| m.version).unwrap_or(0);
+    let now = fg_domain::time::fmt_db(fg_domain::time::now_beijing());
+    for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
+        sqlx::query(
+            "INSERT INTO schema_migrations (version, applied_at, description) VALUES ($1, $2, $3) \
+             ON CONFLICT (version) DO NOTHING",
+        )
+        .bind(migration.version)
+        .bind(&now)
+        .bind(migration.description)
+        .execute(pool)
+        .await
+        .with_context(|| format!("记录迁移 v{} 失败", migration.version))?;
+    }
+    Ok(build_status(load_applied_pg(pool).await?))
+}
+
+#[cfg(feature = "postgres")]
+async fn load_applied_pg(pool: &sqlx::PgPool) -> Result<Vec<AppliedMigration>> {
+    Ok(sqlx::query_as::<_, AppliedMigration>(
+        "SELECT version, applied_at, description FROM schema_migrations ORDER BY version ASC",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+/// 把旧审计行补进哈希链（PostgreSQL）。
+///
+/// 用事务级 advisory lock 串行化回填，避免多副本同时启动时重复计算同一条链。
+#[cfg(feature = "postgres")]
+async fn backfill_audit_chain_pg(pool: &sqlx::PgPool) -> Result<()> {
+    use fg_contracts::audit_chain::{next_link, AuditLink};
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(?)")
+        .bind(AUDIT_CHAIN_LOCK)
+        .execute(&mut *tx)
+        .await
+        .context("v7 回填审计链：加锁失败")?;
+
+    let last: Option<(i64, String)> = sqlx::query_as(
+        "SELECT seq, hash FROM audit_logs WHERE hash <> '' ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .context("v7 回填审计链：读取链尾失败")?;
+
+    let rows = sqlx::query_as::<_, AuditBackfillRow>(
+        "SELECT id, occurred_at_ms, user_id, username, action, resource, detail, ip, result \
+         FROM audit_logs WHERE hash = '' ORDER BY occurred_at_ms ASC, id ASC",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .context("v7 回填审计链：读取旧审计失败")?;
+
+    let mut prev = last.map(|(seq, hash)| AuditLink {
+        seq: seq.max(0) as u64,
+        prev_hash: String::new(),
+        hash,
+        entry_digest: String::new(),
+        occurred_at_ms: 0,
+    });
+    let start_seq = prev.as_ref().map(|link| link.seq + 1).unwrap_or(0);
+    for (offset, row) in rows.into_iter().enumerate() {
+        let seq = start_seq + offset as u64;
+        let link = next_link(prev.as_ref(), seq, row.occurred_at_ms, &row.payload());
+        sqlx::query(
+            "UPDATE audit_logs SET seq = $1, prev_hash = $2, hash = $3, entry_digest = $4 WHERE id = $5",
+        )
+        .bind(link.seq as i64)
+        .bind(&link.prev_hash)
+        .bind(&link.hash)
+        .bind(&link.entry_digest)
+        .bind(&row.id)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("v7 回填审计链：更新 {} 失败", row.id))?;
+        prev = Some(link);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 审计链追加/回填共用的 advisory lock key（事务级）。
+#[cfg(feature = "postgres")]
+pub(crate) const AUDIT_CHAIN_LOCK: i64 = 0x4647_4155_4449_5401u64 as i64;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,11 +1160,22 @@ mod tests {
         assert_eq!(status.latest_version, LATEST_VERSION);
         assert_eq!(
             status.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4, 5]
+            vec![1, 2, 3, 4, 5, 6, 7]
         );
         assert!(column_exists(&pool, "tasks", "config_version").await);
+        assert!(column_exists(&pool, "tasks", "org_id").await);
+        assert!(column_exists(&pool, "tasks", "session_owner").await);
+        assert!(column_exists(&pool, "users", "roles").await);
+        assert!(column_exists(&pool, "audit_logs", "seq").await);
+        assert!(column_exists(&pool, "audit_logs", "hash").await);
+        assert!(index_exists(&pool, "ix_tasks_org_id").await);
+        assert!(index_exists(&pool, "ix_audit_logs_seq").await);
+        assert!(table_exists(&pool, "organizations").await.unwrap());
+        assert!(table_exists(&pool, "audit_chain_anchors").await.unwrap());
         assert!(table_exists(&pool, "schema_migrations").await.unwrap());
         assert!(table_exists(&pool, "audit_logs").await.unwrap());
+        assert!(table_exists(&pool, "rule_definitions").await.unwrap());
+        assert!(table_exists(&pool, "alerts").await.unwrap());
         assert!(column_exists(&pool, "tasks", "session_count").await);
         // 全新库不应再创建遗留列，v3 直接跳过删除动作。
         assert!(!column_exists(&pool, "tasks", "model_id").await);
@@ -915,6 +1526,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v6_rules_and_alerts_roundtrip() {
+        let (_dir, pool) = temp_pool().await;
+        run_migrations(&pool).await.expect("迁移到最新");
+        assert!(table_exists(&pool, "rule_definitions").await.unwrap());
+        assert!(table_exists(&pool, "alerts").await.unwrap());
+        for index in [
+            "ix_alerts_task_created",
+            "ix_alerts_status",
+            "ix_alerts_rule_id",
+            "ix_rule_definitions_enabled",
+        ] {
+            assert!(index_exists(&pool, index).await, "v6 应创建索引 {index}");
+        }
+
+        let status = migrate_down_to(&pool, 5).await.expect("回滚 v6");
+        assert_eq!(status.current_version, 5);
+        assert!(!table_exists(&pool, "rule_definitions").await.unwrap());
+        assert!(!table_exists(&pool, "alerts").await.unwrap());
+        assert!(!index_exists(&pool, "ix_alerts_status").await);
+
+        let status = run_migrations(&pool).await.expect("重新应用 v6");
+        assert_eq!(status.current_version, LATEST_VERSION);
+        assert!(table_exists(&pool, "alerts").await.unwrap());
+    }
+
+    #[tokio::test]
     async fn repeated_runs_are_idempotent() {
         let (_dir, pool) = temp_pool().await;
         run_migrations(&pool).await.expect("首次迁移");
@@ -938,5 +1575,140 @@ mod tests {
         assert_eq!(status.current_version, 1);
         assert_eq!(status.applied.len(), 1);
         assert!(!table_exists(&pool, "audit_logs").await.unwrap());
+    }
+
+    /// 构造 v6 结构并写入旧数据：用户无组织、任务无数据范围、审计无链字段。
+    async fn v6_pool_with_legacy_rows() -> (TempDir, SqlitePool) {
+        let (dir, pool) = temp_pool().await;
+        run_migrations_to(&pool, 6).await.expect("升级到 v6");
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at) \
+             VALUES ('u1', 'alice', 'hash', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入旧用户");
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, name, task_type, input_types, source_type) \
+             VALUES ('t1', 'u1', 't1', 'stream', 'rgb', 'rtsp')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入旧任务");
+        for (id, ts) in [("a", 100), ("b", 300), ("c", 200)] {
+            sqlx::query(
+                "INSERT INTO audit_logs (id, occurred_at_ms, user_id, username, action, resource, detail, ip, result) \
+                 VALUES (?, ?, 'u1', 'alice', 'login', 'session', '', '127.0.0.1', 'success')",
+            )
+            .bind(id)
+            .bind(ts)
+            .execute(&pool)
+            .await
+            .expect("写入旧审计");
+        }
+        (dir, pool)
+    }
+
+    #[tokio::test]
+    async fn v7_migrates_legacy_rows_and_roundtrips() {
+        use fg_contracts::audit_chain::GENESIS_HASH;
+
+        let (_dir, pool) = v6_pool_with_legacy_rows().await;
+        let status = run_migrations(&pool).await.expect("升级到 v7");
+        assert_eq!(status.current_version, LATEST_VERSION);
+
+        let (org, roles): (String, String) =
+            sqlx::query_as("SELECT org_id, roles FROM users WHERE id = 'u1'")
+                .fetch_one(&pool)
+                .await
+                .expect("读取用户回填");
+        assert_eq!(org, "", "无组织的旧用户回填为空");
+        assert_eq!(roles, "system_admin", "旧用户默认系统管理员，避免锁死");
+
+        let (task_org, tenant, session_id, owner): (String, String, String, String) =
+            sqlx::query_as(
+                "SELECT org_id, tenant_id, session_id, session_owner FROM tasks WHERE id = 't1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("读取任务回填");
+        assert_eq!(task_org, "");
+        assert_eq!(tenant, "");
+        assert_eq!(session_id, "");
+        assert_eq!(owner, "");
+
+        // 审计链按 occurred_at_ms, id 排序回填：a(100) → c(200) → b(300)。
+        let rows: Vec<(String, i64, String, String, String)> = sqlx::query_as(
+            "SELECT id, seq, prev_hash, hash, entry_digest FROM audit_logs ORDER BY seq ASC",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("读取回填审计");
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            vec!["a", "c", "b"]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.1).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(rows[0].2, GENESIS_HASH);
+        assert!(rows.iter().all(|row| row.3.len() == 64));
+        assert!(rows.iter().all(|row| row.4.len() == 64));
+        assert!(crate::audit::AuditRepository::new(pool.clone())
+            .verify_chain(None)
+            .await
+            .expect("验证回填链")
+            .is_empty());
+
+        // 回滚 v7：列、表、索引全部移除。
+        let status = migrate_down_to(&pool, 6).await.expect("回滚 v7");
+        assert_eq!(status.current_version, 6);
+        assert!(!column_exists(&pool, "users", "org_id").await);
+        assert!(!column_exists(&pool, "tasks", "session_owner").await);
+        assert!(!column_exists(&pool, "audit_logs", "hash").await);
+        assert!(!table_exists(&pool, "organizations").await.unwrap());
+        assert!(!table_exists(&pool, "audit_chain_anchors").await.unwrap());
+        assert!(!index_exists(&pool, "ix_tasks_org_id").await);
+
+        // 重新升级后结构恢复。
+        let status = run_migrations(&pool).await.expect("重新应用 v7");
+        assert_eq!(status.current_version, LATEST_VERSION);
+        assert!(table_exists(&pool, "organizations").await.unwrap());
+        assert!(column_exists(&pool, "audit_logs", "entry_digest").await);
+    }
+
+    #[tokio::test]
+    async fn v7_task_org_backfill_follows_user_org() {
+        let (_dir, pool) = temp_pool().await;
+        run_migrations(&pool).await.expect("迁移到最新");
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at) \
+             VALUES ('u1', 'alice', 'hash', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入用户");
+        sqlx::query("UPDATE users SET org_id = 'org-x' WHERE id = 'u1'")
+            .execute(&pool)
+            .await
+            .expect("设置用户组织");
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, name, task_type, input_types, source_type) \
+             VALUES ('t1', 'u1', 't1', 'stream', 'rgb', 'rtsp')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入任务");
+
+        let mut conn = pool.acquire().await.expect("获取连接");
+        backfill_task_org(&mut conn).await.expect("回填任务组织");
+        drop(conn);
+
+        let org: String = sqlx::query_scalar("SELECT org_id FROM tasks WHERE id = 't1'")
+            .fetch_one(&pool)
+            .await
+            .expect("读取任务组织");
+        assert_eq!(org, "org-x", "任务组织必须继承属主用户");
     }
 }

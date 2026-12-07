@@ -1,5 +1,6 @@
 //! 流任务会话：采集 → 标注 → HLS 编码 / 原始录制 / 推理 → 事件推送。
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -10,8 +11,11 @@ use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
 use uuid::Uuid;
 
+use crate::alerts::{Alert, AlertAction, AlertConfig, AlertFilter, AlertManager, AlertStatus};
 use crate::engine::{DetectionInsert, Engine, RecordJob, TrackInsert};
 use crate::plans::{build_plans, version_changed, RunPlans, RunProvenance};
+use crate::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, SnapshotTarget};
+use fg_contracts::events::Severity;
 use fg_domain::candidate::AlignmentConfig;
 use fg_domain::time::{epoch_ms_to_beijing_naive, now_epoch_ms};
 use fg_infer::alignment::frames_within_skew;
@@ -20,10 +24,19 @@ use fg_infer::fusion::{FusionEngine, ModelDetection};
 use fg_infer::tracking::{TrackEvent, TrackedDetection, Tracker};
 use fg_media::annotate::{draw_detections, AnnotationBox};
 use fg_media::ffmpeg::{AnnotatedHlsWriter, Capture, CapturedFrame, RawHlsRecorder};
-use fg_store::repo::TaskRepository;
+use fg_store::repo::{AlertRecord, AlertRepository, RuleRepository, TaskRepository};
 
 /// 配置版本轮询周期：变更后最迟 5 秒生效，不触碰 FFmpeg/HLS 与检测缓冲。
 const HOT_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 规则热加载周期：即使配置版本没变也定期重读，覆盖直接改库/多实例写入。
+const RULE_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 告警升级/自动解决扫描周期。
+const ALERT_TICK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// 目标消失后自动解决告警的默认阈值（秒）；`ALERT_AUTO_RESOLVE_SECS` 可覆盖。
+const DEFAULT_ALERT_AUTO_RESOLVE_SECS: i64 = 60;
 
 /// 双光对齐策略：默认 500ms 与原硬编码一致；环境变量供不同采样率/模态调整。
 fn alignment_from_env() -> AlignmentConfig {
@@ -42,6 +55,48 @@ fn alignment_from_env() -> AlignmentConfig {
 /// 模型运行配置已迁到 `fg-domain`；保留 `crate::engine::stream::ModelPlan` 路径。
 pub use fg_domain::ModelPlan;
 
+/// 观看/证据双通道地址。
+///
+/// - 观看：原始流（`stream_rgb.m3u8`），前端按 WS 元数据叠框；
+/// - 证据：烧框流（`stream_annotated.m3u8`），只用于录像/回放/导出。
+///
+/// 原始通道被显式关闭或启动失败时 `watch` 回退到烧框流，
+/// 保证播放器不会因为缺少原始分片而黑屏（此时前端应关闭叠框，见 `watch_mode`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamUrls {
+    watch: String,
+    annotated: String,
+    watch_is_raw: bool,
+}
+
+fn stream_urls(task_id: &str, watch_raw: bool) -> StreamUrls {
+    let annotated = format!("/storage/{task_id}/stream_annotated.m3u8");
+    let watch = if watch_raw {
+        format!("/storage/{task_id}/stream_rgb.m3u8")
+    } else {
+        annotated.clone()
+    };
+    StreamUrls {
+        watch,
+        annotated,
+        watch_is_raw: watch_raw,
+    }
+}
+
+/// 原始（观看）通道开关。
+///
+/// `RECORD_RAW_HLS` 显式设置时以其为准；未设置时视频流任务**默认开启**：
+/// 实时观看改走原始流 + 前端叠框，烧框流只承担证据，不再作为实时播放源。
+fn resolve_record_raw_hls(value: Option<&str>) -> bool {
+    match value {
+        Some(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        None => true,
+    }
+}
+
 pub struct StreamSession {
     pub task_id: String,
     stop: Arc<AtomicBool>,
@@ -50,6 +105,8 @@ pub struct StreamSession {
     latest_dets: Mutex<Vec<AnnotationBox>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     bus_topic: String,
+    /// 观看（原始流）/证据（烧框流）地址矩阵，随 `running` 状态下发。
+    urls: StreamUrls,
     engine: Arc<Engine>,
     /// 当前推理计划快照：检测循环与热加载 watcher 共享，交换时整体替换 `Arc`。
     run_plans: Arc<RwLock<Arc<RunPlans>>>,
@@ -123,6 +180,10 @@ impl StreamSession {
         let width = engine.cfg.stream_frame_width as usize;
         let height = engine.cfg.stream_frame_height as usize;
 
+        // 观看通道默认开启原始流；显式 RECORD_RAW_HLS=0/false 时才回到“只录烧框流”的旧行为。
+        let record_raw = resolve_record_raw_hls(std::env::var("RECORD_RAW_HLS").ok().as_deref());
+        let mut raw_started = false;
+
         let mut channels = Vec::new();
         for (idx, source) in sources.iter().enumerate() {
             let raw_channel = if idx == 0 { "rgb" } else { "ir" };
@@ -146,7 +207,7 @@ impl StreamSession {
                 });
             }
 
-            let raw = if engine.cfg.record_raw_hls {
+            let raw = if record_raw {
                 match RawHlsRecorder::start(
                     &crate::media_config(&engine.cfg),
                     source,
@@ -155,7 +216,14 @@ impl StreamSession {
                     resume,
                     Some(retention_hours),
                 ) {
-                    Ok(recorder) => Some(Arc::new(recorder)),
+                    Ok(recorder) => {
+                        // 只要第一路（RGB）原始通道可用，观看就走原始流；
+                        // IR 原始流仅供双光切换，缺一路不影响主画面。
+                        if idx == 0 {
+                            raw_started = true;
+                        }
+                        Some(Arc::new(recorder))
+                    }
                     Err(err) => {
                         tracing::warn!("[Stream] 原始录制启动失败: {err}");
                         None
@@ -197,8 +265,10 @@ impl StreamSession {
 
         let initial = Arc::new(run_plans);
         let config_version = initial.config_version;
+        let urls = stream_urls(&task_id, raw_started);
         let session = Arc::new(Self {
             bus_topic: format!("detections:{task_id}"),
+            urls,
             task_id: task_id.clone(),
             stop: Arc::new(AtomicBool::new(false)),
             channels,
@@ -253,7 +323,7 @@ impl StreamSession {
         let shared = self.run_plans.clone();
         let stop = self.stop.clone();
         tokio_handle.spawn(async move {
-            let repo = TaskRepository::new(engine.pool.clone());
+            let repo = TaskRepository::from_database(engine.pool.clone());
             let mut last_version = initial_version;
             let mut ticker = tokio::time::interval(HOT_RELOAD_INTERVAL);
             // 推理线程繁忙时不要补发错过的 tick，否则会连续查库。
@@ -398,6 +468,33 @@ impl StreamSession {
         let mut last_track_log = Instant::now();
         let track_log_interval = Duration::from_secs(30);
 
+        // 规则与告警状态按会话独立：求值、去抖、升级都在检测线程内同步完成，
+        // 只有持久化与对外发布走 tokio，避免阻塞采集/推理。
+        let mut rule_engine = RuleEngine::new(Vec::new());
+        let mut alert_manager = AlertManager::new(AlertConfig::default());
+        // 目标首次出现时间：Enter 事件是权威来源，会话内 map 兜底跨帧保持。
+        let mut first_seen: HashMap<u32, i64> = HashMap::new();
+        let alert_tenant = self.alert_tenant();
+        let auto_resolve_ms = alert_auto_resolve_ms();
+        let mut last_rule_load = Instant::now();
+        let mut last_rules_version = initial.config_version;
+        let mut last_alert_tick = Instant::now();
+        // 初始规则加载失败不影响检测与录像，只是暂时没有告警。
+        match load_enabled_rules(&self.engine) {
+            Ok(rules) => {
+                tracing::info!(
+                    "[Alert] task={} 已加载规则 {} 条",
+                    self.task_id,
+                    rules.len()
+                );
+                rule_engine.set_rules(rules);
+            }
+            Err(err) => tracing::warn!(
+                "[Alert] task={} 规则加载失败，告警暂不可用: {err:#}",
+                self.task_id
+            ),
+        }
+
         while !self.stop.load(Ordering::Relaxed) {
             let Some(frame) = self.latest_frames[0].take_blocking(&self.stop) else {
                 if self.stop.load(Ordering::Relaxed) {
@@ -431,7 +528,32 @@ impl StreamSession {
                     provenance.models
                 );
             }
+            let observed_config_version = snapshot.config_version;
             drop(snapshot);
+
+            // 规则热加载：30s 周期或配置版本变化时重读；失败保留旧规则。
+            if last_rule_load.elapsed() >= RULE_RELOAD_INTERVAL
+                || observed_config_version != last_rules_version
+            {
+                match load_enabled_rules(&self.engine) {
+                    Ok(rules) => {
+                        let count = rules.len();
+                        rule_engine.set_rules(rules);
+                        tracing::info!(
+                            "[Alert] task={} 规则已重载 count={count} version={observed_config_version}",
+                            self.task_id
+                        );
+                    }
+                    Err(err) => tracing::warn!(
+                        "[Alert] task={} 规则重载失败，沿用旧规则: {err:#}",
+                        self.task_id
+                    ),
+                }
+                // 失败也推进版本/计时：否则每帧都会重试并阻塞检测线程，
+                // 数据库不可用时表现为画面卡顿。下一次重试由 30s 周期兜底。
+                last_rules_version = observed_config_version;
+                last_rule_load = Instant::now();
+            }
 
             // IR 只在时间窗内才参与双光推理：陈旧帧会让框落在错误的位置。
             let ir_frame = if self.latest_frames.len() > 1 {
@@ -577,8 +699,66 @@ impl StreamSession {
             }
             // 未确认候选不进画面也不进事件：它们只出现一帧，画出来就是"框有、列表没有"。
             // 确认发生在第二次命中，最多晚一帧（15fps 下 67ms）。
-            let confirmed = tracker.confirmed_ids();
+            let confirmed: HashSet<u32> = tracker.confirmed_ids().into_iter().collect();
             tracked.retain(|t| confirmed.contains(&t.track_id));
+
+            // 目标首次出现时间：Enter 是权威来源；每帧按活跃集合清理，
+            // 避免长时间运行后会话内 map 只增不减。
+            for event in &track_events {
+                if let TrackEvent::Enter(track) = event {
+                    first_seen.insert(track.id, track.entered_at_ms);
+                }
+            }
+            first_seen.retain(|id, _| confirmed.contains(id));
+
+            // 规则求值：只对确认后的当前目标建快照，命中进入告警闭环。
+            if !rule_engine.rules().is_empty() {
+                let snapshot = build_snapshot(&self.task_id, abs_ms, &tracked, &first_seen);
+                for hit in rule_engine.evaluate(&snapshot) {
+                    match alert_manager.ingest(&hit, abs_ms) {
+                        AlertAction::Created(alert) | AlertAction::Escalated(alert) => {
+                            self.publish_alert(&alert, &alert_tenant);
+                            self.persist_alert_async(&alert);
+                        }
+                        // 去重合并只更新内存，避免高频写库；升级时整体覆盖即可。
+                        AlertAction::Merged(_) => {}
+                    }
+                }
+            }
+
+            // 每 10s 升级未处理告警，并把“目标已消失超过 N 秒”的告警自动解决。
+            if last_alert_tick.elapsed() >= ALERT_TICK_INTERVAL {
+                last_alert_tick = Instant::now();
+                for action in alert_manager.escalate(abs_ms) {
+                    let alert = action.into_alert();
+                    self.publish_alert(&alert, &alert_tenant);
+                    self.persist_alert_async(&alert);
+                }
+                for open in alert_manager.list(&AlertFilter::default()) {
+                    if open.status == AlertStatus::Resolved {
+                        continue;
+                    }
+                    let absent_ms = abs_ms.saturating_sub(open.updated_at_ms);
+                    if absent_ms < auto_resolve_ms {
+                        continue;
+                    }
+                    match alert_manager.resolve_with_reason(
+                        &open.id,
+                        &format!("目标已消失 {}s", absent_ms / 1000),
+                        abs_ms,
+                    ) {
+                        Ok(resolved) => {
+                            self.publish_alert(&resolved, &alert_tenant);
+                            self.persist_alert_async(&resolved);
+                        }
+                        Err(err) => tracing::warn!(
+                            "[Alert] task={} 自动解决失败 id={}: {err}",
+                            self.task_id,
+                            open.id
+                        ),
+                    }
+                }
+            }
 
             if last_stats_at.elapsed() >= stats_interval {
                 self.emit_track_stats(&provenance, &tracker, abs_ms);
@@ -658,6 +838,14 @@ impl StreamSession {
             })
             .collect();
 
+        // 框的坐标系是采集管线分辨率（未必等于原始流分辨率，RTSP 原始流多为 -c copy），
+        // 前端按这两个值把框缩放到实际视频尺寸，避免分辨率不同时叠框偏移。
+        let (frame_width, frame_height) = self
+            .channels
+            .first()
+            .map(|c| (c.display_width, c.display_height))
+            .unwrap_or((0, 0));
+
         self.engine.bus.publish(
             &self.bus_topic,
             serde_json::json!({
@@ -665,6 +853,11 @@ impl StreamSession {
                 "batch": [{
                     "timestamp": media_pts_ms as f64 / 1000.0,
                     "timestamp_ms": abs_ms,
+                    // 与画面同一媒体时间线：前端用 media_pts_ms 对齐，frame_pts_ms 保留原始帧 PTS。
+                    "media_pts_ms": media_pts_ms,
+                    "frame_pts_ms": media_pts_ms,
+                    "frame_width": frame_width,
+                    "frame_height": frame_height,
                     "wall_clock": now_epoch_ms() as f64 / 1000.0,
                     "boxes": boxes,
                     "is_history": false,
@@ -826,6 +1019,48 @@ impl StreamSession {
         }
     }
 
+    /// 告警对外的租户标识。
+    ///
+    /// 当前用任务属主 `user_id` 代理 `org_id`：组织树（M5-03）落地后改为任务的
+    /// `org_id`，主题名 `alert.{tenant}` 的契约不变。
+    fn alert_tenant(&self) -> String {
+        let repo = TaskRepository::from_database(self.engine.pool.clone());
+        self.engine
+            .tokio
+            .block_on(repo.owner_id(&self.task_id))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.task_id.clone())
+    }
+
+    /// 发布告警：类型化 `TaskAlertEvent` 到 `alert.{tenant}`，
+    /// 并在 `detections:{task}` 上追加一条 WS 兼容消息（前端可忽略）。
+    fn publish_alert(&self, alert: &Alert, tenant: &str) {
+        let event = crate::alerts::to_task_alert_event(alert, tenant);
+        let Ok(value) = serde_json::to_value(&event) else {
+            tracing::warn!("[Alert] 告警事件序列化失败 alert={}", alert.id);
+            return;
+        };
+        self.engine
+            .bus
+            .publish(&fg_contracts::events::topics::alert(tenant), value.clone());
+        self.engine.bus.publish(
+            &self.bus_topic,
+            serde_json::json!({ "type": "alert", "alert": value }),
+        );
+    }
+
+    /// 异步持久化告警，不阻塞检测线程；失败只告警不影响主链路。
+    fn persist_alert_async(&self, alert: &Alert) {
+        let record = alert_record(alert);
+        let repo = AlertRepository::from_database(self.engine.pool.clone());
+        self.engine.tokio.spawn(async move {
+            if let Err(err) = repo.upsert(&record).await {
+                tracing::warn!("[Alert] 持久化失败 id={}: {err}", record.id);
+            }
+        });
+    }
+
     pub fn publish_status(&self, status: &str, message: &str) {
         let mut payload = serde_json::json!({
             "type": status,
@@ -834,10 +1069,29 @@ impl StreamSession {
             "server_time": now_epoch_ms(),
         });
         if status == "running" {
-            payload["hls_url"] =
-                serde_json::json!(format!("/storage/{}/stream_annotated.m3u8", self.task_id));
+            // 旧字段 `hls_url` 指向观看流（原始流优先），新增 `annotated_hls_url` 给证据/回放。
+            // `watch_mode` 让前端判断是否需要自己叠框（raw）还是画面已烧框（annotated）。
+            payload["hls_url"] = serde_json::json!(self.urls.watch.clone());
+            payload["annotated_hls_url"] = serde_json::json!(self.urls.annotated.clone());
+            payload["watch_mode"] = serde_json::json!(if self.urls.watch_is_raw {
+                "raw"
+            } else {
+                "annotated"
+            });
             payload["webrtc_url"] = serde_json::json!("");
         }
+        // 同时写入进程内状态快照：页面晚于任务启动时，WS 热启动消息从这里取
+        // 准确的观看/证据地址，而不是猜测通道文件名。
+        self.engine.bus.set_status(
+            &self.task_id,
+            serde_json::json!({
+                "status": status,
+                "message": message,
+                "hls_url": if status == "running" { payload.get("hls_url").cloned() } else { None },
+                "annotated_hls_url": if status == "running" { payload.get("annotated_hls_url").cloned() } else { None },
+                "watch_mode": if status == "running" { payload.get("watch_mode").cloned() } else { None },
+            }),
+        );
         self.engine.bus.publish(&self.bus_topic, payload);
     }
 
@@ -890,6 +1144,104 @@ impl Drop for StreamSession {
             crate::metrics::dec_active_streams();
         }
     }
+}
+
+/// 从存储加载启用规则；单条 JSON 损坏只跳过该条，不影响其余规则。
+///
+/// 检测线程是普通 std 线程，不在 tokio 异步上下文中，可以安全 `block_on`；
+/// 查询只读单表，耗时毫秒级，最长 30 秒一次。
+fn load_enabled_rules(engine: &Engine) -> anyhow::Result<Vec<RuleDefinition>> {
+    let repo = RuleRepository::from_database(engine.pool.clone());
+    let rows = engine.tokio.block_on(repo.list(true))?;
+    let mut rules = Vec::with_capacity(rows.len());
+    for row in rows {
+        match serde_json::from_str::<RuleDefinition>(&row.config_json) {
+            Ok(mut rule) => {
+                // 列字段是权威值：config_json 可能来自旧版本或人工编辑。
+                rule.id = row.id;
+                rule.name = row.name;
+                rule.enabled = row.enabled != 0;
+                rules.push(rule);
+            }
+            Err(err) => tracing::warn!("[Alert] 规则 {} 配置解析失败，已跳过: {err}", row.id),
+        }
+    }
+    Ok(rules)
+}
+
+/// 由当前确认目标与首次出现时间构建规则快照（纯函数，便于单测）。
+fn build_snapshot(
+    task_id: &str,
+    at_ms: i64,
+    tracked: &[TrackedDetection],
+    first_seen: &HashMap<u32, i64>,
+) -> DetectionSnapshot {
+    let targets = tracked
+        .iter()
+        .map(|item| {
+            let bbox = item.detection.bbox;
+            SnapshotTarget::new(
+                item.track_id,
+                item.detection.class_name.clone(),
+                item.detection.confidence,
+                (
+                    (bbox[0] + bbox[2]) as f32 * 0.5,
+                    (bbox[1] + bbox[3]) as f32 * 0.5,
+                ),
+                first_seen.get(&item.track_id).copied().unwrap_or(at_ms),
+                at_ms,
+            )
+        })
+        .collect();
+    DetectionSnapshot::new(task_id, at_ms, targets)
+}
+
+/// 告警内存对象 → 数据库行；证据链只保存文本，不落检测框。
+fn alert_record(alert: &Alert) -> AlertRecord {
+    AlertRecord {
+        id: alert.id.clone(),
+        dedupe_key: alert.dedupe_key.clone(),
+        rule_id: alert.rule_id.clone(),
+        task_id: alert.task_id.clone(),
+        severity: severity_text(alert.severity).to_string(),
+        status: alert_status_text(alert.status).to_string(),
+        created_at_ms: alert.created_at_ms,
+        updated_at_ms: alert.updated_at_ms,
+        escalation_level: i64::from(alert.escalation_level),
+        hit_count: alert.hit_count as i64,
+        evidence_json: serde_json::to_string(&alert.evidence).unwrap_or_else(|_| "[]".into()),
+        acked_by: alert.acked_by.clone().unwrap_or_default(),
+        resolved_at_ms: alert.resolved_at_ms.unwrap_or(0),
+    }
+}
+
+/// 与 `Severity` 的 snake_case 序列化保持一致。
+fn severity_text(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Critical => "critical",
+    }
+}
+
+/// 与 `AlertStatus` 的 snake_case 序列化保持一致。
+fn alert_status_text(status: AlertStatus) -> &'static str {
+    match status {
+        AlertStatus::New => "new",
+        AlertStatus::Acked => "acked",
+        AlertStatus::Investigating => "investigating",
+        AlertStatus::Resolved => "resolved",
+    }
+}
+
+/// 目标消失多久后自动解决告警；`ALERT_AUTO_RESOLVE_SECS` 默认 60 秒。
+fn alert_auto_resolve_ms() -> i64 {
+    let secs = std::env::var("ALERT_AUTO_RESOLVE_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_ALERT_AUTO_RESOLVE_SECS);
+    secs * 1000
 }
 
 /// 把跟踪产物转成标注层输入：只在这里合并检测框与 track_id。
@@ -1013,7 +1365,115 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{advance_slot, should_fail_task};
+    use super::{
+        advance_slot, alert_record, alert_status_text, build_snapshot, resolve_record_raw_hls,
+        severity_text, should_fail_task, stream_urls,
+    };
+    use crate::alerts::{Alert, AlertStatus};
+    use fg_contracts::events::Severity;
+    use fg_domain::Detection;
+    use fg_infer::tracking::TrackedDetection;
+
+    fn tracked(
+        track_id: u32,
+        class_name: &str,
+        bbox: [i32; 4],
+        confidence: f32,
+    ) -> TrackedDetection {
+        TrackedDetection {
+            detection: Detection {
+                bbox,
+                confidence,
+                class_name: class_name.to_string(),
+            },
+            track_id,
+        }
+    }
+
+    #[test]
+    fn snapshot_uses_track_geometry_and_first_seen_map() {
+        let tracked = vec![
+            tracked(7, "fire", [0, 0, 10, 20], 0.9),
+            tracked(9, "smoke", [20, 10, 40, 50], 0.4),
+        ];
+        let mut first_seen = std::collections::HashMap::new();
+        first_seen.insert(7, 1_000);
+
+        let snapshot = build_snapshot("task-1", 5_000, &tracked, &first_seen);
+        assert_eq!(snapshot.task_id, "task-1");
+        assert_eq!(snapshot.at_ms, 5_000);
+        assert_eq!(snapshot.targets.len(), 2);
+        assert_eq!(snapshot.targets[0].track_id, 7);
+        assert_eq!(snapshot.targets[0].class_name, "fire");
+        assert_eq!(snapshot.targets[0].confidence, 0.9);
+        assert_eq!(snapshot.targets[0].bbox_center, (5.0, 10.0));
+        assert_eq!(snapshot.targets[0].first_seen_ms, 1_000);
+        assert_eq!(snapshot.targets[0].last_seen_ms, 5_000);
+        // 缺失映射时用当前时刻兜底，不会出现“首次出现晚于最后出现”。
+        assert_eq!(snapshot.targets[1].first_seen_ms, 5_000);
+        assert_eq!(snapshot.targets[1].bbox_center, (30.0, 30.0));
+    }
+
+    #[test]
+    fn empty_batch_builds_empty_snapshot() {
+        let snapshot = build_snapshot("task-1", 1_000, &[], &std::collections::HashMap::new());
+        assert!(snapshot.targets.is_empty());
+    }
+
+    #[test]
+    fn alert_record_matches_alert_fields() {
+        let alert = Alert {
+            id: "alert-1".into(),
+            dedupe_key: "r1|task-1|fire".into(),
+            rule_id: "r1".into(),
+            task_id: "task-1".into(),
+            severity: Severity::Critical,
+            status: AlertStatus::Acked,
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+            escalation_level: 1,
+            evidence: vec!["track=1 class=fire".into()],
+            acked_by: Some("alice".into()),
+            resolved_at_ms: None,
+            hit_count: 3,
+        };
+        let record = alert_record(&alert);
+        assert_eq!(record.severity, severity_text(Severity::Critical));
+        assert_eq!(record.status, alert_status_text(alert.status));
+        assert_eq!(record.escalation_level, 1);
+        assert_eq!(record.hit_count, 3);
+        assert_eq!(record.acked_by, "alice");
+        assert_eq!(record.resolved_at_ms, 0);
+        assert!(record.evidence_json.contains("track=1"));
+    }
+
+    #[test]
+    fn watch_stream_prefers_raw_and_evidence_stays_annotated() {
+        let urls = stream_urls("task-1", true);
+        assert_eq!(urls.watch, "/storage/task-1/stream_rgb.m3u8");
+        assert_eq!(urls.annotated, "/storage/task-1/stream_annotated.m3u8");
+        assert!(urls.watch_is_raw);
+    }
+
+    #[test]
+    fn watch_stream_falls_back_to_annotated_when_raw_unavailable() {
+        // 原始通道被关闭或启动失败：观看回退到烧框流，前端据此关闭叠框，避免双框。
+        let urls = stream_urls("task-2", false);
+        assert_eq!(urls.watch, "/storage/task-2/stream_annotated.m3u8");
+        assert_eq!(urls.watch, urls.annotated);
+        assert!(!urls.watch_is_raw);
+    }
+
+    #[test]
+    fn raw_channel_defaults_on_unless_explicitly_disabled() {
+        assert!(resolve_record_raw_hls(None));
+        for off in ["0", "false", "FALSE", " no ", "off"] {
+            assert!(!resolve_record_raw_hls(Some(off)), "value={off}");
+        }
+        for on in ["1", "true", "yes", "on"] {
+            assert!(resolve_record_raw_hls(Some(on)), "value={on}");
+        }
+    }
 
     #[test]
     fn failure_threshold_maps_to_fail_task() {

@@ -4,20 +4,25 @@ pub mod file_task;
 pub mod stream;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+
+use fg_media::evidence::{
+    self, EvidenceManifest, EvidencePolicy, EvidenceSegment, LifecycleAction, SegmentStat,
+};
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
-use crate::bus::EventBus;
+use crate::bus::NotificationBus;
+use crate::state::BlobBackend;
 use fg_contracts::config::Config;
 use fg_infer::runtime::InferenceRuntime;
 use fg_media::mediamtx::MediaServer;
-use fg_store::DbPool;
+use fg_store::Database;
 use stream::StreamSession;
 
 /// 一条检测记录（批量写库用）。
@@ -31,8 +36,10 @@ pub enum RecordJob {
 
 pub struct Engine {
     pub cfg: Arc<Config>,
-    pub pool: DbPool,
-    pub bus: Arc<EventBus>,
+    pub pool: Database,
+    pub bus: Arc<NotificationBus>,
+    /// 媒体 URL 生成后端（本地盘 / S3）。本轮只用于读取与 URL 签发。
+    pub blob: Arc<BlobBackend>,
     pub media: Arc<MediaServer>,
     pub runtime: Mutex<InferenceRuntime>,
     pub streams: Mutex<HashMap<String, Arc<StreamSession>>>,
@@ -55,8 +62,8 @@ pub struct Engine {
 impl Engine {
     pub fn new(
         cfg: Arc<Config>,
-        pool: DbPool,
-        bus: Arc<EventBus>,
+        pool: Database,
+        bus: Arc<NotificationBus>,
         media: Arc<MediaServer>,
         onnxruntime_dll: PathBuf,
     ) -> Arc<Self> {
@@ -64,13 +71,32 @@ impl Engine {
         let writer_pool = pool.clone();
         tokio::spawn(run_record_writer(rx, writer_pool));
 
+        // 进程启动即清理上一进程遗留的会话归属：open_database 已把异常退出的
+        // running/initializing/queued 标记为 failed，这里再清空 failed/pending
+        // 上的 stale owner，使任务可被重新执行接管（M2-05）。
+        let reconcile_pool = pool.clone();
+        let own_owner = format!("{}-{}", cfg.profile.as_str(), std::process::id());
+        tokio::spawn(async move {
+            match fg_store::repo::TaskRepository::from_database(reconcile_pool)
+                .reconcile_stale_sessions(&own_owner)
+                .await
+            {
+                Ok(0) => {}
+                Ok(count) => tracing::warn!("[Session] 已清理 {count} 个残留会话归属"),
+                Err(err) => tracing::warn!("[Session] 清理残留会话归属失败: {err}"),
+            }
+        });
+
         let slots = cfg.max_total_workers.max(1);
         let stream_slots = cfg.max_stream_tasks.max(1);
         let inference_pool_size = cfg.inference_pool_size;
+        // 对象存储后端随内核装配；S3 配置缺失时自动回退本地盘。
+        let blob = Arc::new(BlobBackend::from_env(&cfg));
         Arc::new(Self {
             cfg,
             pool,
             bus,
+            blob,
             media,
             runtime: Mutex::new(InferenceRuntime::new(onnxruntime_dll, inference_pool_size)),
             streams: Mutex::new(HashMap::new()),
@@ -212,7 +238,7 @@ impl Engine {
         let bus = self.bus.clone();
         let task_id = task_id.to_string();
         self.tokio.spawn(async move {
-            match fg_store::repo::TaskRepository::new(pool)
+            match fg_store::repo::TaskRepository::from_database(pool)
                 .owner_id(&task_id)
                 .await
             {
@@ -251,7 +277,7 @@ impl Engine {
         let db_task_id = task_id.to_string();
         let db_message = message.to_string();
         self.tokio.spawn(async move {
-            let _ = fg_store::repo::TaskRepository::new(pool)
+            let _ = fg_store::repo::TaskRepository::from_database(pool)
                 .mark_file_failed_guarded(
                     &db_task_id,
                     &db_message,
@@ -316,7 +342,7 @@ impl Engine {
     }
 
     async fn load_retentions(&self) -> HashMap<String, (f64, f64)> {
-        let rows = fg_store::repo::TaskRepository::new(self.pool.clone())
+        let rows = fg_store::repo::TaskRepository::from_database(self.pool.clone())
             .list_retentions()
             .await
             .unwrap_or_default();
@@ -332,7 +358,7 @@ impl Engine {
     async fn prune_history(&self, retentions: &HashMap<String, (f64, f64)>) -> anyhow::Result<u64> {
         let now = fg_domain::time::now_beijing();
         let mut deleted = 0u64;
-        let repo = fg_store::repo::RecordRepository::new(self.pool.clone());
+        let repo = fg_store::repo::RecordRepository::from_database(self.pool.clone());
         for (task_id, (days, _)) in retentions {
             let cutoff =
                 fg_domain::time::fmt_db(now - chrono::Duration::seconds((days * 86400.0) as i64));
@@ -358,9 +384,11 @@ impl Engine {
             return Ok(0);
         }
         let cutoff = fg_domain::time::now_epoch_ms() - (days * 86_400_000.0) as i64;
-        Ok(fg_store::audit::AuditRepository::new(self.pool.clone())
-            .purge_before(cutoff)
-            .await?)
+        Ok(
+            fg_store::audit::AuditRepository::from_database(self.pool.clone())
+                .purge_before(cutoff)
+                .await?,
+        )
     }
 
     fn enforce_storage(&self, retentions: &HashMap<String, (f64, f64)>) -> anyhow::Result<u64> {
@@ -369,9 +397,9 @@ impl Engine {
             return Ok(0);
         }
         let running: HashSet<String> = self.streams.lock().keys().cloned().collect();
-        let now = SystemTime::now();
+        let now_ms = fg_domain::time::now_epoch_ms();
 
-        let mut dirs: Vec<(PathBuf, u64, Option<SystemTime>)> = Vec::new();
+        let mut dirs: Vec<(PathBuf, u64)> = Vec::new();
         let mut total: u64 = 0;
         let Ok(entries) = std::fs::read_dir(root) else {
             return Ok(0);
@@ -381,16 +409,16 @@ impl Engine {
             if !path.is_dir() {
                 continue;
             }
-            let (size, newest) = dir_usage(&path);
+            let (size, _) = dir_usage(&path);
             total += size;
-            dirs.push((path, size, newest));
+            dirs.push((path, size));
         }
 
         let mut freed = 0u64;
         // 0) 运行中的任务：删掉“播放列表已经不再引用、且超过 5 分钟”的分片。
         //    正常情况下 FFmpeg 的 delete_segments 会自己删；这里只兜底异常中断、
         //    删除失败留下的孤儿文件。5 分钟宽限期避免和 FFmpeg 抢着删同一个文件。
-        for (path, _, _) in &dirs {
+        for (path, _) in &dirs {
             let name = match path.file_name().and_then(|n| n.to_str()) {
                 Some(name) => name.to_string(),
                 None => continue,
@@ -401,12 +429,9 @@ impl Engine {
             freed += sweep_unlisted_segments(path, Duration::from_secs(300));
         }
 
-        // 1) 已停止且超过保留期的任务目录整体删除（播放列表由 FFmpeg 自己维护窗口，
-        //    这里只动不再写入的目录，不存在与编码进程抢文件的竞态）。
-        dirs.sort_by_key(|(_, _, newest)| {
-            newest.map(|t| now.duration_since(t).unwrap_or_default())
-        });
-        for (path, size, newest) in &dirs {
+        // 1) 已停止任务：按各自保留时长调用 plan_lifecycle，只删 delete 名单。
+        //    运行中的任务跳过；分片仍在写入，不能按 mtime 判定过期。
+        for (path, _) in &dirs {
             let name = match path.file_name().and_then(|n| n.to_str()) {
                 Some(name) => name.to_string(),
                 None => continue,
@@ -414,44 +439,291 @@ impl Engine {
             if running.contains(&name) {
                 continue;
             }
-            let expired = newest
-                .map(|t| {
-                    let hours = retentions
-                        .get(&name)
-                        .map(|(_, h)| *h)
-                        .unwrap_or(self.cfg.stream_retention_hours);
-                    let retention = Duration::from_secs_f64(hours.max(0.05) * 3600.0);
-                    now.duration_since(t).unwrap_or_default() > retention
-                })
-                .unwrap_or(false);
-            if expired && std::fs::remove_dir_all(path).is_ok() {
-                freed += size;
-                total = total.saturating_sub(*size);
+            let stats = collect_segment_stats(path);
+            if stats.is_empty() {
+                continue;
+            }
+            let hours = retentions
+                .get(&name)
+                .map(|(_, hours)| *hours)
+                .unwrap_or(self.cfg.stream_retention_hours);
+            let policy = EvidencePolicy {
+                retention_hours: hours.max(0.0),
+                max_total_bytes: 0,
+            };
+            let action = plan_stopped_segments(&policy, now_ms, &stats, &[]);
+            let bytes = apply_lifecycle_action(path, &action);
+            if bytes > 0 {
+                freed += bytes;
+                total = total.saturating_sub(bytes);
+                tracing::info!(
+                    "[Storage] 任务 {name} 生命周期清理 {:.1}MB（{}）",
+                    bytes as f64 / 1_048_576.0,
+                    action.reason
+                );
             }
         }
 
-        // 2) 总量仍超配额时，从最旧的已停止任务开始删。
+        // 2) 总量仍超配额：把所有分片纳入同一次决策（运行中任务的引用受保护），
+        //    从最旧开始删；绝不整目录删除，避免误伤仍被引用的分片。
         if total > self.cfg.max_storage_bytes {
-            for (path, size, _) in &dirs {
-                if total <= self.cfg.max_storage_bytes {
-                    break;
-                }
+            let mut stats: Vec<SegmentStat> = Vec::new();
+            let mut paths: HashMap<String, PathBuf> = HashMap::new();
+            let mut active_refs: Vec<String> = Vec::new();
+            for (path, _) in &dirs {
                 let name = match path.file_name().and_then(|n| n.to_str()) {
                     Some(name) => name.to_string(),
                     None => continue,
                 };
-                if running.contains(&name) || !path.exists() {
-                    continue;
+                for mut stat in collect_segment_stats(path) {
+                    // 跨任务重名（stream_annotated100.ts）必须带任务前缀，否则
+                    // plan_lifecycle 会把手伸进别的任务目录。
+                    let key = format!("{name}/{}", stat.file);
+                    paths.insert(key.clone(), path.join(&stat.file));
+                    if running.contains(&name) {
+                        active_refs.push(key.clone());
+                    }
+                    stat.file = key;
+                    stats.push(stat);
                 }
-                if std::fs::remove_dir_all(path).is_ok() {
-                    freed += size;
-                    total = total.saturating_sub(*size);
-                    tracing::warn!("[Storage] 超出配额，已删除旧录像 {name}");
+            }
+            let policy = EvidencePolicy {
+                retention_hours: 0.0,
+                max_total_bytes: self.cfg.max_storage_bytes,
+            };
+            let action = plan_stopped_segments(&policy, now_ms, &stats, &active_refs);
+            let mut bytes = 0u64;
+            for key in &action.delete {
+                if let Some(path) = paths.get(key) {
+                    if let Ok(meta) = std::fs::metadata(path) {
+                        if std::fs::remove_file(path).is_ok() {
+                            bytes += meta.len();
+                        }
+                    }
                 }
+            }
+            freed += bytes;
+            total = total.saturating_sub(bytes);
+            if bytes > 0 {
+                tracing::warn!(
+                    "[Storage] 超出配额，按最旧优先清理 {:.1}MB（{}）",
+                    bytes as f64 / 1_048_576.0,
+                    action.reason
+                );
+            } else if total > self.cfg.max_storage_bytes {
+                tracing::warn!(
+                    "[Storage] 已超配额（{} > {}），但剩余分片都被运行中任务引用，暂不删除",
+                    total,
+                    self.cfg.max_storage_bytes
+                );
             }
         }
         Ok(freed)
     }
+}
+
+/// 证据清单文件名：固定在任务录像目录根部，随下载导出一起打包。
+pub const EVIDENCE_MANIFEST_FILE: &str = "evidence_manifest.json";
+
+/// 证据通道优先级：默认只用烧框流；没有烧框分片时才回退原始流。
+const PRIMARY_EVIDENCE_CHANNELS: [&str; 2] = ["annotated", "ir_annotated"];
+const FALLBACK_EVIDENCE_CHANNELS: [&str; 2] = ["rgb", "ir"];
+
+/// 读取单个通道的播放列表，返回 `(裸文件名, 秒时长)`。
+///
+/// 只认 `.ts` 行；`#EXT-X-DISCONTINUITY` 不断开累计时间，保证同一会话内
+/// 分片起止时间是单调的，链根顺序可复现。
+fn read_playlist_segments(path: &Path) -> Vec<(String, f64)> {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut pending_duration: Option<f64> = None;
+    let mut segments = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            pending_duration = rest.split(',').next().and_then(|value| value.parse().ok());
+            continue;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.ends_with(".ts") {
+            let name = Path::new(line)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(line)
+                .to_string();
+            segments.push((name, pending_duration.take().unwrap_or(1.0)));
+        }
+    }
+    segments
+}
+
+/// 把一个 HLS 通道的实际分片转换成证据段；缺失文件跳过（已被保洁删除）。
+fn channel_evidence(dir: &Path, channel: &str) -> Vec<EvidenceSegment> {
+    let playlist = dir.join(format!("stream_{channel}.m3u8"));
+    let mut cursor_ms = 0i64;
+    let mut segments = Vec::new();
+    for (file, duration) in read_playlist_segments(&playlist) {
+        let path = dir.join(&file);
+        let start_pts_ms = cursor_ms;
+        cursor_ms = cursor_ms.saturating_add((duration.max(0.0) * 1000.0).round() as i64);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(sha256) = evidence::sha256_file(&path) else {
+            continue;
+        };
+        segments.push(EvidenceSegment {
+            file,
+            sha256,
+            size_bytes: meta.len(),
+            start_pts_ms,
+            end_pts_ms: cursor_ms,
+        });
+    }
+    segments
+}
+
+/// 收集流任务证据：优先烧框流（证据源），没有分片时回退原始流。
+pub fn collect_stream_evidence(dir: &Path) -> Vec<EvidenceSegment> {
+    let mut segments: Vec<EvidenceSegment> = PRIMARY_EVIDENCE_CHANNELS
+        .iter()
+        .flat_map(|channel| channel_evidence(dir, channel))
+        .collect();
+    if segments.is_empty() {
+        segments = FALLBACK_EVIDENCE_CHANNELS
+            .iter()
+            .flat_map(|channel| channel_evidence(dir, channel))
+            .collect();
+    }
+    segments
+}
+
+fn write_manifest(
+    dir: &Path,
+    task_id: &str,
+    session_id: &str,
+    segments: Vec<EvidenceSegment>,
+) -> anyhow::Result<EvidenceManifest> {
+    std::fs::create_dir_all(dir)?;
+    let manifest = evidence::build_manifest(
+        task_id,
+        session_id,
+        fg_domain::time::now_epoch_ms(),
+        segments,
+    );
+    let json = serde_json::to_vec_pretty(&manifest)?;
+    std::fs::write(dir.join(EVIDENCE_MANIFEST_FILE), json)?;
+    Ok(manifest)
+}
+
+/// 生成并落盘流任务证据清单（停止时与下载导出时各调用一次）。
+pub fn write_stream_evidence_manifest(
+    dir: &Path,
+    task_id: &str,
+    session_id: &str,
+) -> anyhow::Result<EvidenceManifest> {
+    write_manifest(dir, task_id, session_id, collect_stream_evidence(dir))
+}
+
+/// 生成文件任务（图片/视频）结果目录的证据清单。
+///
+/// 结果文件没有媒体时间轴，`start/end` 统一为 0；清单本身不进入清单，
+/// 重复生成不会自我嵌套。
+pub fn write_file_evidence_manifest(
+    dir: &Path,
+    task_id: &str,
+    session_id: &str,
+) -> anyhow::Result<EvidenceManifest> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+
+    let mut segments = Vec::new();
+    for name in names {
+        if name == EVIDENCE_MANIFEST_FILE {
+            continue;
+        }
+        let path = dir.join(&name);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(sha256) = evidence::sha256_file(&path) else {
+            continue;
+        };
+        segments.push(EvidenceSegment {
+            file: name,
+            sha256,
+            size_bytes: meta.len(),
+            start_pts_ms: 0,
+            end_pts_ms: 0,
+        });
+    }
+    write_manifest(dir, task_id, session_id, segments)
+}
+
+/// 目录内所有 `.ts` 分片的大小与修改时间（epoch 毫秒）。
+pub fn collect_segment_stats(dir: &Path) -> Vec<SegmentStat> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut stats = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("ts") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let modified_at_ms = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or(0);
+        stats.push(SegmentStat {
+            file: entry.file_name().to_string_lossy().to_string(),
+            size_bytes: meta.len(),
+            modified_at_ms,
+        });
+    }
+    stats
+}
+
+/// 生命周期决策的纯函数包装：只输出保留/删除名单，不执行删除。
+pub fn plan_stopped_segments(
+    policy: &EvidencePolicy,
+    now_ms: i64,
+    stats: &[SegmentStat],
+    active_refs: &[String],
+) -> LifecycleAction {
+    evidence::plan_lifecycle(policy, now_ms, stats, active_refs)
+}
+
+/// 只删除决策 `delete` 名单里的分片，返回释放字节；`keep` 永不触碰。
+pub fn apply_lifecycle_action(dir: &Path, action: &LifecycleAction) -> u64 {
+    let mut freed = 0u64;
+    for file in &action.delete {
+        let path = dir.join(file);
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if std::fs::remove_file(&path).is_ok() {
+                freed = freed.saturating_add(meta.len());
+            }
+        }
+    }
+    freed
 }
 
 /// 统计目录总大小与最新文件时间。
@@ -524,7 +796,7 @@ fn sweep_unlisted_segments(dir: &std::path::Path, grace: Duration) -> u64 {
 }
 
 /// 记录写线程：把短时间内的多条记录合并成一次事务提交。
-async fn run_record_writer(mut rx: mpsc::Receiver<RecordJob>, pool: DbPool) {
+async fn run_record_writer(mut rx: mpsc::Receiver<RecordJob>, pool: Database) {
     loop {
         let Some(first) = rx.recv().await else { break };
         let mut detections: Vec<DetectionInsert> = Vec::new();
@@ -539,7 +811,7 @@ async fn run_record_writer(mut rx: mpsc::Receiver<RecordJob>, pool: DbPool) {
             }
         }
 
-        let repo = fg_store::repo::RecordRepository::new(pool.clone());
+        let repo = fg_store::repo::RecordRepository::from_database(pool.clone());
         if let Err(err) = repo.write_batch(&detections, &tracks).await {
             tracing::error!("[DB] 检测批次提交失败: {err}");
         }

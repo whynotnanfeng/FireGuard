@@ -20,9 +20,8 @@ use fg_contracts::ports::event_bus::{
     EventBus as EventBusPort, EventBusError, EventSubscription, Offset,
 };
 use parking_lot::Mutex;
-use tokio::sync::broadcast::error::RecvError;
 
-use crate::bus::EventBus;
+use crate::bus::NotificationBus;
 
 /// 类型化重放日志的上限；超出后丢弃最旧事件，避免长期运行无限增长。
 const MAX_LOG: usize = 4096;
@@ -41,12 +40,12 @@ struct BusLog {
 
 /// 现有进程内总线的事件端口适配器。
 pub struct BusEventBus {
-    inner: Arc<EventBus>,
+    inner: Arc<NotificationBus>,
     log: Mutex<BusLog>,
 }
 
 impl BusEventBus {
-    pub fn new(inner: Arc<EventBus>) -> Self {
+    pub fn new(inner: Arc<NotificationBus>) -> Self {
         Self {
             inner,
             log: Mutex::new(BusLog::default()),
@@ -98,20 +97,13 @@ impl EventBusPort for BusEventBus {
         let mut source = self.inner.subscribe(topic);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            loop {
-                match source.recv().await {
-                    Ok(value) => match serde_json::from_value::<Event>(value) {
-                        Ok(event) => {
-                            if tx.send(event).is_err() {
-                                // 接收端已关闭，结束转发任务，避免无界队列积压。
-                                break;
-                            }
-                        }
-                        // 旧版 Value 载荷不是类型化信封，类型化订阅者跳过。
-                        Err(_) => continue,
-                    },
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
+            while let Some(value) = source.recv().await {
+                // 能反序列化成 `Event` 才转发；旧版 Value 载荷是尚未迁移的消费者，跳过。
+                if let Ok(event) = serde_json::from_value::<Event>(value) {
+                    if tx.send(event).is_err() {
+                        // 接收端已关闭，结束转发任务，避免无界队列积压。
+                        break;
+                    }
                 }
             }
         });
@@ -138,6 +130,7 @@ impl EventBusPort for BusEventBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::EventBus;
     use fg_contracts::events::{EventPayload, TaskStatus, TaskStatusEvent};
     use std::time::Duration;
 
@@ -152,6 +145,12 @@ mod tests {
                 status: TaskStatus::Running,
                 previous_status: None,
                 message: None,
+                ws_type: None,
+                server_time: None,
+                hls_url: None,
+                annotated_hls_url: None,
+                watch_mode: None,
+                webrtc_url: None,
             }),
         )
     }
