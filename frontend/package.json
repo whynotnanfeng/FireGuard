@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "gen:contracts": "cargo run --manifest-path ../rust/Cargo.toml -p fg-contracts --example gen_ts"
   },
   "dependencies": {
     "@ant-design/icons-vue": "^7.0.1",

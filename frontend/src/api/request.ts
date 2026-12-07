@@ -1,6 +1,11 @@
 import axios from 'axios'
 import { message } from 'ant-design-vue'
 
+// FastAPI 校验错误条目（422 时 detail 是数组）
+interface ValidationErrorItem {
+  msg?: string
+}
+
 const request = axios.create({
   baseURL: '/api',
   timeout: 60000,
@@ -52,7 +57,7 @@ request.interceptors.response.use(
       typeof detail === 'string'
         ? detail
         : Array.isArray(detail)
-        ? detail.map((e: any) => e.msg).join('; ')
+        ? detail.map((e: ValidationErrorItem) => e.msg).join('; ')
         : err.message || '请求失败'
 
     // 409 and canceled errors are handled by the caller

@@ -113,7 +113,7 @@
           </template>
 
           <template v-if="column.key === 'model_name'">
-             <span v-if="record.task_models && record.task_models.length > 0" :title="record.task_models.map((m: any) => m.model_name || m.model_id).join(' + ')">
+             <span v-if="record.task_models && record.task_models.length > 0" :title="record.task_models.map((m: TaskModelInfo) => m.model_name || m.model_id).join(' + ')">
                <a-tag v-for="(m, i) in record.task_models" :key="i" color="blue" style="margin: 1px 2px;">
                  {{ m.model_name || m.model_id }}
                </a-tag>
@@ -136,7 +136,7 @@
           </template>
 
           <template v-if="column.key === 'created_at'">
-             {{ formatDate(record.created_at) }}
+             {{ formatDateTime(record.created_at) }}
           </template>
 
           <template v-if="column.key === 'action'">
@@ -235,9 +235,11 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useTaskStore } from '@/stores/task'
 import { useAuthStore } from '@/stores/auth'
-import { tasksApi } from '@/api/tasks'
+import { tasksApi, type Task, type TaskModelInfo } from '@/api/tasks'
 import { authApi } from '@/api/auth'
-import { modelsApi } from '@/api/models'
+import { modelsApi, type DetectionModel } from '@/api/models'
+import { parseTaskStatusNotification } from '@/api/ws'
+import { formatDateTime } from '@/utils/time'
 import TaskStatus from '@/components/TaskStatus.vue'
 import TaskCreate from './TaskCreate.vue'
 import DetectionConfig from '@/components/DetectionConfig.vue'
@@ -267,16 +269,16 @@ const filtersExpanded = ref(false)
 
 const showCreate = ref(false)
 const showConfig = ref(false)
-const configRow = ref<any>(null)
+const configRow = ref<Task | null>(null)
 const showResult = ref(false)
-const currentResultRow = ref<any>(null)
+const currentResultRow = ref<Task | null>(null)
 const renderReady = ref(false)
 
 watch(showResult, (val) => {
   if (!val) renderReady.value = false
 })
 
-const typeMap: any = { image: '图片', video: '视频', stream: '流媒体' }
+const typeMap: Record<string, string> = { image: '图片', video: '视频', stream: '流媒体' }
 
 
 const columns = [
@@ -289,12 +291,7 @@ const columns = [
   { title: '操作', key: 'action', width: 300, fixed: 'right' }
 ]
 
-function formatDate(ds: string) {
-  if (!ds) return ''
-  return new Date(ds).toLocaleString()
-}
-
-function canView(record: any): boolean {
+function canView(record: Task): boolean {
   if (record.task_type === 'stream') {
     if (record.status === 'running') return true
     if (record.has_history === true && !['initializing'].includes(record.status)) return true
@@ -303,7 +300,7 @@ function canView(record: any): boolean {
   return record.status === 'completed'
 }
 
-function canExecute(record: any): boolean {
+function canExecute(record: Task): boolean {
   return ['pending', 'exception', 'failed'].includes(record.status)
 }
 
@@ -336,7 +333,7 @@ function resetFilters() {
   loadData()
 }
 
-const modelOptions = ref<any[]>([])
+const modelOptions = ref<DetectionModel[]>([])
 
 async function loadModelOptions() {
   try {
@@ -347,7 +344,7 @@ async function loadModelOptions() {
   }
 }
 
-let debounceTimer: any = null
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
 async function loadData() {
   if (debounceTimer) clearTimeout(debounceTimer)
   
@@ -373,7 +370,7 @@ async function loadData() {
 }
 
 let notificationWs: WebSocket | null = null
-let pollTimer: any = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(() => {
   loadData()
@@ -411,26 +408,14 @@ async function startNotifications() {
     const NOTIFICATION_THROTTLE_MS = 5000
 
     notificationWs.onmessage = (event) => {
-        try {
-            const data = JSON.parse(event.data)
-            if (data.type === 'task_status_update') {
-                const TASK_STATUSES = ['creating', 'pending', 'queued', 'initializing', 'running', 'completed', 'failed', 'exception']
-                const normalizedStatus = data.status === 'error' ? 'exception' : data.status
-                const task = taskStore.tasks.find(t => t.id === data.task_id)
-                if (task) {
-                    if (TASK_STATUSES.includes(normalizedStatus)) {
-                        task.status = normalizedStatus
-                    }
-                    if (data.message) task.error_msg = data.message
-                    task.updated_at = new Date().toISOString()
-                }
-                const now = Date.now()
-                if (now - lastNotificationTime >= NOTIFICATION_THROTTLE_MS) {
-                    lastNotificationTime = now
-                    loadData()
-                }
-            }
-        } catch(e) {}
+        const notification = parseTaskStatusNotification(event.data)
+        if (!notification) return
+        taskStore.applyStatusNotification(notification)
+        const now = Date.now()
+        if (now - lastNotificationTime >= NOTIFICATION_THROTTLE_MS) {
+            lastNotificationTime = now
+            loadData()
+        }
     }
     
     notificationWs.onclose = () => {
@@ -455,7 +440,7 @@ function handleCreateSuccess() {
   loadData()
 }
 
-async function handleExecute(row: any) {
+async function handleExecute(row: Task) {
   const oldStatus = row.status
   try {
     await tasksApi.execute(row.id)
@@ -466,7 +451,7 @@ async function handleExecute(row: any) {
   }
 }
 
-async function handleStop(record: any) {
+async function handleStop(record: Task) {
     try {
         await tasksApi.stop(record.id)
         message.success(record.task_type === 'stream' ? '任务已停止，历史和记录保留' : '任务已停止，本次运行产物已清理')
@@ -487,7 +472,7 @@ async function handleDelete(id: string) {
   } catch(e) {}
 }
 
-async function handleViewResult(row: any) {
+async function handleViewResult(row: Task) {
   currentResultRow.value = row
   showResult.value = true
   await nextTick()
@@ -505,7 +490,7 @@ function handleModalAfterClose() {
   renderReady.value = false
 }
 
-function handleConfig(row: any) {
+function handleConfig(row: Task) {
   configRow.value = row
   showConfig.value = true
 }
