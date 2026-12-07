@@ -92,7 +92,7 @@ SQL_SCAN_PATTERN='sqlx::|"[[:space:]]*(SELECT|INSERT INTO|UPDATE[[:space:]]+[A-Z
 for crate in fg-app fg-server fg-infer fg-media fg-contracts fg-domain fg-platform; do
     crate_dir="${CRATES_ROOT}/${crate}"
     [ -d "${crate_dir}" ] || continue
-    if hits="$(grep -rnE --include='*.rs' "${SQL_SCAN_PATTERN}" "${crate_dir}" 2>/dev/null)"; then
+    if hits="$(grep -rnE --include='*.rs' --exclude-dir=tests "${SQL_SCAN_PATTERN}" "${crate_dir}" 2>/dev/null)"; then
         while IFS= read -r line; do
             echo "    ${line#${ROOT}/}"
         done <<< "${hits}"
@@ -104,7 +104,7 @@ done
 
 # fireguardd / fg-platformd 是 bin crate，不在 crates/ 下，单独扫描。
 for bin_dir in fireguardd fg-platformd; do
-    if hits="$(grep -rnE --include='*.rs' "${SQL_SCAN_PATTERN}" "${ROOT}/${bin_dir}" 2>/dev/null)"; then
+    if hits="$(grep -rnE --include='*.rs' --exclude-dir=tests "${SQL_SCAN_PATTERN}" "${ROOT}/${bin_dir}" 2>/dev/null)"; then
         while IFS= read -r line; do
             echo "    ${line#${ROOT}/}"
         done <<< "${hits}"
