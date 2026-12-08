@@ -3,8 +3,7 @@
 # 与 Dockerfile（中心版）的区别：
 #   - 运行 all-in-one 的 fireguardd，而不是 role 化的 fg-platformd；
 #   - FIREGUARD_PROFILE=portable-edge，常驻、无 UI 依赖、不自动打开浏览器；
-#   - MediaMTX 需要 Linux 二进制，镜像不打包，放到 PATH（如 /usr/local/bin/mediamtx）
-#     或用 volume 挂载到该路径。
+#   - 内置 MediaMTX Linux 二进制与 ONNX Runtime（见 rtdeps 阶段），无需再挂载。
 #
 # 边缘设备推荐 systemd（见 deploy/systemd/），容器与 systemd **二选一**：
 #   - 用容器：由 Docker restart 策略守护；
@@ -13,6 +12,31 @@
 #
 # 构建上下文必须是仓库根：
 #   docker build -f deploy/Dockerfile.edge -t fireguard-edge:3.0.0 .
+
+# ---------- 运行依赖（MediaMTX + ONNX Runtime） ----------
+FROM debian:bookworm-slim AS rtdeps
+
+ARG MEDIAMTX_VERSION=1.18.1
+ARG ONNXRUNTIME_VERSION=1.32.0
+# 气隙/国内网络可传入镜像 URL（完整下载地址）；留空使用 GitHub Releases。
+ARG MEDIAMTX_URL=""
+ARG ONNXRUNTIME_URL=""
+ARG TARGETARCH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "$TARGETARCH" in \
+         amd64) MTX_ARCH=amd64; ORT_ARCH=x64 ;; \
+         arm64) MTX_ARCH=arm64; ORT_ARCH=aarch64 ;; \
+         *) echo "不支持的架构: $TARGETARCH"; exit 1 ;; \
+       esac \
+    && MTX_URL="${MEDIAMTX_URL:-https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/mediamtx_v${MEDIAMTX_VERSION}_linux_${MTX_ARCH}.tar.gz}" \
+    && ORT_URL="${ONNXRUNTIME_URL:-https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}.tgz}" \
+    && mkdir -p /out/lib \
+    && curl -fsSL "$MTX_URL" | tar -xz -C /out mediamtx \
+    && curl -fsSL "$ORT_URL" | tar -xz -C /tmp \
+    && cp -a /tmp/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.so* /out/lib/
 
 # ---------- 构建阶段 ----------
 FROM rust:1.92-bookworm AS builder
@@ -42,6 +66,8 @@ RUN groupadd --gid 10001 fireguard \
     && useradd --uid 10001 --gid fireguard --create-home --shell /usr/sbin/nologin fireguard
 
 COPY --from=builder /src/rust/target/release/fireguardd /usr/local/bin/fireguardd
+COPY --from=rtdeps /out/mediamtx /usr/local/bin/mediamtx
+COPY --from=rtdeps /out/lib /app/lib
 COPY frontend/dist /app/frontend/dist
 
 ENV FIREGUARD_PROFILE=portable-edge \
@@ -49,7 +75,8 @@ ENV FIREGUARD_PROFILE=portable-edge \
     FIREGUARD_RESOURCE_DIR=/app \
     FIREGUARD_HOST=0.0.0.0 \
     FIREGUARD_PORT=8000 \
-    FIREGUARD_LOG=info,fireguardd=info
+    FIREGUARD_LOG=info,fireguardd=info \
+    ONNXRUNTIME_LIB=/app/lib/libonnxruntime.so
 
 RUN mkdir -p /data /app/bin && chown -R fireguard:fireguard /data /app
 

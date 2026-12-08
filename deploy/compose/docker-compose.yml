@@ -7,6 +7,13 @@
 # 下面三个服务（postgres/redis/minio）为 control 与 worker 提供共享后端；
 # 未设置对应变量时自动回退 SQLite/进程内总线/本地磁盘（便携语义）。
 #
+# 镜像内置 MediaMTX 与 ONNX Runtime（见 deploy/Dockerfile 的 rtdeps 阶段），
+# 不内置模型权重：模型由控制面上传后经共享存储下发。
+#
+# 任务分发：control 与 worker 必须使用同一个 `FIREGUARD_DISPATCH_SECRET`；
+# worker 的 `/health/ready` 只有在“角色依赖齐全 + 分发已配置”时才返回 200。
+# worker 需通过 `POST /api/workers` 注册（见 scripts/smoke_deploy.ps1 的初始化步骤）。
+#
 # 用法（在 deploy/compose 目录）：
 #   docker compose up -d --build
 #   docker compose logs -f fireguard-control
@@ -14,6 +21,10 @@
 # 镜像构建上下文是仓库根（../..），前端需先执行 npm run build。
 
 name: fireguard
+
+x-dispatch-env: &dispatch-env
+  FIREGUARD_DISPATCH_MODE: worker
+  FIREGUARD_DISPATCH_SECRET: ${FIREGUARD_DISPATCH_SECRET:-fireguard-dispatch-change-me}
 
 services:
   postgres:
@@ -76,6 +87,7 @@ services:
     restart: unless-stopped
     command: ["--role", "control", "--bind", "0.0.0.0:8000"]
     environment:
+      <<: *dispatch-env
       FIREGUARD_PROFILE: platform-control
       FIREGUARD_DATA_DIR: /data
       FIREGUARD_RESOURCE_DIR: /app
@@ -123,6 +135,7 @@ services:
     restart: unless-stopped
     command: ["--role", "media-worker", "--bind", "0.0.0.0:8081"]
     environment:
+      <<: *dispatch-env
       FIREGUARD_PROFILE: platform-worker
       FIREGUARD_DATA_DIR: /data
       FIREGUARD_RESOURCE_DIR: /app
@@ -142,8 +155,7 @@ services:
       fireguard-control:
         condition: service_healthy
     healthcheck:
-      # 就绪检查会验证数据库/对象存储等共享依赖，不再固定 503。
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/live"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/ready"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -155,6 +167,7 @@ services:
     restart: unless-stopped
     command: ["--role", "inference-worker", "--bind", "0.0.0.0:8082"]
     environment:
+      <<: *dispatch-env
       FIREGUARD_PROFILE: platform-worker
       FIREGUARD_DATA_DIR: /data
       FIREGUARD_RESOURCE_DIR: /app
@@ -174,7 +187,7 @@ services:
       fireguard-control:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/health/live"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/health/ready"]
       interval: 15s
       timeout: 5s
       retries: 5

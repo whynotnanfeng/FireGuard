@@ -12,8 +12,9 @@
 > - `FIREGUARD_BLOB_BACKEND=s3` + `FIREGUARD_S3_*`：MinIO 对象存储；
 > - 未设置这些变量时自动回退 SQLite / 进程内总线 / 本地磁盘（便携语义）。
 >
-> worker 已接入任务分发与健康就绪检查（依赖数据库/对象存储），不再固定返回 503。
-> 镜像仍**不含** MediaMTX 二进制、模型权重与 ONNX Runtime 动态库，需按下文挂载。
+> worker 已接入任务分发与健康就绪检查（角色依赖 + 分发配置），`/health/ready` 为 200
+> 才算可用。镜像**已内置** MediaMTX Linux 二进制与 ONNX Runtime（`libonnxruntime.so`，
+> 见 `deploy/Dockerfile` 的 `rtdeps` 阶段）；模型权重仍不入镜像，由控制面上传。
 
 ## 一键启动
 
@@ -32,7 +33,26 @@ curl -fsS http://127.0.0.1:8000/api/health/ready
 ```
 
 首次启动数据库为空，需要通过 `/api/auth/register` 或首启向导创建管理员账号
-（开发库已清理，不存在内置账号）。
+（开发库已清理，不存在内置账号）。之后为 worker 注册地址（control 调度器据此派发）：
+
+```bash
+TOKEN=$(curl -sS -X POST http://127.0.0.1:8000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<你的密码>"}' | jq -r .access_token)
+
+curl -sS -X POST http://127.0.0.1:8000/api/workers \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"worker_id":"media-1","address":"http://fireguard-media-worker:8081"}'
+curl -sS -X POST http://127.0.0.1:8000/api/workers \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"worker_id":"inference-1","address":"http://fireguard-inference-worker:8082"}'
+```
+
+也可以用冒烟脚本自动完成“构建 → 就绪 → 注册 → 清理”：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\smoke_deploy.ps1
+```
 
 ## 组件与端口
 
@@ -46,9 +66,9 @@ curl -fsS http://127.0.0.1:8000/api/health/ready
 | redis | 6379（仅容器网络） | 跨进程事件总线（Redis Streams） |
 | minio | 9000 / 9001 | 对象存储 API / 控制台 |
 
-MediaMTX 的 Linux 二进制不在镜像内。需要时把 Linux 版 `mediamtx` 挂载到容器
-`/usr/local/bin/mediamtx`（在 PATH 上，且可执行）；也可让 control 复用宿主机上
-已运行的实例（日志会提示租约复用，需自行确认鉴权与 paths 白名单）。
+MediaMTX 与 ONNX Runtime 已随镜像内置：`mediamtx` 安装到 `/usr/local/bin`（PATH 可解析），
+`libonnxruntime.so` 安装到 `/app/lib` 并设置 `ONNXRUNTIME_LIB`。模型权重仍需用户在
+控制面上传；inference-worker 通过共享卷/对象存储获取模型。
 
 ## 资源建议（S 档起步值，非实测容量结论）
 
@@ -67,11 +87,16 @@ MediaMTX 的 Linux 二进制不在镜像内。需要时把 Linux 版 `mediamtx` 
 2. **媒体仍落本地卷**：HLS/结果目录在 `/data`，对象存储用于回传副本；control 容器重建必须保留 `fireguard-data` 卷。
 3. **worker 需显式共享数据库**：遗漏 `FIREGUARD_DATABASE_URL` 会让 worker 回退到自己的 SQLite，任务状态与控制面不一致。
 4. **无 TLS/反向代理**：生产部署应在前面加 Nginx/Traefik，并只暴露 443。
-5. **密钥管理**：`POSTGRES_PASSWORD` / `MINIO_ROOT_PASSWORD` 默认值是占位符，
-   必须在 `.env` 或编排平台的 secret 中覆盖；不要提交真实凭据。
+5. **密钥管理**：`POSTGRES_PASSWORD` / `MINIO_ROOT_PASSWORD` /
+   `FIREGUARD_DISPATCH_SECRET` 默认值是占位符，必须在 `.env` 或编排平台的 secret 中覆盖；
+   不要提交真实凭据。
 6. 镜像不含模型权重与用户数据，模型需通过控制面上传或另行挂载。
-7. 镜像不含 onnxruntime 动态库；inference-worker 需要挂载 `libonnxruntime.so`
-   （放到 `ONNXRUNTIME_LIB` 或镜像内的库搜索路径），否则 readiness 会报告依赖缺失。
+7. worker 的 `/health/ready` 要求 `FIREGUARD_DISPATCH_MODE=worker` 且
+   `FIREGUARD_DISPATCH_SECRET` 与 control 一致（compose 已通过锚点注入，默认值是占位符，
+   生产必须覆盖）。
+8. 镜像构建阶段需要访问 GitHub Releases 下载 MediaMTX 与 ONNX Runtime
+   （`MEDIAMTX_VERSION` / `ONNXRUNTIME_VERSION` 构建参数可覆盖版本）；气隙环境需先
+   在内部镜像仓库缓存这两层，或改用挂载方式提供二进制。
 
 ## 参考
 
