@@ -314,6 +314,7 @@ mod fusion_tracking_baseline {
             bbox,
             confidence,
             class_name: class_name.to_string(),
+            ..Default::default()
         }
     }
 

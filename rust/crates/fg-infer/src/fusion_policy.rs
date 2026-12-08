@@ -120,6 +120,8 @@ impl fg_contracts::ports::fusion_policy::FusionPolicy for BBoxFusionPolicy {
                         bbox: item.xyxy.map(|value| value.round() as i32),
                         confidence: item.score,
                         class_name: item.class_name.clone(),
+                        // 契约路径同样保留逐模型溯源，融合后仍能回答框来自哪个模型。
+                        sources: vec![input.provenance.clone()],
                     },
                     weight,
                 ));
@@ -224,6 +226,7 @@ mod tests {
             bbox,
             confidence,
             class_name: class_name.to_string(),
+            ..Default::default()
         }
     }
 

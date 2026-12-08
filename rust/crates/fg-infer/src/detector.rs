@@ -409,6 +409,7 @@ fn postprocess_yolo(
             bbox: [bx1, by1, bx2, by2],
             confidence: conf,
             class_name: class_name_for(class_id, class_names, label_mapping),
+            sources: Vec::new(),
         });
     }
     detections
@@ -641,6 +642,7 @@ fn postprocess_rgbir(
             // class_names。只查 label_config 会让双光模型输出 "Class 0"，
             // 与融合里另一模型的 "smoke" 对不上，同一目标会被拆成两个框。
             class_name: class_name_for(best_idx as i32, class_names, label_mapping),
+            sources: Vec::new(),
         });
     }
     detections

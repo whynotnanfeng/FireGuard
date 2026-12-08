@@ -23,6 +23,19 @@ pub enum BackendKind {
     Edge,
 }
 
+impl BackendKind {
+    /// 稳定字符串标识；与 serde 的 `snake_case` 输出保持一致，供落库列直接使用。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InProcess => "in_process",
+            Self::Sidecar => "sidecar",
+            Self::Remote => "remote",
+            Self::ContainerJob => "container_job",
+            Self::Edge => "edge",
+        }
+    }
+}
+
 /// 一次推理结果的完整溯源信息。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Provenance {

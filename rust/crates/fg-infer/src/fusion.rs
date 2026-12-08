@@ -304,7 +304,7 @@ fn merge_cluster(cluster: &[(Detection, f32)]) -> Detection {
         y2 += det.bbox[3] as f32 * w;
         weighted_confidence += det.confidence * w;
     }
-    Detection {
+    let mut merged = Detection {
         bbox: [
             (x1 / total) as i32,
             (y1 / total) as i32,
@@ -313,7 +313,13 @@ fn merge_cluster(cluster: &[(Detection, f32)]) -> Detection {
         ],
         confidence: (weighted_confidence / total).clamp(0.0, 1.0),
         class_name: cluster[0].0.class_name.clone(),
+        sources: Vec::new(),
+    };
+    // 逐模型溯源随框合并：融合结果必须能列出所有贡献模型。
+    for (det, _) in cluster {
+        merged.merge_sources(det);
     }
+    merged
 }
 
 fn iou(a: &[i32; 4], b: &[i32; 4]) -> f32 {
@@ -344,6 +350,7 @@ mod tests {
             bbox,
             confidence,
             class_name: class_name.to_string(),
+            ..Default::default()
         }
     }
 
