@@ -12,9 +12,9 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 use crate::engine::stream::ModelPlan;
-use crate::engine::{DetectionInsert, Engine, RecordJob};
+use crate::engine::{summarize_sources, DetectionInsert, Engine, RecordJob};
 use fg_domain::time::now_epoch_ms;
-use fg_domain::Detection;
+use fg_domain::{BackendKind, Detection, Provenance};
 use fg_infer::breaker::BreakerState;
 use fg_infer::fusion::{FusionEngine, ModelDetection};
 use fg_media::annotate::{draw_detections, AnnotationBox};
@@ -67,20 +67,32 @@ fn enqueue_detections(
     let abs_ms = now_epoch_ms();
     let rows: Vec<DetectionInsert> = detections
         .iter()
-        .map(|detection| DetectionInsert {
-            task_id: task_id.to_string(),
-            id: Uuid::new_v4().to_string(),
-            class_name: detection.class_name.clone(),
-            confidence: detection.confidence,
-            bbox_json: serde_json::to_string(&detection.bbox).unwrap_or_else(|_| "[]".into()),
-            detected_at: abs_ms,
-            abs_ms,
-            media_pts_ms,
-            model_id: provenance.model_id.clone(),
-            model_version: provenance.model_version.clone(),
-            modality: provenance.modality.to_string(),
-            backend: provenance.backend.to_string(),
-            output_kind: provenance.output_kind.to_string(),
+        .map(|detection| {
+            // 逐模型溯源优先；没有来源时回落到任务级溯源列。
+            let (model_id, model_version, modality, backend) =
+                summarize_sources(&detection.sources).unwrap_or_else(|| {
+                    (
+                        provenance.model_id.clone(),
+                        provenance.model_version.clone(),
+                        provenance.modality.to_string(),
+                        provenance.backend.to_string(),
+                    )
+                });
+            DetectionInsert {
+                task_id: task_id.to_string(),
+                id: Uuid::new_v4().to_string(),
+                class_name: detection.class_name.clone(),
+                confidence: detection.confidence,
+                bbox_json: serde_json::to_string(&detection.bbox).unwrap_or_else(|_| "[]".into()),
+                detected_at: abs_ms,
+                abs_ms,
+                media_pts_ms,
+                model_id,
+                model_version,
+                modality,
+                backend,
+                output_kind: provenance.output_kind.to_string(),
+            }
         })
         .collect();
     engine.enqueue_records(RecordJob::Detections(rows));
@@ -776,6 +788,25 @@ fn kill_video_children(
     let _ = encoder.wait();
 }
 
+/// 给文件任务的一次推理结果挂上逐模型溯源。
+///
+/// 文件任务没有跟踪/实时推送，溯源只在落库时体现；同一帧的所有框共享
+/// 同一个 `run_id`，便于把一条检测记录还原到一次具体的模型调用。
+fn attach_file_sources(plan: &ModelPlan, detections: &mut [Detection], latency_ms: f64) {
+    let provenance = Provenance {
+        model_id: plan.model_id.clone(),
+        model_version: env!("CARGO_PKG_VERSION").to_string(),
+        modality: if plan.is_rgbir { "rgbir" } else { "rgb" }.to_string(),
+        backend: BackendKind::InProcess,
+        run_id: format!("file:{}:{}", plan.model_id, now_epoch_ms()),
+        latency_ms: latency_ms as f32,
+        worker_id: None,
+    };
+    for detection in detections {
+        detection.attach_source(provenance.clone());
+    }
+}
+
 fn detect_frame(
     engine: &Arc<Engine>,
     fusion: &mut FusionEngine,
@@ -806,14 +837,19 @@ fn detect_frame(
      -> Result<ModelDetection> {
         // 用 detect_checked 拿到真实错误：偶发失败按原行为跳过本帧，
         // 连续失败达阈值（熔断 Unhealthy）则向上冒泡终止任务（P-B05）。
+        let started = Instant::now();
         match detector.detect_checked(bgr, w, h, ir, plan.threshold, &plan.label_mapping) {
-            Ok(dets) => Ok(ModelDetection {
-                model_weight: plan.weight,
-                detections: dets,
-                input_types: plan.input_types.clone(),
-                is_rgbir: plan.is_rgbir,
-                per_class_config: plan.per_class_config.clone(),
-            }),
+            Ok(mut dets) => {
+                let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
+                attach_file_sources(plan, &mut dets, latency_ms);
+                Ok(ModelDetection {
+                    model_weight: plan.weight,
+                    detections: dets,
+                    input_types: plan.input_types.clone(),
+                    is_rgbir: plan.is_rgbir,
+                    per_class_config: plan.per_class_config.clone(),
+                })
+            }
             Err(err) => {
                 if inference_breaker_tripped(detector.health()) {
                     Err(anyhow::anyhow!(

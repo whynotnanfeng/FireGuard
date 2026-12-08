@@ -13,13 +13,13 @@ use uuid::Uuid;
 
 use crate::alerts::{Alert, AlertAction, AlertConfig, AlertFilter, AlertManager, AlertStatus};
 use crate::batching::{batch_or_direct, BatchCallError, BatchPayload, BatchService, IrPayload};
-use crate::engine::{DetectionInsert, Engine, RecordJob, TrackInsert};
+use crate::engine::{summarize_sources, DetectionInsert, Engine, RecordJob, TrackInsert};
 use crate::plans::{build_plans, version_changed, RunPlans, RunProvenance};
 use crate::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, SnapshotTarget};
 use fg_contracts::events::Severity;
 use fg_domain::candidate::AlignmentConfig;
 use fg_domain::time::{ms_to_iso, now_epoch_ms};
-use fg_domain::Detection;
+use fg_domain::{BackendKind, Detection, Provenance};
 use fg_infer::alignment::frames_within_skew;
 use fg_infer::breaker::BreakerState;
 use fg_infer::fusion::{FusionEngine, ModelDetection};
@@ -469,6 +469,8 @@ impl StreamSession {
         // 匹配失败、还是目标只被检测到一帧。
         let mut last_track_log = Instant::now();
         let track_log_interval = Duration::from_secs(30);
+        // 编码队列累计丢帧：两次巡检的差值就是这段窗口内“编码跟不上采集”的帧数。
+        let mut last_encoder_drops: u64 = 0;
 
         // 规则与告警状态按会话独立：求值、去抖、升级都在检测线程内同步完成，
         // 只有持久化与对外发布走 tokio，避免阻塞采集/推理。
@@ -594,8 +596,17 @@ impl StreamSession {
                     infer_count = 0;
                 }
                 match outcome.result {
-                    Ok(detection) => {
+                    Ok(mut detection) => {
                         consecutive_failures[index] = 0;
+                        if let Some(plan) = plans.get(index) {
+                            attach_model_sources(
+                                plan,
+                                &mut detection.detections,
+                                &self.task_id,
+                                frame.pts_ms,
+                                outcome.elapsed_ms,
+                            );
+                        }
                         per_model.push(detection);
                     }
                     Err(err) => {
@@ -641,6 +652,7 @@ impl StreamSession {
                         };
                         let frame_data = frame.data.as_slice();
                         let mut runtime = self.engine.runtime.lock();
+                        let retry_started = Instant::now();
                         let retry =
                             runtime.infer_checked(&plan.model_path, plan.use_gpu, |detector| {
                                 let ir = if detector.is_rgbir { ir_arg } else { None };
@@ -653,10 +665,18 @@ impl StreamSession {
                                     &plan.label_mapping,
                                 )
                             });
+                        let retry_ms = retry_started.elapsed().as_secs_f64() * 1000.0;
                         drop(runtime);
                         match retry {
-                            Ok(detections) => {
+                            Ok(mut detections) => {
                                 consecutive_failures[index] = 0;
+                                attach_model_sources(
+                                    plan,
+                                    &mut detections,
+                                    &self.task_id,
+                                    frame.pts_ms,
+                                    retry_ms,
+                                );
                                 per_model.push(ModelDetection {
                                     model_weight: plan.weight,
                                     detections,
@@ -786,6 +806,21 @@ impl StreamSession {
                     s.dropped,
                     fused.len()
                 );
+                // 有界编码队列丢帧说明编码器吞吐不足：只告警，不阻塞采集与检测。
+                let encoder_drops: u64 = self
+                    .channels
+                    .iter()
+                    .map(|channel| channel.writer.dropped_frames())
+                    .sum();
+                if encoder_drops > last_encoder_drops {
+                    tracing::warn!(
+                        "[Encode] task={} 标注编码队列丢帧 {}（累计 {}），编码吞吐低于采集帧率",
+                        self.task_id,
+                        encoder_drops - last_encoder_drops,
+                        encoder_drops
+                    );
+                    last_encoder_drops = encoder_drops;
+                }
                 last_track_log = Instant::now();
             }
             *self.latest_dets.lock() = tracked.iter().map(annotation_from).collect();
@@ -844,6 +879,8 @@ impl StreamSession {
                     "conf": detection.confidence,
                     "label": detection.class_name,
                     "track_id": d.track_id,
+                    // 逐模型溯源：前端/排障可以直接看到框由哪个模型给出。
+                    "sources": &detection.sources,
                 })
             })
             .collect();
@@ -899,6 +936,16 @@ impl StreamSession {
         for d in detections {
             let detection = &d.detection;
             let id = Uuid::new_v4().to_string();
+            // 逐模型溯源优先；旧调用方没有来源时回落到任务级溯源。
+            let (model_id, model_version, modality, backend) =
+                summarize_sources(&detection.sources).unwrap_or_else(|| {
+                    (
+                        prov.model_id.clone(),
+                        prov.model_version.clone(),
+                        prov.modality.to_string(),
+                        prov.backend.to_string(),
+                    )
+                });
             records.push(serde_json::json!({
                 "id": id,
                 "class_name": detection.class_name,
@@ -907,11 +954,12 @@ impl StreamSession {
                 "detected_at": iso,
                 "timestamp_ms": abs_ms,
                 "media_pts_ms": media_pts_ms,
-                "model_id": prov.model_id.as_str(),
-                "model_version": prov.model_version.as_str(),
-                "modality": prov.modality,
-                "backend": prov.backend,
+                "model_id": model_id.as_str(),
+                "model_version": model_version.as_str(),
+                "modality": modality.as_str(),
+                "backend": backend.as_str(),
                 "output_kind": prov.output_kind,
+                "sources": &detection.sources,
             }));
             rows.push(DetectionInsert {
                 task_id: self.task_id.clone(),
@@ -922,10 +970,10 @@ impl StreamSession {
                 detected_at: abs_ms,
                 abs_ms,
                 media_pts_ms,
-                model_id: prov.model_id.clone(),
-                model_version: prov.model_version.clone(),
-                modality: prov.modality.to_string(),
-                backend: prov.backend.to_string(),
+                model_id,
+                model_version,
+                modality,
+                backend,
                 output_kind: prov.output_kind.to_string(),
             });
         }
@@ -951,6 +999,8 @@ impl StreamSession {
         // 一个目标只占一行：Enter 插入、Leave 更新同一行。
         // 若每次事件都用新 UUID，“活跃目标”会只增不减，面板里目标永远不结束。
         let id = format!("{}-{}", self.task_id, track.id);
+        let (model_id, model_version, modality, backend, models) =
+            track_source_columns(prov, &track.sources);
         let payload = serde_json::json!({
             "id": id,
             "track_id": track.id,
@@ -964,6 +1014,7 @@ impl StreamSession {
             "max_confidence": track.max_confidence,
             "avg_confidence": track.avg_confidence(),
             "update_count": track.updates,
+            "sources": &track.sources,
         });
         self.engine.bus.publish(
             &self.bus_topic,
@@ -985,18 +1036,20 @@ impl StreamSession {
                 duration_ms: duration,
                 avg_confidence: track.avg_confidence() as f64,
                 update_count: track.updates as i64,
-                model_id: prov.model_id.clone(),
-                model_version: prov.model_version.clone(),
-                modality: prov.modality.to_string(),
-                backend: prov.backend.to_string(),
+                model_id,
+                model_version,
+                modality,
+                backend,
                 output_kind: prov.output_kind.to_string(),
-                models: prov.models.clone(),
+                models,
             })));
     }
 
     /// 周期把活跃目标的累计统计写回同一行，避免右侧列表一直停留在 Enter 时的快照。
     fn emit_track_stats(&self, prov: &RunProvenance, tracker: &Tracker, now_ms: i64) {
         for track in tracker.snapshot() {
+            let (model_id, model_version, modality, backend, models) =
+                track_source_columns(prov, &track.sources);
             self.engine
                 .enqueue_records(RecordJob::Track(Box::new(TrackInsert {
                     task_id: self.task_id.clone(),
@@ -1012,12 +1065,12 @@ impl StreamSession {
                     duration_ms: (now_ms - track.entered_at_ms).max(0),
                     avg_confidence: track.avg_confidence() as f64,
                     update_count: track.updates as i64,
-                    model_id: prov.model_id.clone(),
-                    model_version: prov.model_version.clone(),
-                    modality: prov.modality.to_string(),
-                    backend: prov.backend.to_string(),
+                    model_id,
+                    model_version,
+                    modality,
+                    backend,
                     output_kind: prov.output_kind.to_string(),
-                    models: prov.models.clone(),
+                    models,
                 })));
         }
     }
@@ -1279,6 +1332,52 @@ fn advance_slot(pts: i64, next: &mut i64, interval_ms: i64) -> bool {
     true
 }
 
+/// 为一次模型推理构造溯源并挂到该模型产出的每个检测框上。
+///
+/// `run_id` 由“任务 + 媒体时间 + 模型”组成：同一帧同一模型唯一，
+/// 既能和审计/指标关联，又不需要为每帧引入额外的随机数开销。
+fn attach_model_sources(
+    plan: &ModelPlan,
+    detections: &mut [Detection],
+    task_id: &str,
+    media_pts_ms: i64,
+    latency_ms: f64,
+) {
+    let provenance = Provenance {
+        model_id: plan.model_id.clone(),
+        // 模型版本暂用构建版本：模型元数据里的版本字段接入后再替换。
+        model_version: env!("CARGO_PKG_VERSION").to_string(),
+        modality: if plan.is_rgbir { "rgbir" } else { "rgb" }.to_string(),
+        backend: BackendKind::InProcess,
+        run_id: format!("{task_id}:{media_pts_ms}:{}", plan.model_id),
+        latency_ms: latency_ms as f32,
+        worker_id: None,
+    };
+    for detection in detections {
+        detection.attach_source(provenance.clone());
+    }
+}
+
+/// 跟踪事件的溯源列：来源优先，`models` 与 `model_id` 都写成参与模型列表。
+fn track_source_columns(
+    prov: &RunProvenance,
+    sources: &[Provenance],
+) -> (String, String, String, String, String) {
+    match summarize_sources(sources) {
+        Some((model_id, version, modality, backend)) => {
+            let models = model_id.clone();
+            (model_id, version, modality, backend, models)
+        }
+        None => (
+            prov.model_id.clone(),
+            prov.model_version.clone(),
+            prov.modality.to_string(),
+            prov.backend.to_string(),
+            prov.models.clone(),
+        ),
+    }
+}
+
 /// 单个模型的推理结果；错误作为数据保留，便于按模型统计连续失败。
 struct ModelOutcome {
     elapsed_ms: f64,
@@ -1479,6 +1578,7 @@ mod tests {
                 bbox,
                 confidence,
                 class_name: class_name.to_string(),
+                ..Default::default()
             },
             track_id,
         }

@@ -7,6 +7,7 @@
 //! 件表却因为没有"第二次命中"而始终不出现。因此匹配用多因子打分（预测
 //! 位置 IoU + 归一化中心距 + 尺寸比），并且按分数全局贪心分配。
 
+use fg_domain::provenance::Provenance;
 use fg_domain::Detection;
 
 /// 跟踪层产物：模型输出 `Detection` 与跟踪器分配的目标 ID 成对出现。
@@ -47,6 +48,9 @@ pub struct Track {
     /// 中心点速度（像素/秒），用于下一帧的位置预测。
     pub vx: f32,
     pub vy: f32,
+    /// 贡献过该目标的模型来源；按 `model_id + model_version` 去重，
+    /// 保留最近一次推理的 run_id/延迟，避免长时间运行后列表无限增长。
+    pub sources: Vec<Provenance>,
 }
 
 impl Track {
@@ -153,6 +157,16 @@ impl Tracker {
             track.max_confidence = track.max_confidence.max(det_conf);
             track.sum_confidence += det_conf;
             track.updates += 1;
+            // 溯源按模型去重合并：同一目标被多个模型先后命中时两路都要保留。
+            for source in &detections[di].sources {
+                match track.sources.iter_mut().find(|existing| {
+                    existing.model_id == source.model_id
+                        && existing.model_version == source.model_version
+                }) {
+                    Some(existing) => *existing = source.clone(),
+                    None => track.sources.push(source.clone()),
+                }
+            }
             assigned[di] = Some(track.id);
             // 第二次命中才确认目标出现：单帧误检不会进入事件表。
             if !track.confirmed {
@@ -180,6 +194,7 @@ impl Tracker {
                 confirmed: false,
                 vx: 0.0,
                 vy: 0.0,
+                sources: detections[di].sources.clone(),
             };
             assigned[di] = Some(track.id);
             self.next_id += 1;
@@ -354,7 +369,44 @@ mod tests {
             bbox,
             confidence,
             class_name: class_name.into(),
+            ..Default::default()
         }
+    }
+
+    fn prov(model_id: &str) -> Provenance {
+        Provenance {
+            model_id: model_id.into(),
+            model_version: "1.0.0".into(),
+            modality: "rgb".into(),
+            backend: fg_domain::provenance::BackendKind::InProcess,
+            run_id: format!("run-{model_id}"),
+            latency_ms: 12.0,
+            worker_id: None,
+        }
+    }
+
+    #[test]
+    fn track_collects_sources_across_models() {
+        let mut tracker = Tracker::with_start_id(1500, 1);
+        let mut first = det([0, 0, 100, 100], 0.9, "fire");
+        first.attach_source(prov("model-a"));
+        tracker.update(&[first], 0);
+
+        let mut second = det([5, 5, 105, 105], 0.8, "fire");
+        second.attach_source(prov("model-b"));
+        let (tracked, events) = tracker.update(&[second], 100);
+
+        assert!(matches!(events[0], TrackEvent::Enter(_)));
+        assert_eq!(tracked[0].detection.sources.len(), 1);
+        let TrackEvent::Enter(track) = &events[0] else {
+            unreachable!()
+        };
+        assert_eq!(track.sources.len(), 2, "两个模型的来源都要保留");
+        // 同一模型再次命中只更新，不重复追加。
+        let mut third = det([8, 8, 108, 108], 0.7, "fire");
+        third.attach_source(prov("model-a"));
+        tracker.update(&[third], 200);
+        assert_eq!(tracker.snapshot()[0].sources.len(), 2);
     }
 
     #[test]

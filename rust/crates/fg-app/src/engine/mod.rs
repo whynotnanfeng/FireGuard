@@ -32,6 +32,39 @@ use stream::StreamSession;
 /// 一条检测记录（批量写库用）。
 pub use fg_store::repo::{DetectionWrite as DetectionInsert, TrackWrite as TrackInsert};
 
+/// 把逐模型来源汇总成落库列：模型 id / 版本 / 模态 / 后端各自去重后逗号连接。
+///
+/// 返回 `None` 表示该框没有来源（旧调用方直接构造的检测），
+/// 调用方应回落到任务级溯源，保持与改造前一致的行为。
+pub(crate) fn summarize_sources(
+    sources: &[fg_domain::Provenance],
+) -> Option<(String, String, String, String)> {
+    if sources.is_empty() {
+        return None;
+    }
+    fn push_unique(target: &mut Vec<String>, value: &str) {
+        if !value.is_empty() && !target.iter().any(|existing| existing == value) {
+            target.push(value.to_string());
+        }
+    }
+    let mut ids = Vec::new();
+    let mut versions = Vec::new();
+    let mut modalities = Vec::new();
+    let mut backends = Vec::new();
+    for source in sources {
+        push_unique(&mut ids, &source.model_id);
+        push_unique(&mut versions, &source.model_version);
+        push_unique(&mut modalities, &source.modality);
+        push_unique(&mut backends, source.backend.as_str());
+    }
+    Some((
+        ids.join(","),
+        versions.join(","),
+        modalities.join(","),
+        backends.join(","),
+    ))
+}
+
 pub enum RecordJob {
     Detections(Vec<DetectionInsert>),
     /// 追踪事件单条写入，字段较多，装箱避免枚举整体被最大变体撑大。

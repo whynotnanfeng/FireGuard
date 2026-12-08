@@ -318,6 +318,7 @@ fn bbox_item_from_detection_drops_track_id() {
         bbox: [1, 2, 3, 4],
         confidence: 0.7,
         class_name: "fire".to_string(),
+        ..Default::default()
     };
     let item = BboxItem::from(&detection);
     assert_eq!(item.xyxy, [1.0, 2.0, 3.0, 4.0]);
