@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::stream::{self, BoxStream};
 use futures_util::StreamExt;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_util::io::ReaderStream;
@@ -585,6 +586,26 @@ fn build_zip(source_dir: &std::path::Path, zip_path: &std::path::Path) -> std::i
     Ok(())
 }
 
+/// 生成 Content-Disposition。
+///
+/// HTTP 头只允许可见 ASCII：任务名含中文时直接写入会让响应构造失败（500），
+/// 因此 ASCII 回退名 + RFC 5987 的 `filename*` 各带一份。
+fn content_disposition(task_name: &str, suffix: &str) -> String {
+    let safe_name = sanitize_filename(task_name);
+    let ascii_name: String = safe_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = utf8_percent_encode(&safe_name, NON_ALPHANUMERIC).to_string();
+    format!("attachment; filename=\"{ascii_name}_{suffix}\"; filename*=UTF-8''{encoded}_{suffix}")
+}
+
 pub async fn download(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -653,10 +674,12 @@ pub async fn download(
     match built {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
+            tracing::warn!("[Download] task={task_id} 打包失败: {err}");
             let _ = std::fs::remove_file(&zip_path);
             return Err(ApiError::internal(format!("打包失败: {err}")));
         }
         Err(err) => {
+            tracing::warn!("[Download] task={task_id} 打包任务异常: {err}");
             let _ = std::fs::remove_file(&zip_path);
             return Err(ApiError::internal(format!("打包任务异常: {err}")));
         }
@@ -686,7 +709,7 @@ pub async fn download(
     )
     .await;
 
-    let safe_name = sanitize_filename(&row.name);
+    let disposition = content_disposition(&row.name, "results.zip");
     Ok((
         StatusCode::OK,
         [
@@ -694,10 +717,7 @@ pub async fn download(
                 header::CONTENT_TYPE,
                 "application/x-zip-compressed".to_string(),
             ),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{safe_name}_results.zip\""),
-            ),
+            (header::CONTENT_DISPOSITION, disposition),
         ],
         Body::from_stream(guarded),
     )
@@ -775,5 +795,15 @@ mod tests {
         let mut archive = zip::ZipArchive::new(file).expect("解析 zip");
         assert!(archive.by_name("evidence_manifest.json").is_ok());
         assert!(archive.by_name("stream_annotated1.ts").is_ok());
+    }
+
+    #[test]
+    fn content_disposition_handles_non_ascii_task_names() {
+        // 中文任务名曾是 500 的来源：HeaderValue 只接受可见 ASCII。
+        let value = content_disposition("双光 双模型 / 测试", "results.zip");
+        let header = axum::http::HeaderValue::from_str(&value).expect("必须是合法头值");
+        let text = header.to_str().unwrap();
+        assert!(text.contains("filename*="), "{text}");
+        assert!(text.contains("_results.zip"), "{text}");
     }
 }
