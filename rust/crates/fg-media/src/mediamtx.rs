@@ -129,7 +129,15 @@ impl MediaServer {
             return Ok(());
         }
 
-        if !self.cfg.mediamtx_path.is_file() {
+        // 裸文件名（无目录分隔）走 PATH 解析：容器镜像通常把 mediamtx 装到
+        // /usr/local/bin，此时不存在 ResourceDir 内的文件，is_file() 会误判为缺失。
+        let is_bare = self
+            .cfg
+            .mediamtx_path
+            .parent()
+            .map(|parent| parent.as_os_str().is_empty())
+            .unwrap_or(true);
+        if !is_bare && !self.cfg.mediamtx_path.is_file() {
             anyhow::bail!("未找到 mediamtx: {}", self.cfg.mediamtx_path.display());
         }
 
@@ -150,7 +158,9 @@ impl MediaServer {
             .stderr(Stdio::from(log_err));
         fg_platform::process::hide_console(&mut cmd);
 
-        let child = cmd.spawn().context("启动 MediaMTX 失败")?;
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("启动 MediaMTX 失败: {}", self.cfg.mediamtx_path.display()))?;
         tracing::info!("[MediaMTX] 已启动 pid={}", child.id());
         *self.child.lock() = Some(child);
         *self.leased.lock() = false;
@@ -405,5 +415,26 @@ mod tests {
             server.api_url(),
             "http://fg_testuser:S3cretPassw0rd@127.0.0.1:9997"
         );
+    }
+
+    #[tokio::test]
+    async fn missing_bare_binary_reports_spawn_failure() {
+        let dir = std::env::temp_dir().join(format!("fg-mtx-missing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        let mut cfg = test_config();
+        cfg.data_dir = dir.clone();
+        cfg.logs_dir = dir.clone();
+        // 裸文件名意味着走 PATH；这里保证 PATH 中不存在该名字。
+        cfg.mediamtx_path = std::path::PathBuf::from("fg-mediamtx-does-not-exist");
+        cfg.mediamtx_api_port = 0;
+        let server = MediaServer::new(cfg);
+
+        let err = server
+            .ensure_started()
+            .await
+            .expect_err("缺失二进制必须报错而不是静默降级");
+        let message = format!("{err:#}");
+        assert!(message.contains("启动 MediaMTX 失败"), "{message}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
