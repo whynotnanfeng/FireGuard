@@ -289,16 +289,20 @@ fn move_mode_never_deletes_files_of_running_task() {
 
 #[cfg(windows)]
 #[test]
-// 仅 Windows 生效；此处恢复可写就是 Windows 的语义，不存在“world writable”问题。
-#[allow(clippy::permissions_set_readonly_false)]
 fn move_mode_delete_failure_is_only_a_warning() {
+    use std::os::windows::fs::OpenOptionsExt;
+
     let dir = TempDir::new().expect("临时目录");
     write_segments(dir.path(), &[("a.ts", b"a")]);
     let path = dir.path().join("a.ts");
-    let mut permissions = std::fs::metadata(&path).expect("元数据").permissions();
-    // Windows 上只读文件无法删除，用来覆盖“删除失败只告警”分支。
-    permissions.set_readonly(true);
-    std::fs::set_permissions(&path, permissions).expect("设为只读");
+    // 只读位在某些环境（回收站重定向、管理员权限）下仍可移动删除，
+    // 用“不给 FILE_SHARE_DELETE 的打开句柄”制造确定的共享冲突：
+    // 无论删除走 DeleteFile 还是移动到回收站都会失败。
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x0000_0001) // FILE_SHARE_READ
+        .open(&path)
+        .expect("保持共享读句柄");
 
     let uploader = FakeUploader::new();
     let task = UploadTask::segments("t1", dir.path(), false);
@@ -312,10 +316,7 @@ fn move_mode_delete_failure_is_only_a_warning() {
     assert_eq!(report.uploaded, 1);
     assert_eq!(report.failed, 0, "删除失败不能算上传失败");
     assert!(path.is_file(), "删除失败时必须保留本地文件");
-
-    let mut permissions = std::fs::metadata(&path).expect("元数据").permissions();
-    permissions.set_readonly(false);
-    std::fs::set_permissions(&path, permissions).expect("恢复可写");
+    drop(lock);
 }
 
 #[test]
