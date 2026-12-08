@@ -12,6 +12,7 @@ pub mod rbac;
 pub mod rules;
 pub mod scheduler;
 pub mod state;
+pub mod uploader;
 
 use fg_contracts::config::Config;
 use fg_media::config::Config as MediaConfig;

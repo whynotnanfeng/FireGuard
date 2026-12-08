@@ -14,17 +14,26 @@
 //! - **不含 RTP/PS 媒体解包**：INVITE 只协商 SDP，收到 200 OK 后由调用方决定拉流方式。
 //!   后续接入点：把 SDP 里的 `m=video` 端口与 `y=` SSRC 交给 MediaMTX/FFmpeg，
 //!   复用现有 `fg-media` 的采集、标注与录像链路。
-//! - **不含真实 UDP/TCP SIP 监听**：传输层留待后续任务接入；
-//!   [`CascadeClient::keepalive_loop`] 需要调用方提供发送闭包，未注册时明确返回错误。
+//! - **UDP SIP 服务已实现**（[`serve_udp`] / [`SipServer`]）：REGISTER / MESSAGE / INVITE /
+//!   ACK / BYE / OPTIONS 的接收与应答闭环；级联侧仍由 [`CascadeClient::keepalive_loop`]
+//!   借助调用方提供的发送闭包完成。
+//! - **不含 TCP 传输**：`GB28181_TCP` 只为兼容配置保留，本版本固定走 UDP。
 //! - **不含国密/证书**（SM2/SM3/SM4、TLS）：只实现 RFC2617 MD5 摘要的最小校验。
 //! - XML 解析器只服务 MANSCDP 的扁平结构，不是通用 XML 实现；声明 GB2312/GBK 的中文
 //!   文本按 UTF-8 尽力解码，非法字节会变成替换字符，但标签结构不受影响。
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use rand::RngCore;
+use tokio::net::UdpSocket;
+use tokio::time::timeout;
 
 const MANSCDP_CONTENT_TYPE: &str = "Application/MANSCDP+xml";
 const SDP_CONTENT_TYPE: &str = "application/sdp";
@@ -2066,6 +2075,415 @@ impl CascadeClient {
     }
 }
 
+// ── UDP SIP 服务 ───────────────────────────────────────────────────────────
+
+/// 单个 SIP 报文上限。
+///
+/// GB28181 的设备→平台信令只有 REGISTER / Keepalive / Catalog 查询等小报文，
+/// 8KB 已远高于实际需求；设为远低于 UDP 单播上限（IPv4 约 65KB）便于对超长包
+/// 做确定性的拒绝，且不会被内核在 recv 前静默截断。
+const MAX_SIP_PACKET: usize = 8 * 1024;
+
+/// 接收缓冲区：留足余量，保证超限报文能被完整收下再判定，而不是依赖内核截断。
+const RECV_BUFFER: usize = 64 * 1024;
+
+/// 无报文时轮询 shutdown 标志的间隔。
+const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
+
+/// 发送一条 SIP 消息到 `addr`，返回写入字节数。
+pub async fn send_sip(
+    socket: &UdpSocket,
+    addr: SocketAddr,
+    message: &SipMessage,
+) -> io::Result<usize> {
+    socket.send_to(&message.to_bytes(), addr).await
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 由原始报文尽力恢复一条错误响应（解析失败时用）。
+///
+/// 只在能从报文里凑出 `Call-ID` 与 `CSeq` 时返回，否则丢弃——缺这两个头部
+/// 设备无法把响应关联回原请求，回包只会制造噪声。
+fn best_effort_response(raw: &[u8], status: u16, reason: &str) -> Option<SipMessage> {
+    let text = String::from_utf8_lossy(raw);
+    let text: &str = &text;
+    let head = text.split("\r\n\r\n").next().unwrap_or(text);
+    let head = head.split("\n\n").next().unwrap_or(head);
+
+    let (mut via, mut from, mut to, mut call_id, mut cseq) = (None, None, None, None, None);
+    for line in head.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("Via") && via.is_none() {
+            via = Some(value);
+        } else if name.eq_ignore_ascii_case("From") && from.is_none() {
+            from = Some(value);
+        } else if name.eq_ignore_ascii_case("To") && to.is_none() {
+            to = Some(value);
+        } else if name.eq_ignore_ascii_case("Call-ID") && call_id.is_none() {
+            call_id = Some(value);
+        } else if name.eq_ignore_ascii_case("CSeq") && cseq.is_none() {
+            cseq = Some(value);
+        }
+    }
+
+    let call_id = call_id?;
+    let cseq = cseq?;
+    let mut response = SipMessage::new(format!("SIP/2.0 {status} {reason}"));
+    if let Some(via) = via {
+        response.set_header("Via", via);
+    }
+    if let Some(from) = from {
+        response.set_header("From", from);
+    }
+    if let Some(to) = to {
+        if has_tag(&to) {
+            response.set_header("To", to);
+        } else {
+            response.set_header("To", format!("{to};tag={}", stable_tag(&call_id, "to")));
+        }
+    }
+    response.set_header("Call-ID", call_id);
+    response.set_header("CSeq", cseq);
+    Some(response)
+}
+
+fn error_response(message: &SipMessage, status: u16, reason: &str) -> Vec<SipMessage> {
+    match build_response(message, status, reason, &[]) {
+        Ok(response) => vec![response],
+        Err(err) => {
+            tracing::warn!("[GB28181] 构造 {status} 响应失败: {err}");
+            Vec::new()
+        }
+    }
+}
+
+/// INVITE 应答：100 Trying + 200 OK（SDP 占位），并把会话交给状态机跟踪。
+fn invite_responses(
+    message: &SipMessage,
+    config: &GbConfig,
+    sessions: &mut BTreeMap<String, SessionState>,
+) -> Vec<SipMessage> {
+    let call_id = message.call_id().unwrap_or_default().to_string();
+    let mut session = SessionState::new(call_id.clone());
+    if session.on_invite().is_err() {
+        return error_response(message, 500, "Server Internal Error");
+    }
+
+    let mut responses = Vec::new();
+    if let Ok(trying) = build_response(message, 100, "Trying", &[]) {
+        responses.push(trying);
+    }
+    if session.on_response(200).is_ok() {
+        // SDP 只是占位：本模块不解 RTP/PS，真正收流由调用方按 SDP 交给 MediaMTX/FFmpeg。
+        let ssrc = stable_tag(&call_id, "ssrc");
+        let sdp = sdp_play(&config.local_ip, config.local_port, &ssrc);
+        match build_response(message, 200, "OK", sdp.as_bytes()) {
+            Ok(mut ok) => {
+                ok.set_header("Content-Type", SDP_CONTENT_TYPE);
+                ok.set_header("Contact", config.account().contact());
+                responses.push(ok);
+            }
+            Err(err) => tracing::warn!("[GB28181] 构造 INVITE 200 OK 失败: {err}"),
+        }
+    }
+    sessions.insert(call_id, session);
+    responses
+}
+
+/// 把一条已解析的 SIP 请求分派到对应处理逻辑，返回需要回给设备的响应列表。
+fn route_message(
+    message: &SipMessage,
+    registry: &Arc<Mutex<DeviceRegistry>>,
+    config: &GbConfig,
+    sessions: &mut BTreeMap<String, SessionState>,
+    now_ms: u64,
+) -> Vec<SipMessage> {
+    match message.method() {
+        SipMethod::Register => match registry.lock().handle_register(message, now_ms) {
+            Ok(response) => vec![response],
+            Err(err) => {
+                tracing::warn!("[GB28181] REGISTER 处理失败: {err}");
+                error_response(message, 400, "Bad Request")
+            }
+        },
+        SipMethod::Message => match registry.lock().handle_message(message, now_ms) {
+            Ok(response) => vec![response],
+            Err(err) => {
+                tracing::warn!("[GB28181] MESSAGE 处理失败: {err}");
+                error_response(message, 400, "Bad Request")
+            }
+        },
+        SipMethod::Invite => invite_responses(message, config, sessions),
+        SipMethod::Ack => {
+            // ACK 不产生响应；仅推进状态机。
+            if let Some(call_id) = message.call_id() {
+                if let Some(session) = sessions.get_mut(call_id) {
+                    let _ = session.on_ack();
+                }
+            }
+            Vec::new()
+        }
+        SipMethod::Bye => {
+            if let Some(call_id) = message.call_id().map(str::to_string) {
+                if let Some(mut session) = sessions.remove(&call_id) {
+                    let _ = session.on_bye();
+                }
+            }
+            error_response(message, 200, "OK")
+        }
+        SipMethod::Options => error_response(message, 200, "OK"),
+        SipMethod::Unknown => error_response(message, 405, "Method Not Allowed"),
+    }
+}
+
+/// UDP SIP 服务：持有监听 socket 与共享注册表，循环处理收到的信令。
+pub struct SipServer {
+    socket: UdpSocket,
+    registry: Arc<Mutex<DeviceRegistry>>,
+    config: GbConfig,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl SipServer {
+    /// 绑定 UDP 地址。用 `127.0.0.1:0` 可让内核分配端口，再经 [`Self::local_addr`] 取回。
+    pub async fn bind(
+        bind: SocketAddr,
+        registry: Arc<Mutex<DeviceRegistry>>,
+        config: GbConfig,
+        shutdown: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let socket = UdpSocket::bind(bind).await?;
+        Ok(Self {
+            socket,
+            registry,
+            config,
+            shutdown,
+        })
+    }
+
+    /// 实际监听地址（`bind` 传端口 0 时用于回读）。
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    /// 运行接收循环，直到 `shutdown` 置位。
+    ///
+    /// 分派策略：
+    /// - REGISTER → 共享注册表做 401 挑战 / 200 / 403；
+    /// - MESSAGE → Keepalive 刷新、Catalog 查询回 XML；
+    /// - INVITE → 100 Trying + 200 OK；ACK/BYE 推进会话状态机；
+    /// - OPTIONS → 200；未知方法 → 405；
+    /// - 解析失败 → 能凑出 Call-ID/CSeq 时回 400，否则丢弃；
+    /// - 超长包 → 丢弃并记日志。
+    ///
+    /// 未知设备发来的非 REGISTER 不做源地址前置拦截：交给注册表按消息内容判定
+    /// （例如未注册设备的 Keepalive 回 404），避免引入易被伪造的地址白名单。
+    pub async fn run(self) -> io::Result<()> {
+        let Self {
+            socket,
+            registry,
+            config,
+            shutdown,
+        } = self;
+        let local = socket.local_addr()?;
+        tracing::info!("[GB28181] SIP UDP 服务已启动: {local}");
+
+        let mut sessions: BTreeMap<String, SessionState> = BTreeMap::new();
+        let mut buffer = vec![0u8; RECV_BUFFER];
+
+        loop {
+            if shutdown.load(Ordering::Relaxed) {
+                tracing::info!("[GB28181] SIP UDP 服务收到停止信号，退出循环");
+                break;
+            }
+            let (len, source) = match timeout(SHUTDOWN_POLL, socket.recv_from(&mut buffer)).await {
+                Err(_elapsed) => continue,
+                Ok(Err(err)) => {
+                    tracing::warn!("[GB28181] UDP 接收失败: {err}");
+                    continue;
+                }
+                Ok(Ok(pair)) => pair,
+            };
+
+            if len > MAX_SIP_PACKET {
+                tracing::warn!(
+                    "[GB28181] 丢弃超长 SIP 报文 {len} 字节（上限 {MAX_SIP_PACKET}），来源 {source}"
+                );
+                continue;
+            }
+
+            let raw = &buffer[..len];
+            let message = match parse_sip(raw) {
+                Ok(message) => message,
+                Err(err) => {
+                    tracing::warn!("[GB28181] SIP 解析失败（来源 {source}）: {err}");
+                    if let Some(response) = best_effort_response(raw, 400, "Bad Request") {
+                        if let Err(err) = send_sip(&socket, source, &response).await {
+                            tracing::warn!("[GB28181] 回复 400 失败（发往 {source}）: {err}");
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            for response in route_message(&message, &registry, &config, &mut sessions, now_ms()) {
+                if let Err(err) = send_sip(&socket, source, &response).await {
+                    tracing::warn!("[GB28181] 发送 SIP 响应失败（发往 {source}）: {err}");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 便捷入口：绑定并运行直到 `shutdown` 置位。
+///
+/// 需要回读监听端口（测试用 `127.0.0.1:0`）时改用 [`SipServer::bind`] + [`SipServer::run`]。
+pub async fn serve_udp(
+    bind: SocketAddr,
+    registry: Arc<Mutex<DeviceRegistry>>,
+    config: GbConfig,
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<()> {
+    SipServer::bind(bind, registry, config, shutdown)
+        .await?
+        .run()
+        .await
+}
+
+/// 从环境变量装配的运行时配置。
+///
+/// 必需：`GB28181_SIP_ID`。可选：`GB28181_DOMAIN`（缺省取 SIP ID 前 10 位）、
+/// `GB28181_BIND`（缺省 `0.0.0.0:5060`）、`GB28181_PASSWORD`（缺省空）、
+/// `GB28181_TCP`（仅保留兼容，本版本固定 UDP）。
+#[derive(Debug, Clone)]
+pub struct GbServiceConfig {
+    pub bind: SocketAddr,
+    pub config: GbConfig,
+    /// `GB28181_TCP` 是否显式打开；TCP 传输尚未实现，仅用于启动告警。
+    pub tcp: bool,
+}
+
+impl GbServiceConfig {
+    /// 从环境变量读取；未配置 `GB28181_SIP_ID` 时返回 `None`（调用方据此不启动服务）。
+    pub fn from_env() -> Option<Self> {
+        let sip_id = std::env::var("GB28181_SIP_ID").ok()?;
+        let sip_id = sip_id.trim();
+        if sip_id.is_empty() {
+            return None;
+        }
+
+        let domain = std::env::var("GB28181_DOMAIN")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| domain_key(sip_id));
+
+        let password = std::env::var("GB28181_PASSWORD").unwrap_or_default();
+
+        let bind = std::env::var("GB28181_BIND")
+            .ok()
+            .and_then(|value| value.trim().parse::<SocketAddr>().ok())
+            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 5060)));
+
+        // 未显式指定本地 IP 时按绑定地址推断；0.0.0.0 只能作为占位（设备会忽略).
+        let local_ip = match bind.ip() {
+            std::net::IpAddr::V4(v4) if v4.is_unspecified() => "0.0.0.0".to_string(),
+            ip => ip.to_string(),
+        };
+
+        let tcp = std::env::var("GB28181_TCP")
+            .ok()
+            .map(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+
+        Some(Self {
+            bind,
+            config: GbConfig {
+                local_sip_id: sip_id.to_string(),
+                local_domain: domain,
+                local_ip,
+                local_port: bind.port(),
+                password,
+                platform_id: None,
+                catalog_refresh_secs: 3600,
+            },
+            tcp,
+        })
+    }
+}
+
+/// 已启动服务的句柄：可读监听地址、共享注册表，并可请求停止或等待退出。
+pub struct GbServiceHandle {
+    pub local_addr: SocketAddr,
+    pub registry: Arc<Mutex<DeviceRegistry>>,
+    shutdown: Arc<AtomicBool>,
+    join: tokio::task::JoinHandle<io::Result<()>>,
+}
+
+impl GbServiceHandle {
+    /// 请求服务循环退出（下一次 shutdown 轮询生效）。
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    /// 等待服务循环结束。
+    pub async fn wait(self) -> io::Result<()> {
+        self.join.await.map_err(io::Error::other)?
+    }
+
+    /// 直接中止后台任务。
+    pub fn abort(&self) {
+        self.join.abort();
+    }
+}
+
+/// 在当前 tokio 运行时中启动 UDP SIP 服务，返回句柄。
+///
+/// 这是唯一自动启动入口；任务生命周期接线（何时随引擎启动/停止）由调用方负责，
+/// 本模块不在 fg-app 内自动拉起。绑定失败会作为 `Err` 返回，由调用方明确记录。
+pub async fn spawn(cfg: GbServiceConfig) -> io::Result<GbServiceHandle> {
+    if cfg.tcp {
+        tracing::warn!("[GB28181] GB28181_TCP 已设置，但 TCP 传输尚未实现，按 UDP 启动");
+    }
+    let registry = Arc::new(Mutex::new(DeviceRegistry::new(cfg.config.clone())));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let server = SipServer::bind(
+        cfg.bind,
+        registry.clone(),
+        cfg.config.clone(),
+        shutdown.clone(),
+    )
+    .await?;
+    let local_addr = server.local_addr()?;
+    let join = tokio::spawn(server.run());
+    Ok(GbServiceHandle {
+        local_addr,
+        registry,
+        shutdown,
+        join,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2719,5 +3137,326 @@ mod tests {
             md5_hex("The quick brown fox jumps over the lazy dog"),
             "9e107d9d372bb6826bd81d3542a419d6"
         );
+    }
+
+    // ── UDP SIP 服务（本机回环）────────────────────────────────────────────
+
+    use tokio::net::UdpSocket;
+
+    type UdpServerFixture = (
+        SocketAddr,
+        Arc<parking_lot::Mutex<DeviceRegistry>>,
+        Arc<AtomicBool>,
+        tokio::task::JoinHandle<io::Result<()>>,
+    );
+
+    async fn start_udp_server() -> UdpServerFixture {
+        let cfg = test_config();
+        let registry = Arc::new(parking_lot::Mutex::new(DeviceRegistry::new(cfg.clone())));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server = SipServer::bind(
+            "127.0.0.1:0".parse().expect("回环地址"),
+            registry.clone(),
+            cfg,
+            shutdown.clone(),
+        )
+        .await
+        .expect("启动 SIP 服务");
+        let addr = server.local_addr().expect("读取本地地址");
+        let handle = tokio::spawn(server.run());
+        (addr, registry, shutdown, handle)
+    }
+
+    async fn connected_client(addr: SocketAddr) -> UdpSocket {
+        let client = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("绑定客户端 socket");
+        client.connect(addr).await.expect("连接服务端");
+        client
+    }
+
+    async fn recv_sip(socket: &UdpSocket) -> SipMessage {
+        let mut buffer = vec![0u8; RECV_BUFFER];
+        let len = timeout(Duration::from_secs(2), socket.recv(&mut buffer))
+            .await
+            .expect("等待 SIP 响应超时")
+            .expect("接收 SIP 响应失败");
+        parse_sip(&buffer[..len]).expect("解析 SIP 响应")
+    }
+
+    async fn stop_server(
+        shutdown: &Arc<AtomicBool>,
+        handle: tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        shutdown.store(true, Ordering::SeqCst);
+        let outcome = timeout(Duration::from_secs(2), handle).await;
+        assert!(outcome.is_ok(), "shutdown 后服务循环应退出");
+    }
+
+    async fn udp_register(client: &UdpSocket, device_id: &str, password: &str) {
+        let uri = "sip:3402000000";
+        let account = SipAccount::new(device_id, "3402000000", "127.0.0.1", 5060);
+        let request = SipMessage::register(&account, uri, &format!("reg-{device_id}"), 1, 3600);
+        client
+            .send(&request.to_bytes())
+            .await
+            .expect("发送 REGISTER");
+        let challenge = recv_sip(client).await;
+        assert_eq!(
+            challenge.status_code(),
+            Some(401),
+            "首次 REGISTER 应收到挑战"
+        );
+        let challenge_header = challenge
+            .header("WWW-Authenticate")
+            .expect("WWW-Authenticate")
+            .to_string();
+        let authorization =
+            digest_authorization("REGISTER", uri, device_id, password, &challenge_header)
+                .expect("计算摘要");
+        let mut authenticated = request;
+        authenticated.set_header("Authorization", authorization);
+        client
+            .send(&authenticated.to_bytes())
+            .await
+            .expect("发送带摘要 REGISTER");
+        let ok = recv_sip(client).await;
+        assert_eq!(ok.status_code(), Some(200), "带正确摘要的 REGISTER 应成功");
+    }
+
+    #[tokio::test]
+    async fn udp_register_challenge_then_accepts() {
+        let (addr, registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let device_id = "34020000001320000001";
+        udp_register(&client, device_id, "12345678").await;
+        assert!(registry.lock().device(device_id).is_some(), "设备应已注册");
+        assert_eq!(registry.lock().online_count(), 1);
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_register_wrong_password_rejected() {
+        let (addr, registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let device_id = "34020000001320000001";
+        let uri = "sip:3402000000";
+        let account = SipAccount::new(device_id, "3402000000", "127.0.0.1", 5060);
+        let request = SipMessage::register(&account, uri, "wrong-pass-1", 1, 3600);
+        client
+            .send(&request.to_bytes())
+            .await
+            .expect("发送 REGISTER");
+        let challenge = recv_sip(&client).await;
+        assert_eq!(challenge.status_code(), Some(401));
+        let challenge_header = challenge.header("WWW-Authenticate").unwrap().to_string();
+        let authorization = digest_authorization(
+            "REGISTER",
+            uri,
+            device_id,
+            "bad-password",
+            &challenge_header,
+        )
+        .expect("计算摘要");
+        let mut authenticated = request;
+        authenticated.set_header("Authorization", authorization);
+        client
+            .send(&authenticated.to_bytes())
+            .await
+            .expect("发送带摘要 REGISTER");
+        let rejected = recv_sip(&client).await;
+        assert!(matches!(rejected.status_code(), Some(401) | Some(403)));
+        assert!(
+            registry.lock().device(device_id).is_none(),
+            "设备不应注册成功"
+        );
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_keepalive_returns_200() {
+        let (addr, _registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let device_id = "34020000001320000001";
+        udp_register(&client, device_id, "12345678").await;
+
+        let keepalive = Keepalive {
+            device_id: device_id.into(),
+            sn: 2,
+            status: "OK".into(),
+            time: Some("2026-12-08T10:00:00".into()),
+        };
+        let account = SipAccount::new(device_id, "3402000000", "127.0.0.1", 5060);
+        let message = SipMessage::message(
+            &account,
+            "sip:34020000002000000001@3402000000",
+            "ka-1",
+            2,
+            keepalive.to_xml().as_bytes(),
+        );
+        client
+            .send(&message.to_bytes())
+            .await
+            .expect("发送 Keepalive");
+        let response = recv_sip(&client).await;
+        assert_eq!(response.status_code(), Some(200));
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_catalog_query_returns_device_xml() {
+        let (addr, registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let device_id = "34020000001320000001";
+        udp_register(&client, device_id, "12345678").await;
+        registry
+            .lock()
+            .update_catalog(
+                device_id,
+                vec![catalog_item("34020000001320000101", "通道一")],
+                0,
+            )
+            .expect("写入目录");
+
+        let query = CatalogQuery {
+            device_id: "34020000002000000001".into(),
+            sn: 7,
+        };
+        let account = SipAccount::new(device_id, "3402000000", "127.0.0.1", 5060);
+        let message = SipMessage::message(
+            &account,
+            "sip:34020000002000000001@3402000000",
+            "cat-1",
+            3,
+            query.to_xml().as_bytes(),
+        );
+        client
+            .send(&message.to_bytes())
+            .await
+            .expect("发送 Catalog 查询");
+        let response = recv_sip(&client).await;
+        assert_eq!(response.status_code(), Some(200));
+        let body = String::from_utf8_lossy(&response.body);
+        assert!(
+            body.contains("<CmdType>Catalog</CmdType>"),
+            "响应应含 Catalog"
+        );
+        assert!(body.contains("34020000001320000101"), "响应应含设备通道");
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_keepalive_unknown_device_answered() {
+        let (addr, _registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let device_id = "34020000001320000009";
+        let keepalive = Keepalive {
+            device_id: device_id.into(),
+            sn: 1,
+            status: "OK".into(),
+            time: None,
+        };
+        let account = SipAccount::new(device_id, "3402000000", "127.0.0.1", 5060);
+        let message = SipMessage::message(
+            &account,
+            "sip:34020000002000000001@3402000000",
+            "ka-unknown",
+            1,
+            keepalive.to_xml().as_bytes(),
+        );
+        client
+            .send(&message.to_bytes())
+            .await
+            .expect("发送 Keepalive");
+        let response = recv_sip(&client).await;
+        // 未注册设备不刷新状态：实现回 404；任务允许 200/400 变体，这里兼容校验。
+        assert!(matches!(
+            response.status_code(),
+            Some(200) | Some(400) | Some(404)
+        ));
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_invalid_packet_returns_400() {
+        let (addr, _registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let raw = b"BOGUS start line\r\nFrom: <sip:34020000001320000001@3402000000>;tag=1\r\nTo: <sip:34020000002000000001@3402000000>\r\nCall-ID: bad-1\r\nCSeq: 1 MESSAGE\r\nContent-Length: 0\r\n\r\n";
+        client.send(raw).await.expect("发送非法报文");
+        let response = recv_sip(&client).await;
+        assert_eq!(response.status_code(), Some(400));
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_garbage_packet_dropped_server_survives() {
+        let (addr, _registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        client
+            .send(b"not a sip message at all")
+            .await
+            .expect("发送垃圾报文");
+        // 垃圾包无 Call-ID/CSeq，应被丢弃；随后正常 REGISTER 仍拿到 401 证明服务存活。
+        let account = SipAccount::new("34020000001320000001", "3402000000", "127.0.0.1", 5060);
+        let request = SipMessage::register(&account, "sip:3402000000", "after-garbage", 1, 3600);
+        client
+            .send(&request.to_bytes())
+            .await
+            .expect("发送 REGISTER");
+        let response = recv_sip(&client).await;
+        assert_eq!(response.status_code(), Some(401));
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_oversize_packet_dropped_without_panic() {
+        let (addr, _registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let oversize = vec![b'A'; MAX_SIP_PACKET + 1024];
+        client.send(&oversize).await.expect("发送超长报文");
+        // 超长包被丢弃；服务不 panic，后续正常 REGISTER 仍能收到 401。
+        let account = SipAccount::new("34020000001320000001", "3402000000", "127.0.0.1", 5060);
+        let request = SipMessage::register(&account, "sip:3402000000", "after-oversize", 1, 3600);
+        client
+            .send(&request.to_bytes())
+            .await
+            .expect("发送 REGISTER");
+        let response = recv_sip(&client).await;
+        assert_eq!(response.status_code(), Some(401));
+        stop_server(&shutdown, handle).await;
+    }
+
+    #[tokio::test]
+    async fn udp_shutdown_stops_loop() {
+        let (_addr, _registry, shutdown, handle) = start_udp_server().await;
+        shutdown.store(true, Ordering::SeqCst);
+        let outcome = timeout(Duration::from_secs(2), handle).await;
+        assert!(outcome.is_ok(), "shutdown 后循环应退出");
+        assert!(outcome.expect("已完成").is_ok(), "循环应以 Ok 结束");
+    }
+
+    #[tokio::test]
+    async fn udp_invite_then_ack_bye() {
+        let (addr, _registry, shutdown, handle) = start_udp_server().await;
+        let client = connected_client(addr).await;
+        let device_id = "34020000001320000001";
+        let target = "sip:34020000002000000001@3402000000";
+        let account = SipAccount::new(device_id, "3402000000", "127.0.0.1", 5060);
+        let sdp = sdp_play("127.0.0.1", 30000, "0000000001");
+        let invite = SipMessage::invite(&account, target, "invite-1", 1, &sdp);
+        client.send(&invite.to_bytes()).await.expect("发送 INVITE");
+        let trying = recv_sip(&client).await;
+        assert_eq!(trying.status_code(), Some(100));
+        let ok = recv_sip(&client).await;
+        assert_eq!(ok.status_code(), Some(200));
+        assert!(String::from_utf8_lossy(&ok.body).contains("m=video"));
+
+        let ack = SipMessage::ack(&account, target, "invite-1", 2, Some("tag1"));
+        client.send(&ack.to_bytes()).await.expect("发送 ACK");
+        let bye = SipMessage::bye(&account, target, "invite-1", 3, Some("tag1"));
+        client.send(&bye.to_bytes()).await.expect("发送 BYE");
+        let bye_response = recv_sip(&client).await;
+        assert_eq!(bye_response.status_code(), Some(200));
+        stop_server(&shutdown, handle).await;
     }
 }

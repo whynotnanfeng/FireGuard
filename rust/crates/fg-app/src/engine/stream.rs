@@ -12,12 +12,14 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::alerts::{Alert, AlertAction, AlertConfig, AlertFilter, AlertManager, AlertStatus};
+use crate::batching::{batch_or_direct, BatchCallError, BatchPayload, BatchService, IrPayload};
 use crate::engine::{DetectionInsert, Engine, RecordJob, TrackInsert};
 use crate::plans::{build_plans, version_changed, RunPlans, RunProvenance};
 use crate::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, SnapshotTarget};
 use fg_contracts::events::Severity;
 use fg_domain::candidate::AlignmentConfig;
 use fg_domain::time::{epoch_ms_to_beijing_naive, now_epoch_ms};
+use fg_domain::Detection;
 use fg_infer::alignment::frames_within_skew;
 use fg_infer::breaker::BreakerState;
 use fg_infer::fusion::{FusionEngine, ModelDetection};
@@ -567,7 +569,15 @@ impl StreamSession {
             };
 
             let infer_started = Instant::now();
-            let outcomes = run_models(&detectors, &frame, ir_frame.as_deref(), width, height);
+            let outcomes = run_models(
+                &detectors,
+                &frame,
+                ir_frame.as_deref(),
+                width,
+                height,
+                crate::batching::batch_service(),
+                &self.task_id,
+            );
             let infer_elapsed_ms = infer_started.elapsed().as_millis() as u64;
             let mut per_model = Vec::with_capacity(outcomes.len());
             let mut fatal: Option<(usize, String)> = None;
@@ -1288,35 +1298,56 @@ fn run_models(
     ir_frame: Option<&CapturedFrame>,
     width: usize,
     height: usize,
+    batch: Option<&BatchService>,
+    stream_id: &str,
 ) -> Vec<ModelOutcome> {
-    let work = |plan: &ModelPlan, detector: &fg_infer::detector::Detector| -> ModelOutcome {
-        let ir_arg = if detector.is_rgbir {
-            ir_frame.map(|f| (f.data.as_slice(), width, height))
-        } else {
-            None
-        };
+    // 批处理要把帧交给 worker 线程，必须拥有数据；只在开启批处理时整帧拷一次，
+    // 同一帧的所有模型请求共享同一个 `Arc`，不会按模型重复拷贝。
+    let shared_rgb = batch.map(|_| Arc::new(frame.data.clone()));
+    // IR 帧只有双光模型会用到：没有 RGBIR 模型时不复制，避免每帧白拷一份。
+    let needs_ir = detectors
+        .iter()
+        .flatten()
+        .any(|(_, detector)| detector.is_rgbir);
+    let shared_ir = if batch.is_some() && needs_ir {
+        ir_frame.map(|f| (Arc::new(f.data.clone()), width, height))
+    } else {
+        None
+    };
+
+    let work = |plan: &ModelPlan, detector: &Arc<fg_infer::detector::Detector>| -> ModelOutcome {
         let started = Instant::now();
-        // checked 版本把错误向上传播；是否熔断由调用方按连续失败次数决定。
-        let result = detector.detect_checked(
-            &frame.data,
-            width,
-            height,
-            ir_arg,
-            plan.threshold,
-            &plan.label_mapping,
+        // 批服务不可用（队列满/预算拒绝/关闭）时回退直调；关闭时完全不进批路径。
+        let (result, batch_error) = batch_or_direct(
+            batch,
+            |service| {
+                let rgb = shared_rgb
+                    .as_ref()
+                    .ok_or_else(|| BatchCallError::Unavailable("缺少可共享的帧数据".to_string()))?;
+                let payload =
+                    build_batch_payload(plan, detector, rgb, shared_ir.as_ref(), width, height);
+                let detections = service.infer_one(
+                    (plan.model_path.clone(), plan.use_gpu),
+                    Arc::clone(detector),
+                    stream_id,
+                    payload,
+                    0,
+                )?;
+                Ok(Ok(model_detection(plan, detector, detections)))
+            },
+            || direct_detect(plan, detector, frame, ir_frame, width, height),
         );
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let (Some(error), Some(service)) = (&batch_error, batch) {
+            let total = service.stats().fallbacks;
+            if total == 1 || total.is_multiple_of(100) {
+                tracing::warn!(
+                    "[Batch] task={stream_id} 批处理不可用，回退直调（累计 {total} 次）: {error}"
+                );
+            }
+        }
         ModelOutcome {
-            elapsed_ms,
-            result: result
-                .map(|detections| ModelDetection {
-                    model_weight: plan.weight,
-                    detections,
-                    input_types: plan.input_types.clone(),
-                    is_rgbir: detector.is_rgbir,
-                    per_class_config: plan.per_class_config.clone(),
-                })
-                .map_err(|err| format!("{err:#}")),
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            result,
         }
     };
 
@@ -1336,6 +1367,76 @@ fn run_models(
             .map(|(plan, detector)| work(plan, detector))
             .collect()
     })
+}
+
+/// 直调 Detector：批处理关闭或失败时的原有路径。
+fn direct_detect(
+    plan: &ModelPlan,
+    detector: &fg_infer::detector::Detector,
+    frame: &CapturedFrame,
+    ir_frame: Option<&CapturedFrame>,
+    width: usize,
+    height: usize,
+) -> Result<ModelDetection, String> {
+    let ir_arg = if detector.is_rgbir {
+        ir_frame.map(|f| (f.data.as_slice(), width, height))
+    } else {
+        None
+    };
+    detector
+        .detect_checked(
+            &frame.data,
+            width,
+            height,
+            ir_arg,
+            plan.threshold,
+            &plan.label_mapping,
+        )
+        .map(|detections| model_detection(plan, detector, detections))
+        .map_err(|err| format!("{err:#}"))
+}
+
+fn model_detection(
+    plan: &ModelPlan,
+    detector: &fg_infer::detector::Detector,
+    detections: Vec<Detection>,
+) -> ModelDetection {
+    ModelDetection {
+        model_weight: plan.weight,
+        detections,
+        input_types: plan.input_types.clone(),
+        is_rgbir: detector.is_rgbir,
+        per_class_config: plan.per_class_config.clone(),
+    }
+}
+
+/// 构造批请求载荷：RGB/IR 帧用 `Arc` 共享，阈值与类别映射来自模型计划。
+fn build_batch_payload(
+    plan: &ModelPlan,
+    detector: &fg_infer::detector::Detector,
+    rgb: &Arc<Vec<u8>>,
+    ir: Option<&(Arc<Vec<u8>>, usize, usize)>,
+    width: usize,
+    height: usize,
+) -> BatchPayload {
+    let ir = if detector.is_rgbir {
+        ir.map(|(bytes, ir_width, ir_height)| IrPayload {
+            width: u32::try_from(*ir_width).unwrap_or(0),
+            height: u32::try_from(*ir_height).unwrap_or(0),
+            bytes: Arc::clone(bytes),
+        })
+    } else {
+        None
+    };
+    BatchPayload {
+        width: u32::try_from(width).unwrap_or(0),
+        height: u32::try_from(height).unwrap_or(0),
+        channels: 3,
+        bytes: Arc::clone(rgb),
+        ir,
+        conf: plan.threshold,
+        label_mapping: Arc::new(plan.label_mapping.clone()),
+    }
 }
 
 /// 连续失败达阈值、或运行时已标记不健康时，让任务失败（P-B05）。
