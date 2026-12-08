@@ -161,12 +161,12 @@ impl Config {
             resource_dir.join("../frontend/dist")
         };
 
-        let mediamtx_path =
-            find_binary(&resource_dir, "mediamtx.exe").unwrap_or_else(|| PathBuf::from("mediamtx"));
-        let ffmpeg_path =
-            find_binary(&resource_dir, "ffmpeg.exe").unwrap_or_else(|| PathBuf::from("ffmpeg"));
-        let ffprobe_path =
-            find_binary(&resource_dir, "ffprobe.exe").unwrap_or_else(|| PathBuf::from("ffprobe"));
+        let mediamtx_path = find_binary(&resource_dir, &platform_binary("mediamtx"))
+            .unwrap_or_else(|| PathBuf::from(platform_binary("mediamtx")));
+        let ffmpeg_path = find_binary(&resource_dir, &platform_binary("ffmpeg"))
+            .unwrap_or_else(|| PathBuf::from(platform_binary("ffmpeg")));
+        let ffprobe_path = find_binary(&resource_dir, &platform_binary("ffprobe"))
+            .unwrap_or_else(|| PathBuf::from(platform_binary("ffprobe")));
 
         let mode = std::env::var("FIREGUARD_MODE").unwrap_or_else(|_| "production".to_string());
         // 显式 profile 非法值必须让启动失败（4.7：明确失败，不静默 clamp）。
@@ -257,6 +257,18 @@ fn default_gpu_enabled(resource_dir: &Path) -> bool {
     candidates.iter().any(|p| p.is_file())
 }
 
+/// 平台可执行文件文件名：Windows 带 `.exe`，其他平台不带扩展名。
+///
+/// 容器镜像把 MediaMTX/FFmpeg 装到 PATH（如 `/usr/local/bin`），因此 Unix 侧
+/// 必须用无扩展名参与资源目录探测与 PATH 兜底，不能硬编码 `.exe`。
+fn platform_binary(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
 /// 数据目录与密钥的解析已迁移到 `fg-platform`（见 `paths` / `secret` 模块）。
 fn find_binary(resource_dir: &Path, name: &str) -> Option<PathBuf> {
     let candidates = [
@@ -270,6 +282,16 @@ fn find_binary(resource_dir: &Path, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_binary_uses_exe_only_on_windows() {
+        let name = platform_binary("mediamtx");
+        if cfg!(windows) {
+            assert_eq!(name, "mediamtx.exe");
+        } else {
+            assert_eq!(name, "mediamtx");
+        }
+    }
 
     #[test]
     fn retention_defaults_and_clamps() {

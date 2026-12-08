@@ -259,7 +259,7 @@ fn verify_runtime(cfg: &Config) -> Result<()> {
         ("FFprobe", &cfg.ffprobe_path),
         ("MediaMTX", &cfg.mediamtx_path),
     ] {
-        if !path.is_file() {
+        if !binary_available(path) {
             missing.push(format!("{label}（{}）", path.display()));
         }
     }
@@ -271,7 +271,7 @@ fn verify_runtime(cfg: &Config) -> Result<()> {
             tracing::info!("推理运行时: {}", dll.display());
         } else {
             tracing::warn!(
-                "未找到 onnxruntime.dll（{}），AI 推理将不可用",
+                "未找到 onnxruntime 动态库（{}），AI 推理将不可用",
                 dll.display()
             );
         }
@@ -284,11 +284,36 @@ fn verify_runtime(cfg: &Config) -> Result<()> {
     }
 }
 
+/// 可执行文件是否可用：显式路径要求文件存在；裸文件名还允许经 PATH 解析。
+///
+/// 容器/系统包安装的 ffmpeg、mediamtx 只在 PATH 上，用 `is_file()` 会误报缺失。
+fn binary_available(path: &std::path::Path) -> bool {
+    if path.is_file() {
+        return true;
+    }
+    let is_bare = path
+        .parent()
+        .map(|parent| parent.as_os_str().is_empty())
+        .unwrap_or(true);
+    if !is_bare {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+}
+
 fn resolve_onnxruntime(cfg: &Config) -> std::path::PathBuf {
-    if let Ok(path) = std::env::var("ONNXRUNTIME_DLL") {
-        let p = std::path::PathBuf::from(path);
-        if p.is_file() {
-            return p;
+    for key in ["ONNXRUNTIME_DLL", "ONNXRUNTIME_LIB"] {
+        if let Ok(path) = std::env::var(key) {
+            let p = std::path::PathBuf::from(path);
+            if p.is_file() {
+                return p;
+            }
         }
     }
     let exe_dir = std::env::current_exe()
@@ -297,9 +322,13 @@ fn resolve_onnxruntime(cfg: &Config) -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let candidates = [
         exe_dir.join("onnxruntime.dll"),
+        exe_dir.join("libonnxruntime.so"),
         exe_dir.join("onnxruntime").join("onnxruntime.dll"),
+        exe_dir.join("lib").join("libonnxruntime.so"),
         cfg.resource_dir.join("bin").join("onnxruntime.dll"),
+        cfg.resource_dir.join("bin").join("libonnxruntime.so"),
         cfg.resource_dir.join("onnxruntime").join("onnxruntime.dll"),
+        cfg.resource_dir.join("lib").join("libonnxruntime.so"),
     ];
     candidates
         .into_iter()
