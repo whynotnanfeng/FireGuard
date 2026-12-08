@@ -118,7 +118,7 @@ const INSERT_TASK_SQL: &str = "INSERT INTO tasks \
     VALUES ($1, $2, $3, $4, $5, 'rgb', 'upload')";
 
 const UPDATE_TASK_SQL: &str = "UPDATE tasks \
-    SET name = $1, status = $2, task_type = $3, updated_at = now() WHERE id = $4";
+    SET name = $1, status = $2, task_type = $3, updated_at = $4 WHERE id = $5";
 
 const DELETE_TASK_SQL: &str = "DELETE FROM tasks WHERE id = $1";
 
@@ -136,76 +136,14 @@ fn limit_to_i64(limit: Option<usize>) -> i64 {
 
 /// 生成表结构与索引（幂等）。
 ///
-/// 字段与 SQLite 的 `tasks` 对齐，额外保留 `config_version` 作为配置变更版本号；
-/// 旧库缺少该列时用 `ADD COLUMN IF NOT EXISTS` 补齐。
+/// PostgreSQL 表结构以 `fg-store` 的迁移为唯一事实源。此前这里另写了一份
+/// `CREATE TABLE IF NOT EXISTS`，与 fg-store 的定义（时间列类型、外键级联、
+/// use_gpu 存 0/1 等）不一致；先执行的一方会“赢”，另一方的绑定类型随即失配。
 pub async fn ensure_schema(pool: &PgPool) -> Result<(), RepositoryError> {
-    let statements = [
-        r#"CREATE TABLE IF NOT EXISTS tasks (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            task_type TEXT NOT NULL,
-            input_types TEXT NOT NULL DEFAULT 'rgb',
-            source_path TEXT NOT NULL DEFAULT '',
-            source_type TEXT NOT NULL DEFAULT 'upload',
-            status TEXT NOT NULL DEFAULT 'pending',
-            progress INTEGER NOT NULL DEFAULT 0,
-            error_msg TEXT NOT NULL DEFAULT '',
-            detection_config TEXT NOT NULL DEFAULT '{}',
-            use_gpu BOOLEAN NOT NULL DEFAULT FALSE,
-            has_history BOOLEAN NOT NULL DEFAULT FALSE,
-            cumulative_running_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-            session_start_time TIMESTAMPTZ,
-            session_count INTEGER NOT NULL DEFAULT 0,
-            first_session_start_time TIMESTAMPTZ,
-            config_version INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )"#,
-        r#"CREATE TABLE IF NOT EXISTS detection_models (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            format TEXT NOT NULL,
-            input_types TEXT NOT NULL,
-            file_path TEXT NOT NULL,
-            description TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL,
-            label_config TEXT,
-            default_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.25,
-            class_names TEXT NOT NULL DEFAULT '[]',
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )"#,
-        r#"CREATE TABLE IF NOT EXISTS task_models (
-            id TEXT PRIMARY KEY,
-            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-            model_id TEXT NOT NULL REFERENCES detection_models(id),
-            weight DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-            per_class_thresholds TEXT NOT NULL DEFAULT '{}',
-            enabled_classes TEXT NOT NULL DEFAULT '[]',
-            order_index INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        )"#,
-        "CREATE INDEX IF NOT EXISTS ix_tasks_user_id ON tasks(user_id)",
-        "CREATE INDEX IF NOT EXISTS ix_tasks_created_at ON tasks(created_at DESC)",
-        "CREATE INDEX IF NOT EXISTS ix_detection_models_user_id ON detection_models(user_id)",
-        "CREATE INDEX IF NOT EXISTS ix_task_models_task_id ON task_models(task_id)",
-        "CREATE INDEX IF NOT EXISTS ix_task_models_model_id ON task_models(model_id)",
-    ];
-    for statement in statements {
-        sqlx::query(statement)
-            .execute(pool)
-            .await
-            .map_err(backend_error)?;
-    }
-    // 旧库可能没有配置版本列；CREATE TABLE IF NOT EXISTS 不会补列，这里显式补齐。
-    sqlx::query(
-        "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS config_version INTEGER NOT NULL DEFAULT 0",
-    )
-    .execute(pool)
-    .await
-    .map_err(backend_error)?;
-    Ok(())
+    fg_store::migrate::run_migrations_pg(pool)
+        .await
+        .map(|_| ())
+        .map_err(|err| RepositoryError::Backend(err.to_string()))
 }
 
 /// 构造列表查询（可见性谓词在 SQL 层收窄，避免把全库任务读进内存）。
@@ -280,6 +218,9 @@ impl Repository<TaskEntity> for PgTaskRepository {
             .bind(&entity.name)
             .bind(&entity.status)
             .bind(&entity.task_type)
+            // 时间统一为 UTC epoch 毫秒（BIGINT），与 fg-store 的 PG 结构一致；
+            // 用 now() 会写入 timestamptz，与列类型不匹配。
+            .bind(fg_domain::time::now_epoch_ms())
             .bind(&entity.id)
             .execute(&self.pool)
             .await
@@ -496,6 +437,19 @@ mod tests {
             .await
             .expect("连接 PostgreSQL 失败");
         ensure_schema(&pool).await.expect("建表失败");
+
+        // tasks.user_id 有指向 users(id) 的外键，先确保测试属主存在。
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at, roles) \
+             VALUES ($1, $2, $3, $4, 'system_admin') ON CONFLICT (id) DO NOTHING",
+        )
+        .bind("user-it")
+        .bind(format!("user-it-{}", uuid::Uuid::new_v4().simple()))
+        .bind("test-hash")
+        .bind(0_i64)
+        .execute(&pool)
+        .await
+        .expect("创建测试用户");
 
         let repo = PgTaskRepository::new(pool);
         let id = format!("test-{}", uuid::Uuid::new_v4());

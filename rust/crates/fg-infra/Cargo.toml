@@ -19,10 +19,12 @@ uuid = { version = "1", features = ["v4"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "derive"], optional = true }
 redis = { version = "0.27", features = ["tokio-comp", "streams", "script"], optional = true }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "behavior-version-latest"], optional = true }
+# PostgreSQL 表结构以 fg-store 的迁移为唯一事实源，避免两处建表定义漂移。
+fg-store = { path = "../fg-store", features = ["postgres"], optional = true }
 
 [features]
 default = []
-postgres = ["dep:sqlx"]
+postgres = ["dep:sqlx", "dep:fg-store"]
 redis-streams = ["dep:redis"]
 object-store = ["dep:aws-sdk-s3"]
 

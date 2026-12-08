@@ -1874,7 +1874,8 @@ async fn backfill_audit_chain_pg(pool: &sqlx::PgPool) -> Result<()> {
     use fg_contracts::audit_chain::{next_link, AuditLink};
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(?)")
+    // PostgreSQL 占位符是 $1；写成 ? 会在准备语句时报语法错误。
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(AUDIT_CHAIN_LOCK)
         .execute(&mut *tx)
         .await

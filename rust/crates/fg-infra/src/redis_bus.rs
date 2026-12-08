@@ -231,10 +231,19 @@ impl EventBus for RedisEventBus {
         let start = replay_start_id(from);
         let count = isize::try_from(limit).unwrap_or(isize::MAX);
         let mut conn = self.conn.clone();
-        let entries: Vec<HashMap<String, String>> = conn
-            .xrange_count(stream.as_str(), start.as_str(), "+", count)
+        // 直接读 `redis::Value` 再手工解析：RESP2/RESP3 对 XRANGE 的嵌套编码不同，
+        // 依赖 `xrange_count` 的 HashMap 反序列化在 RESP3 连接上会报
+        // “Response type not string compatible”。
+        let raw: redis::Value = redis::cmd("XRANGE")
+            .arg(&stream)
+            .arg(start.as_str())
+            .arg("+")
+            .arg("COUNT")
+            .arg(count as i64)
+            .query_async(&mut conn)
             .await
             .map_err(|err| EventBusError::Unavailable(format!("Redis XRANGE 失败: {err}")))?;
+        let entries = parse_stream_entries(raw);
         let mut events = Vec::with_capacity(entries.len());
         for entry in entries {
             let Some(payload) = entry.get("event") else {
@@ -249,6 +258,52 @@ impl EventBus for RedisEventBus {
         }
         Ok(events)
     }
+}
+
+/// 解析一条 Stream 记录的字段；RESP2 用平铺数组，RESP3 也可能是 Map。
+fn stream_fields(value: &redis::Value) -> HashMap<String, String> {
+    use redis::{FromRedisValue, Value};
+    let mut map = HashMap::new();
+    let mut insert = |key: &Value, val: &Value| {
+        if let (Ok(key), Ok(val)) = (String::from_redis_value(key), String::from_redis_value(val)) {
+            map.insert(key, val);
+        }
+    };
+    match value {
+        Value::Array(items) => {
+            for chunk in items.chunks(2) {
+                if chunk.len() == 2 {
+                    insert(&chunk[0], &chunk[1]);
+                }
+            }
+        }
+        Value::Map(pairs) => {
+            for (key, val) in pairs {
+                insert(key, val);
+            }
+        }
+        _ => {}
+    }
+    map
+}
+
+/// 把 XRANGE 的原始回复解析成字段表，兼容 RESP2 / RESP3。
+fn parse_stream_entries(value: redis::Value) -> Vec<HashMap<String, String>> {
+    use redis::Value;
+    let Value::Array(entries) = value else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Value::Array(pair) = entry else {
+            continue;
+        };
+        if pair.len() < 2 {
+            continue;
+        }
+        out.push(stream_fields(&pair[1]));
+    }
+    out
 }
 
 /// 订阅后台任务的共享上下文，避免每个辅助函数都传一长串参数。
