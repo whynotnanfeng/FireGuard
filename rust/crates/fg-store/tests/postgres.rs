@@ -266,6 +266,7 @@ async fn record_batch_and_savepoints() {
     );
 
     // PG 语句失败会中止事务；保存点必须让后续正常行仍然提交。
+    // 批次里第一条 dup 是正常写入，第二条才触发主键冲突。
     let duplicate = detection(&format!("{task_id}-dup"));
     let result = records
         .write_batch(
@@ -284,8 +285,8 @@ async fn record_batch_and_savepoints() {
             .await
             .expect("最近记录")
             .len(),
-        2,
-        "冲突行被跳过，其余行仍提交"
+        3,
+        "r1 + 首次 dup + 冲突后的 r2 都应提交"
     );
 
     let (total, events) = records
@@ -327,7 +328,7 @@ async fn record_batch_and_savepoints() {
         .purge_task_data_before(&task_id, 4_070_908_800_000)
         .await
         .expect("清理记录");
-    assert_eq!(deleted, 3, "两条记录 + 一条事件");
+    assert_eq!(deleted, 4, "三条记录 + 一条事件");
 }
 
 #[tokio::test]

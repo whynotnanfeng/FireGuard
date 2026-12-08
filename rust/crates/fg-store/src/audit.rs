@@ -228,7 +228,8 @@ impl AuditRepository {
             #[cfg(feature = "postgres")]
             RepoPool::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                sqlx::query("SELECT pg_advisory_xact_lock(?)")
+                // PostgreSQL 占位符是 $1；? 只适用于走 RepoPool 翻译层的查询。
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
                     .bind(crate::migrate::AUDIT_CHAIN_LOCK)
                     .execute(&mut *tx)
                     .await?;
