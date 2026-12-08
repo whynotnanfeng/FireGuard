@@ -4,18 +4,23 @@ use std::collections::HashSet;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::audit;
 use crate::auth::AuthUser;
+use crate::dispatch;
 use crate::error::{ApiError, ApiResult};
+use crate::routes::scheduler;
 use fg_app::state::AppState;
 use fg_domain::time::{fmt_db, naive_to_epoch_ms, now_beijing};
+use fg_store::models::TaskRow;
 use uuid::Uuid;
 
 use super::{load_task, primary_model, record_abs_ms, record_iso, task_models_json, task_to_json};
@@ -380,29 +385,14 @@ pub async fn delete(
     Ok(Json(json!({ "message": "Task deleted" })))
 }
 
-pub async fn execute(
-    State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
-    Path(task_id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let row = load_task(&state, &task_id, &user.id).await?;
-    if row.status == "running" && row.task_type != "stream" {
-        return Err(ApiError::bad_request("Task is already running"));
-    }
-    let allowed = ["pending", "failed", "exception", "running"];
-    if !allowed.contains(&row.status.as_str()) {
-        return Err(ApiError::bad_request(format!(
-            "Cannot execute task in '{}' status",
-            row.status
-        )));
-    }
-
-    // 关键区互斥：并发双击只会有一个请求真正启动，另一个立即 409。
-    let _claim =
-        claim_execute(&task_id).ok_or_else(|| ApiError::conflict("任务正在启动，请勿重复执行"))?;
-
+/// 执行本机任务的核心逻辑（不含鉴权与互斥）。
+///
+/// control 的本地路径、worker 内部 API 与分发失败回退共用这一份实现，避免会话
+/// 抢占、续存编号与状态广播在两条链路上出现漂移。
+pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Value>> {
+    let task_id = row.id.clone();
     if row.task_type == "stream" {
-        let plans = fg_app::plans::build_plans(&state.pool, &row, state.cfg.gpu_auto).await?;
+        let plans = fg_app::plans::build_plans(&state.pool, row, state.cfg.gpu_auto).await?;
         let run_hash = fg_contracts::runmeta::run_config_hash(
             &row.task_type,
             &row.input_types,
@@ -473,7 +463,7 @@ pub async fn execute(
         let config_version = fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .config_version(&task_id)
             .await?;
-        let run_plans = fg_app::plans::RunPlans::from_task(&row, plans, config_version);
+        let run_plans = fg_app::plans::RunPlans::from_task(row, plans, config_version);
         let engine = state.engine.clone();
         let task_id_for_start = task_id.clone();
 
@@ -536,7 +526,7 @@ pub async fn execute(
         fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .queue_file_task(&task_id, &fmt_db(now_beijing()))
             .await?;
-        let plans = fg_app::plans::build_plans(&state.pool, &row, state.cfg.gpu_auto).await?;
+        let plans = fg_app::plans::build_plans(&state.pool, row, state.cfg.gpu_auto).await?;
         let run_hash = fg_contracts::runmeta::run_config_hash(
             &row.task_type,
             &row.input_types,
@@ -588,15 +578,167 @@ pub async fn execute(
     }
 }
 
-/// 停止：结束当前运行但不清理历史/记录。
-/// - 流任务：回到 pending，保留 HLS 历史与检测记录，可重新执行（续存）。
-/// - 文件任务：中途停止等同丢弃本次半成品（源文件保留），不存在暂停/继续。
-pub async fn stop(
+/// 校验任务当前是否可执行；execute 与 worker 内部 API 共用同一套状态规则。
+fn validate_executable(row: &TaskRow) -> ApiResult<()> {
+    if row.status == "running" && row.task_type != "stream" {
+        return Err(ApiError::bad_request("Task is already running"));
+    }
+    let allowed = ["pending", "failed", "exception", "running"];
+    if !allowed.contains(&row.status.as_str()) {
+        return Err(ApiError::bad_request(format!(
+            "Cannot execute task in '{}' status",
+            row.status
+        )));
+    }
+    Ok(())
+}
+
+/// worker 内部 API 入口：按任务 id 执行（无属主校验，来源由分发签名保证）。
+pub async fn execute_task(state: &AppState, task_id: &str) -> ApiResult<Json<Value>> {
+    let row = fg_store::repo::TaskRepository::from_database(state.pool.clone())
+        .find(task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Task not found"))?;
+    validate_executable(&row)?;
+    // worker 侧同样是启动关键区互斥；claim_session 还会挡住跨节点重复执行。
+    let _claim =
+        claim_execute(task_id).ok_or_else(|| ApiError::conflict("任务正在启动，请勿重复执行"))?;
+    execute_local(state, &row).await
+}
+
+/// `POST /tasks/{id}/execute`。
+///
+/// `local` 模式与旧行为一致；`worker` 模式先按调度约束选 worker 并派发，只有
+/// 显式允许回退（`FIREGUARD_DISPATCH_ALLOW_LOCAL_FALLBACK`）时才在本机执行。
+pub async fn execute(
     State(state): State<AppState>,
     AuthUser { user }: AuthUser,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let row = load_task(&state, &task_id, &user.id).await?;
+    validate_executable(&row)?;
+
+    // 关键区互斥：并发双击只会有一个请求真正启动/派发，另一个立即 409。
+    let _claim =
+        claim_execute(&task_id).ok_or_else(|| ApiError::conflict("任务正在启动，请勿重复执行"))?;
+
+    let dispatch_cfg =
+        dispatch::DispatchConfig::from_env().map_err(|err| ApiError::internal(err.to_string()))?;
+    if dispatch_cfg.mode == dispatch::DispatchMode::Worker {
+        let role = dispatch::DispatchRole::for_task_type(&row.task_type);
+        match dispatch::select_worker(&state, &row).await {
+            Ok(Some(target)) => {
+                let started = Instant::now();
+                let outcome = dispatch::dispatch_execute(&target.address, &task_id, role).await;
+                let elapsed_ms = started.elapsed().as_millis();
+                let ip = audit::client_ip(&headers);
+                match outcome {
+                    Ok(dispatch::DispatchOutcome::Accepted) => {
+                        audit::record_actor(
+                            &state,
+                            &user.id,
+                            &user.username,
+                            "task.dispatch",
+                            &format!("task:{task_id}"),
+                            &format!(
+                                "worker={} role={} result=accepted elapsed_ms={elapsed_ms}",
+                                target.worker_id,
+                                role.as_str()
+                            ),
+                            &ip,
+                            "success",
+                        )
+                        .await;
+                        return Ok((
+                            StatusCode::ACCEPTED,
+                            Json(json!({
+                                "message": "Task dispatched to worker",
+                                "worker_id": target.worker_id,
+                                "position": 0,
+                            })),
+                        )
+                            .into_response());
+                    }
+                    Ok(dispatch::DispatchOutcome::AlreadyHeld) => {
+                        scheduler::release_assignment(&task_id);
+                        audit::record_actor(
+                            &state,
+                            &user.id,
+                            &user.username,
+                            "task.dispatch",
+                            &format!("task:{task_id}"),
+                            &format!(
+                                "worker={} role={} result=already_held elapsed_ms={elapsed_ms}",
+                                target.worker_id,
+                                role.as_str()
+                            ),
+                            &ip,
+                            "failed",
+                        )
+                        .await;
+                        return Err(ApiError::conflict("任务已被 worker 持有，无法重复启动"));
+                    }
+                    Err(err) => {
+                        scheduler::release_assignment(&task_id);
+                        audit::record_actor(
+                            &state,
+                            &user.id,
+                            &user.username,
+                            "task.dispatch",
+                            &format!("task:{task_id}"),
+                            &format!(
+                                "worker={} role={} result=error error={err} elapsed_ms={elapsed_ms}",
+                                target.worker_id,
+                                role.as_str()
+                            ),
+                            &ip,
+                            "failed",
+                        )
+                        .await;
+                        if !dispatch_cfg.allow_local_fallback {
+                            return Err(ApiError::new(
+                                StatusCode::BAD_GATEWAY,
+                                format!("任务分发失败：{err}"),
+                            ));
+                        }
+                        tracing::warn!(
+                            "[Dispatch] task={task_id} 派发到 {} 失败（{err}），回退本地执行",
+                            target.worker_id
+                        );
+                    }
+                }
+            }
+            Ok(None) => {
+                if !dispatch_cfg.allow_local_fallback {
+                    return Err(ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "没有可用的 worker 承接任务",
+                    ));
+                }
+                tracing::warn!("[Dispatch] task={task_id} 没有可用 worker，回退本地执行");
+            }
+            Err(err) => {
+                if !dispatch_cfg.allow_local_fallback {
+                    return Err(ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("worker 选择失败：{err}"),
+                    ));
+                }
+                tracing::warn!("[Dispatch] task={task_id} 选择 worker 失败（{err}），回退本地执行");
+            }
+        }
+    }
+
+    Ok(execute_local(&state, &row).await?.into_response())
+}
+
+/// 停止本机任务的核心逻辑（不含鉴权与分发转发）。
+///
+/// - 流任务：回到 pending，保留 HLS 历史与检测记录，可重新执行（续存）。
+/// - 文件任务：中途停止等同丢弃本次半成品（源文件保留），不存在暂停/继续。
+pub async fn stop_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Value>> {
+    let task_id = row.id.clone();
     let now = fmt_db(now_beijing());
 
     if row.task_type == "stream" {
@@ -647,6 +789,73 @@ pub async fn stop(
     Ok(Json(
         json!({ "message": "Task stopped, partial results removed" }),
     ))
+}
+
+/// worker 内部 API 入口：按任务 id 停止（无属主校验，来源由分发签名保证）。
+pub async fn stop_task(state: &AppState, task_id: &str) -> ApiResult<Json<Value>> {
+    let row = fg_store::repo::TaskRepository::from_database(state.pool.clone())
+        .find(task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Task not found"))?;
+    stop_local(state, &row).await
+}
+
+/// `POST /tasks/{id}/stop`。
+///
+/// worker 模式下若任务当前归属某个远端 worker，则转发 stop；找不到归属或转发失败
+/// 时退回本地停止（控制面自身也可能运行过回退任务）。
+pub async fn stop(
+    State(state): State<AppState>,
+    AuthUser { user }: AuthUser,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let row = load_task(&state, &task_id, &user.id).await?;
+
+    let dispatch_cfg =
+        dispatch::DispatchConfig::from_env().map_err(|err| ApiError::internal(err.to_string()))?;
+    if dispatch_cfg.mode == dispatch::DispatchMode::Worker {
+        if let Some((worker_id, address)) = scheduler::find_assignment(&task_id) {
+            let started = Instant::now();
+            match dispatch::dispatch_stop(&address, &task_id).await {
+                Ok(outcome) => {
+                    scheduler::release_assignment(&task_id);
+                    let result = match outcome {
+                        dispatch::DispatchOutcome::Accepted => "accepted",
+                        dispatch::DispatchOutcome::AlreadyHeld => "already_stopped",
+                    };
+                    audit::record_actor(
+                        &state,
+                        &user.id,
+                        &user.username,
+                        "task.dispatch",
+                        &format!("task:{task_id}"),
+                        &format!(
+                            "action=stop worker={worker_id} result={result} elapsed_ms={}",
+                            started.elapsed().as_millis()
+                        ),
+                        &audit::client_ip(&headers),
+                        "success",
+                    )
+                    .await;
+                    return Ok(Json(json!({
+                        "message": "Task stop dispatched to worker",
+                        "worker_id": worker_id,
+                    })));
+                }
+                Err(err) => {
+                    scheduler::release_assignment(&task_id);
+                    tracing::warn!(
+                        "[Dispatch] task={task_id} 停止指令转发失败（{err}），回退本地停止"
+                    );
+                }
+            }
+        }
+    }
+
+    let result = stop_local(&state, &row).await?;
+    scheduler::release_assignment(&task_id);
+    Ok(result)
 }
 
 pub async fn snapshot(

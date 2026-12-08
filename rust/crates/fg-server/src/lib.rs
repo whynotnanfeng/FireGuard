@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod dispatch;
 pub mod error;
 pub mod middleware;
 pub mod model_guard;

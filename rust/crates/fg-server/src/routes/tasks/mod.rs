@@ -18,7 +18,8 @@ use fg_store::repo::{TaskRepository, UserRepository};
 
 pub use create::create;
 pub use lifecycle::{
-    delete, execute, snapshot, stop, update, update_detection_config, update_models,
+    delete, execute, execute_local, execute_task, snapshot, stop, stop_local, stop_task, update,
+    update_detection_config, update_models,
 };
 
 /// 计划构建错误到接口错误的映射：未绑定模型 400、模型不存在 404、其余 500。
