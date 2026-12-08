@@ -87,16 +87,17 @@ else
 fi
 
 # 所有非持久化 crate（含 fireguardd）的源码不得出现 sqlx:: 或 SQL 字面量。
-# SQL 只允许出现在 fg-store；硬规则失败而不是 warning。
+# SQL 只允许出现在两个持久化适配层：fg-store（SQLite/通用仓储）与 fg-infra
+# （PostgreSQL 适配器）；其余层直写 SQL 会绕过分层与可见性过滤。
 SQL_SCAN_PATTERN='sqlx::|"[[:space:]]*(SELECT|INSERT INTO|UPDATE[[:space:]]+[A-Za-z_]+[[:space:]]+SET|DELETE FROM)'
-for crate in fg-app fg-server fg-infer fg-media fg-contracts fg-domain fg-platform; do
+for crate in fg-app fg-server fg-infer fg-media fg-contracts fg-domain fg-platform fg-remote-infer; do
     crate_dir="${CRATES_ROOT}/${crate}"
     [ -d "${crate_dir}" ] || continue
     if hits="$(grep -rnE --include='*.rs' --exclude-dir=tests "${SQL_SCAN_PATTERN}" "${crate_dir}" 2>/dev/null)"; then
         while IFS= read -r line; do
             echo "    ${line#${ROOT}/}"
         done <<< "${hits}"
-        echo "ERROR: ${crate} 源码出现 SQL/sqlx::（SQL 只允许在 fg-store）" >&2
+        echo "ERROR: ${crate} 源码出现 SQL/sqlx::（SQL 只允许在 fg-store / fg-infra）" >&2
         exit 1
     fi
     echo "${GREEN}G1 OK: ${crate} 源码无 SQL/sqlx:: 直接引用${RESET}"
@@ -108,7 +109,7 @@ for bin_dir in fireguardd fg-platformd; do
         while IFS= read -r line; do
             echo "    ${line#${ROOT}/}"
         done <<< "${hits}"
-        echo "ERROR: ${bin_dir} 源码出现 SQL/sqlx::（SQL 只允许在 fg-store）" >&2
+        echo "ERROR: ${bin_dir} 源码出现 SQL/sqlx::（SQL 只允许在 fg-store / fg-infra）" >&2
         exit 1
     fi
     echo "${GREEN}G1 OK: ${bin_dir} 源码无 SQL/sqlx:: 直接引用${RESET}"

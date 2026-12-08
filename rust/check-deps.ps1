@@ -105,8 +105,8 @@ if (Test-Path $remoteManifest) {
 }
 
 # 所有非持久化 crate（含 fireguardd）的源码不得出现 sqlx:: 或 SQL 字面量。
-# SQL 只允许出现在 fg-store：仓储之外直接写 SQL 会绕过分层与可见性过滤。
-# 硬规则失败而不是 warning——P-C01 之后不得再新增。
+# SQL 只允许出现在两个持久化适配层：fg-store（SQLite/通用仓储）与 fg-infra
+# （PostgreSQL 适配器）；其余层直写 SQL 会绕过分层与可见性过滤。
 $sqlTargets = @(
     @{ Name = "fg-app";  Dir = (Join-Path $cratesRoot "fg-app") },
     @{ Name = "fg-server"; Dir = (Join-Path $cratesRoot "fg-server") },
@@ -115,6 +115,7 @@ $sqlTargets = @(
     @{ Name = "fg-contracts"; Dir = (Join-Path $cratesRoot "fg-contracts") },
     @{ Name = "fg-domain"; Dir = (Join-Path $cratesRoot "fg-domain") },
     @{ Name = "fg-platform"; Dir = (Join-Path $cratesRoot "fg-platform") },
+    @{ Name = "fg-remote-infer"; Dir = (Join-Path $cratesRoot "fg-remote-infer") },
     @{ Name = "fireguardd"; Dir = (Join-Path $root "fireguardd") },
     @{ Name = "fg-platformd"; Dir = (Join-Path $root "fg-platformd") }
 )
@@ -129,7 +130,7 @@ foreach ($target in $sqlTargets) {
             $rel = $h.Path.Substring($root.Length).TrimStart('\', '/')
             Write-Host "    ${rel}:$($h.LineNumber): $($h.Line.Trim())" -ForegroundColor Yellow
         }
-        throw "G1 失败：$($target.Name) 源码出现 SQL/sqlx::（SQL 只允许在 fg-store）"
+        throw "G1 失败：$($target.Name) 源码出现 SQL/sqlx::（SQL 只允许在 fg-store / fg-infra）"
     }
     Write-Host "G1 OK: $($target.Name) 源码无 SQL/sqlx:: 直接引用" -ForegroundColor Green
 }
