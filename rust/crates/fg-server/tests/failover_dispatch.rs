@@ -10,6 +10,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 
 use common::*;
+use fg_store::repo::TaskRepository;
 
 #[tokio::test]
 async fn manual_failover_redispatches_to_new_worker_without_repeating() {
@@ -45,6 +46,18 @@ async fn manual_failover_redispatches_to_new_worker_without_repeating() {
     tokio::time::sleep(Duration::from_millis(350)).await;
     register_worker(&harness, "w-b", &worker_b.address(), worker_caps(1, 1)).await;
 
+    // 模拟死节点留在库里的运行态：status=running + 旧 session_owner。
+    // 不清理时，新节点会因文件状态校验 / 流会话租约而拒绝执行。
+    let repo = TaskRepository::from_database(harness.state.pool.clone());
+    let started = fg_domain::time::now_epoch_ms() - 60_000;
+    assert!(repo
+        .claim_session("task-stream", "w-a", "sess-a")
+        .await
+        .expect("旧节点抢占会话"));
+    repo.mark_stream_running("task-stream", started, started)
+        .await
+        .expect("旧节点置运行");
+
     // 手动 failover：决策 + 真正的重派发。
     let (status, body) = call(
         &harness.router,
@@ -73,6 +86,21 @@ async fn manual_failover_redispatches_to_new_worker_without_repeating() {
     let body_json = redispatched[0].json();
     assert_eq!(body_json["task_id"], "task-stream");
     assert_eq!(body_json["role"], "media-worker");
+
+    // 重派发前必须清掉死节点的运行态与会话归属，否则新节点会拒绝执行。
+    let row = repo
+        .find("task-stream")
+        .await
+        .expect("查询任务")
+        .expect("任务存在");
+    assert_eq!(row.status, "pending", "旧 running 状态必须被重置");
+    assert!(row.session_owner.is_empty(), "旧 session_owner 必须被清空");
+    assert!(row.session_id.is_empty());
+    assert!(
+        row.cumulative_running_seconds >= 59.0,
+        "死节点运行时长应累加: {}",
+        row.cumulative_running_seconds
+    );
 
     // 再触发一次：任务已在 w-b 上，同一决策不能重复派发。
     heartbeat(&harness, "w-b").await;

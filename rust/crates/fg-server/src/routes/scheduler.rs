@@ -321,6 +321,31 @@ async fn redispatch(
     };
 
     let started = Instant::now();
+    // 死节点可能留下 running / session_owner：文件任务会被状态校验拒绝，
+    // 流任务会被会话租约拒绝。重派发前统一退回 pending 并清空归属。
+    let repo = fg_store::repo::TaskRepository::from_database(state.pool.clone());
+    match repo
+        .reset_for_redispatch(&decision.task_id, fg_domain::time::now_epoch_ms())
+        .await
+    {
+        Ok(true) => tracing::info!(
+            "[Scheduler] task={} 已清理死节点运行态，准备重派发到 {}",
+            decision.task_id,
+            to_worker
+        ),
+        Ok(false) => {}
+        Err(err) => {
+            global().read().requeue(
+                decision.requirement.clone(),
+                decision.previous_worker.clone(),
+            );
+            let message = format!("重置任务状态失败: {err}");
+            tracing::warn!("[Scheduler] task={} {message}", decision.task_id);
+            outcome.error = Some(message);
+            audit_redispatch(state, &resource, &outcome, 0).await;
+            return outcome;
+        }
+    }
     let result = dispatch::dispatch_execute_with(config, &address, &decision.task_id, role).await;
     let elapsed_ms = started.elapsed().as_millis();
     match result {
