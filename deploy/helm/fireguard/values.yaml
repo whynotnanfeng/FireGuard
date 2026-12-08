@@ -1,10 +1,12 @@
 # FireGuard 中心版 Helm values（M 档，50–500 路）。
 #
-# 现状（M1-03）：worker 只暴露健康端点，调度协议未接入，/health/ready 恒为 503。
-# 因此 worker Deployment 会长期处于 NotReady；这符合"不伪造可接任务"的约束。
-# 接入 M1-01 后无需改 Chart，只需让 worker 的 readiness 返回 200。
+# 后端装配：control 与 worker 通过 FIREGUARD_* 环境变量共享 PostgreSQL /
+# Redis Streams / S3（MinIO），连接串与凭据放 Secret。
+# control 的调度器状态目前是进程内的，因此默认 replicas=1；在调度状态共享
+# 落地前不要把 control 扩到多副本，否则各副本会各自分配任务。
 #
-# M1-05 之前 control 仍用 SQLite + 本地盘：persistence 必须开启，否则重建 Pod 丢数据。
+# worker 的 /health/ready 会按角色检查数据库/对象存储等依赖；Worker 需与
+# control 指向同一个 FIREGUARD_DATABASE_URL。
 
 image:
   repository: fireguard
@@ -21,7 +23,8 @@ serviceAccount:
   name: ""
 
 control:
-  replicas: 2
+  # 调度器为进程内状态：多副本会各算各的，默认保持单副本。
+  replicas: 1
   port: 8000
   resources:
     requests:
@@ -99,6 +102,9 @@ config:
   resourceDir: /app
   host: 0.0.0.0
   idleTimeoutSecs: "120"
+  # 共享后端选择（worker 由 --role 覆盖 profile，但同样读取这两个开关）。
+  busBackend: redis
+  blobBackend: s3
   extraEnv: {}
 
 secrets:

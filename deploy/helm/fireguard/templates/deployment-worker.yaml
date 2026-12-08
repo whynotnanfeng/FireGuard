@@ -1,7 +1,7 @@
 # worker 独立部署：media / inference / fusion 共用一份模板，按 values.workers 展开。
 #
-# 骨架期说明：worker 的 /health/ready 在调度协议（M1-01）接入前恒为 503，
-# 因此 Pod 会一直 NotReady。这是刻意的"不伪造可接任务"，不是模板缺陷。
+# readiness 会按角色检查数据库/对象存储等依赖；依赖缺失时 NotReady 并给出原因。
+# fusion-worker 当前没有可承接的任务类型，保持启用仅用于占位与探活。
 
 # {{- $root := . }}
 # {{- range $name, $worker := .Values.workers }}
