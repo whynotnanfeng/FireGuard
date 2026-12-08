@@ -1,29 +1,39 @@
-//! worker 角色骨架（media / inference / fusion）。
+//! worker 角色（media / inference / fusion）。
 //!
-//! **M1-03 完成度**：本文件只完成"角色进程能独立启动、能力探测、健康端点、
-//! 优雅关闭"四件事。调度协议（control 派发任务、worker 领取与回报）依赖
-//! M1-01 的端口注入，尚未实现，因此：
+//! **M1-03 / M2-03 / M3-02 接线**：worker 与 control 共用 `fg_app::boot` 装配的内核
+//! 与数据库，在健康端点之外新增 `/internal/tasks/{id}/execute|stop`，由 control 用
+//! HMAC-SHA256 签名派发任务。默认 `FIREGUARD_DISPATCH_MODE=local` 时 control 不走
+//! 这里，worker 的 `/health/ready` 也如实报告 dispatcher 未配置。
 //!
-//! - `dispatcher_configured` 恒为 `false`，`/health/ready` 如实返回 503；
-//! - 启动日志打印 `dispatcher not configured`，不伪造"可接任务"；
-//! - 进程进入空闲循环，收到信号后干净退出，不拉起 FFMpeg / MediaMTX。
+//! ## 角色策略（不允许静默跑错角色）
+//! - `media-worker` 只接受 `{"role":"media-worker"}` 且任务类型为 `stream`；
+//! - `inference-worker` 只接受 `{"role":"inference-worker"}` 且任务类型非 `stream`；
+//! - `fusion-worker` 当前不承接任务（没有对应的任务类型），一律 409。
 //!
-//! 后续接入调度器时应替换本文件的 `run` 空闲循环，并让 `/health/ready`
-//! 反映真实的任务领取状态，而不是当前的固定值。
+//! ## 共享前提
+//! worker 与 control 必须指向同一数据库（`FIREGUARD_DATABASE_URL`）与同一份存储；
+//! 会话抢占（`claim_session`）由 worker 执行，control 在分发模式下不预先 claim，
+//! 否则 worker 会拿到 409。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::json;
 use tokio::net::TcpListener;
+
+use fg_app::boot::{self, BootOptions};
+use fg_app::state::AppState;
+use fg_server::dispatch::{self, DispatchConfig, DispatchMode, DispatchRole, InternalAck};
+use fg_store::repo::TaskRepository;
 
 use crate::cli::{BindAddr, Role};
 use crate::signal;
@@ -61,13 +71,29 @@ impl Capabilities {
 struct WorkerState {
     role: Role,
     capabilities: Capabilities,
-    /// 调度协议未实现，固定 false；接入 M1-01 后改为真实状态。
+    /// worker 模式且 secret 已配置时为 true；健康就绪还要求角色依赖齐全。
     dispatcher_configured: bool,
     started_at: Instant,
 }
 
+/// 内部任务 API 的共享状态：完整内核（引擎/数据库）与分发配置。
+#[derive(Clone)]
+struct InternalState {
+    role: Role,
+    app: AppState,
+    dispatch: DispatchConfig,
+}
+
 /// 启动 worker 并阻塞到收到退出信号。
 pub async fn run(role: Role, bind: BindAddr) -> Result<()> {
+    let dispatch = DispatchConfig::from_env().context("加载任务分发配置失败")?;
+    if dispatch.mode != DispatchMode::Worker {
+        tracing::warn!(
+            role = role.as_str(),
+            "FIREGUARD_DISPATCH_MODE 不是 worker：control 不会把任务派发到本进程"
+        );
+    }
+
     let capabilities = detect_capabilities(role);
     tracing::info!(role = role.as_str(), "worker 启动，正在探测能力");
     tracing::info!(
@@ -102,41 +128,252 @@ pub async fn run(role: Role, bind: BindAddr) -> Result<()> {
         );
     }
 
-    // 不伪造可接任务：调度协议尚未实现。
-    tracing::warn!(
-        role = role.as_str(),
-        "dispatcher not configured：当前 worker 不接任务；等待 M1-01 端口注入与调度协议"
-    );
+    let dispatcher_configured = dispatch.mode == DispatchMode::Worker && dispatch.secret.is_some();
+    if dispatcher_configured {
+        tracing::info!(
+            role = role.as_str(),
+            "dispatcher configured：开始接受内部任务派发"
+        );
+    } else {
+        tracing::warn!(
+            role = role.as_str(),
+            "dispatcher not configured：内部任务端点将拒绝请求"
+        );
+    }
 
-    let state = Arc::new(WorkerState {
+    // worker 与控制面共用同一套内核装配；不启动存储保洁：保留策略由 control 统一
+    // 执行，多进程同时按保留期删共享分片会互相抢删。
+    let handles = boot::boot(BootOptions {
+        profile: Some(role.profile()),
+        keep_alive: true,
+        host: Some(bind.host.clone()),
+        port: Some(bind.port),
+        with_housekeeping: false,
+    })
+    .await
+    .context("worker 内核装配失败")?;
+
+    // 媒体 worker 需要 MediaMTX 做 RTSP/WebRTC 代理；推理 worker 只跑文件任务。
+    if matches!(role, Role::MediaWorker) {
+        let media = handles.media.clone();
+        tokio::spawn(async move {
+            if let Err(err) = media.ensure_started().await {
+                tracing::error!("[MediaMTX] 启动失败: {err}");
+            }
+        });
+    }
+
+    let health_state = Arc::new(WorkerState {
         role,
         capabilities,
-        dispatcher_configured: false,
+        dispatcher_configured,
         started_at: Instant::now(),
     });
+    let internal_state = InternalState {
+        role,
+        app: handles.state.clone(),
+        dispatch,
+    };
 
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/role", get(role_info))
-        .with_state(state);
+        .with_state(health_state)
+        .merge(internal_router(internal_state));
 
     let addr = format!("{}:{}", bind.host, bind.port);
     let listener = TcpListener::bind((bind.host.as_str(), bind.port))
         .await
-        .with_context(|| format!("worker 健康端点绑定失败：{addr}"))?;
-    tracing::info!(
-        "[{}] 健康端点已就绪 http://{addr}/health/live",
-        role.as_str()
-    );
+        .with_context(|| format!("worker 端点绑定失败：{addr}"))?;
+    tracing::info!("[{}] 端点已就绪 http://{addr}/health/live", role.as_str());
 
+    let shutdown = handles.shutdown.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(signal::terminate())
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = signal::terminate() => {}
+                _ = shutdown.notified() => {}
+            }
+        })
         .await
         .context("worker HTTP 服务异常退出")?;
 
+    handles.stop();
     tracing::info!(role = role.as_str(), "worker 已退出");
     Ok(())
+}
+
+/// 内部任务端点。仅 worker 角色挂载；`/internal/*` 不走登录鉴权，只认 HMAC 签名。
+fn internal_router(state: InternalState) -> Router {
+    Router::new()
+        .route("/internal/tasks/{task_id}/execute", post(internal_execute))
+        .route("/internal/tasks/{task_id}/stop", post(internal_stop))
+        .with_state(state)
+}
+
+/// 校验时间戳与 HMAC 签名；失败原因只用于响应体，不记录签名或 secret。
+fn verify_internal_request(
+    state: &InternalState,
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<(), String> {
+    let secret = state
+        .dispatch
+        .secret
+        .as_deref()
+        .ok_or_else(|| "分发未配置 secret".to_string())?;
+    let timestamp = headers
+        .get(dispatch::TIMESTAMP_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let signature = headers
+        .get(dispatch::SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok());
+    dispatch::verify_signature(
+        secret,
+        timestamp,
+        signature,
+        dispatch::DISPATCH_METHOD,
+        path,
+        fg_domain::time::now_epoch_ms(),
+    )
+    .map_err(|err| err.to_string())
+}
+
+fn ack(status: StatusCode, payload: InternalAck) -> Response {
+    (status, Json(payload)).into_response()
+}
+
+fn is_active_status(status: &str) -> bool {
+    matches!(status, "running" | "initializing" | "queued" | "creating")
+}
+
+/// worker 角色是否接受该派发角色。fusion-worker 当前不承接任务。
+fn role_accepts(role: Role, requested: DispatchRole) -> bool {
+    matches!(
+        (role, requested),
+        (Role::MediaWorker, DispatchRole::MediaWorker)
+            | (Role::InferenceWorker, DispatchRole::InferenceWorker)
+    )
+}
+
+async fn internal_execute(
+    State(state): State<InternalState>,
+    AxumPath(task_id): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = dispatch::execute_path(&task_id);
+    if let Err(err) = verify_internal_request(&state, &headers, &path) {
+        return ack(
+            StatusCode::UNAUTHORIZED,
+            InternalAck::rejected(&task_id, state.role.as_str(), err),
+        );
+    }
+    let request: dispatch::InternalExecuteRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            return ack(
+                StatusCode::BAD_REQUEST,
+                InternalAck::rejected(&task_id, state.role.as_str(), format!("请求体非法：{err}")),
+            )
+        }
+    };
+    if request.task_id != task_id {
+        return ack(
+            StatusCode::BAD_REQUEST,
+            InternalAck::rejected(&task_id, request.role.as_str(), "task_id 与路径不一致"),
+        );
+    }
+    if !role_accepts(state.role, request.role) {
+        return ack(
+            StatusCode::CONFLICT,
+            InternalAck::rejected(
+                &task_id,
+                request.role.as_str(),
+                format!(
+                    "{} 不接受 {} 任务",
+                    state.role.as_str(),
+                    request.role.as_str()
+                ),
+            ),
+        );
+    }
+
+    let row = match TaskRepository::from_database(state.app.pool.clone())
+        .find(&task_id)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return ack(
+                StatusCode::NOT_FOUND,
+                InternalAck::rejected(&task_id, request.role.as_str(), "任务不存在"),
+            )
+        }
+        Err(err) => {
+            tracing::error!("[Worker] 读取任务 {task_id} 失败: {err}");
+            return ack(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                InternalAck::rejected(&task_id, request.role.as_str(), "数据库操作失败"),
+            );
+        }
+    };
+    if !request.role.accepts_task_type(&row.task_type) {
+        return ack(
+            StatusCode::CONFLICT,
+            InternalAck::rejected(
+                &task_id,
+                request.role.as_str(),
+                format!("{} 不能执行 {} 任务", request.role.as_str(), row.task_type),
+            ),
+        );
+    }
+    if is_active_status(&row.status) {
+        return ack(
+            StatusCode::CONFLICT,
+            InternalAck::rejected(
+                &task_id,
+                request.role.as_str(),
+                format!("任务已处于 {} 状态", row.status),
+            ),
+        );
+    }
+
+    match fg_server::routes::tasks::execute_task(&state.app, &task_id).await {
+        Ok(_) => ack(
+            StatusCode::ACCEPTED,
+            InternalAck::ok(&task_id, request.role.as_str()),
+        ),
+        Err(err) => ack(
+            err.status,
+            InternalAck::rejected(&task_id, request.role.as_str(), err.detail),
+        ),
+    }
+}
+
+async fn internal_stop(
+    State(state): State<InternalState>,
+    AxumPath(task_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let path = dispatch::stop_path(&task_id);
+    if let Err(err) = verify_internal_request(&state, &headers, &path) {
+        return ack(
+            StatusCode::UNAUTHORIZED,
+            InternalAck::rejected(&task_id, state.role.as_str(), err),
+        );
+    }
+    match fg_server::routes::tasks::stop_task(&state.app, &task_id).await {
+        Ok(_) => ack(
+            StatusCode::ACCEPTED,
+            InternalAck::ok(&task_id, state.role.as_str()),
+        ),
+        Err(err) => ack(
+            err.status,
+            InternalAck::rejected(&task_id, state.role.as_str(), err.detail),
+        ),
+    }
 }
 
 async fn live(State(state): State<Arc<WorkerState>>) -> Json<serde_json::Value> {
@@ -147,10 +384,9 @@ async fn live(State(state): State<Arc<WorkerState>>) -> Json<serde_json::Value> 
     }))
 }
 
-/// 就绪探针：角色依赖齐全 **且** 调度器已配置才返回 200。
+/// 就绪探针：角色依赖齐全 **且** 分发已配置（worker 模式 + secret）才返回 200。
 ///
-/// 骨架阶段调度器必然未配置，因此固定 503；这样编排系统不会把"不能接任务"
-/// 的 worker 送进负载均衡。
+/// 未配置分发时保持 503，这样编排系统不会把“不能接任务”的 worker 送进负载均衡。
 async fn ready(State(state): State<Arc<WorkerState>>) -> Response {
     let role_ready = state.capabilities.role_ready(state.role);
     let ready = role_ready && state.dispatcher_configured;
@@ -337,5 +573,224 @@ mod tests {
         let none = caps(None, None);
         assert!(none.role_ready(Role::FusionWorker));
         assert!(!none.role_ready(Role::Control));
+    }
+}
+
+/// 内部任务 API 的鉴权/角色/重复占用测试。
+///
+/// 用临时 SQLite + 真实 `boot` 装配的 `AppState`，通过 axum `oneshot` 发请求；
+/// 不触发任何实际执行（FFmpeg/推理）。
+#[cfg(test)]
+mod internal_api_tests {
+    use super::*;
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use fg_store::repo::{NewTask, TaskRepository, UserRepository};
+
+    const SECRET: &str = "unit-test-secret-123456";
+
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    async fn test_app() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().expect("创建临时目录");
+        let _data = EnvGuard::set(
+            "FIREGUARD_DATA_DIR",
+            dir.path().to_str().expect("临时目录必须是 UTF-8"),
+        );
+        // 开发者环境可能指向 PG；测试固定用临时 SQLite。
+        let _db = EnvGuard::set("FIREGUARD_DATABASE_URL", "");
+        let handles = boot::boot(BootOptions {
+            profile: Some(Role::MediaWorker.profile()),
+            keep_alive: true,
+            host: None,
+            port: None,
+            with_housekeeping: false,
+        })
+        .await
+        .expect("worker 内核装配");
+        (dir, handles.state.clone())
+    }
+
+    async fn seed_tasks(app: &AppState) {
+        let users = UserRepository::from_database(app.pool.clone());
+        users
+            .insert("u1", "tester", "not-a-real-hash", "2026-01-01 00:00:00")
+            .await
+            .expect("写入用户");
+        let repo = TaskRepository::from_database(app.pool.clone());
+        for id in ["task-pending", "task-active"] {
+            repo.insert_task(&NewTask {
+                id,
+                user_id: "u1",
+                name: id,
+                task_type: "stream",
+                input_types: "[\"rgb\"]",
+                source_type: "rtsp",
+                description: "",
+                detection_config: "{}",
+                use_gpu: 0,
+                org_id: "",
+                tenant_id: "",
+                created_at: "2026-01-01 00:00:00",
+            })
+            .await
+            .expect("写入任务");
+            // insert_task 初始为 creating；stop_stream 把它置回 pending。
+            repo.stop_stream(id, "2026-01-01 00:00:00")
+                .await
+                .expect("置为 pending");
+        }
+        repo.begin_stream_session("task-active", "2026-01-01 00:00:01", "2026-01-01 00:00:01")
+            .await
+            .expect("置为 initializing");
+    }
+
+    fn router(app: AppState) -> Router {
+        internal_router(InternalState {
+            role: Role::MediaWorker,
+            app,
+            dispatch: DispatchConfig {
+                mode: DispatchMode::Worker,
+                secret: Some(SECRET.to_string()),
+                timeout: Duration::from_secs(2),
+                allow_local_fallback: true,
+            },
+        })
+    }
+
+    fn signed_request(path: &str, timestamp: i64, body: &str) -> Request<Body> {
+        let signature = dispatch::signature_header(SECRET, timestamp, "POST", path);
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(dispatch::TIMESTAMP_HEADER, timestamp.to_string())
+            .header(dispatch::SIGNATURE_HEADER, signature)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("构建请求")
+    }
+
+    fn plain_request(path: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("构建请求")
+    }
+
+    async fn call(router: &Router, request: Request<Body>) -> (StatusCode, String) {
+        let response = router.clone().oneshot(request).await.expect("请求应被处理");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("读取响应体")
+            .to_bytes();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    fn execute_body(task_id: &str, role: &str) -> String {
+        format!("{{\"role\":\"{role}\",\"task_id\":\"{task_id}\"}}")
+    }
+
+    #[tokio::test]
+    async fn internal_api_rejects_and_conflicts() {
+        let (_dir, app) = test_app().await;
+        seed_tasks(&app).await;
+        let router = router(app);
+        let now = fg_domain::time::now_epoch_ms();
+
+        // 无签名 → 401。
+        let path = dispatch::execute_path("task-pending");
+        let (status, body) = call(
+            &router,
+            plain_request(&path, &execute_body("task-pending", "media-worker")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(body.contains("\"accepted\":false"), "{body}");
+
+        // 时间戳过期（>30s）→ 401。
+        let (status, body) = call(
+            &router,
+            signed_request(
+                &path,
+                now - dispatch::MAX_CLOCK_SKEW_MS - 1_000,
+                &execute_body("task-pending", "media-worker"),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        // 未知任务 → 404。
+        let missing = dispatch::execute_path("missing");
+        let (status, body) = call(
+            &router,
+            signed_request(&missing, now, &execute_body("missing", "media-worker")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        // 角色不匹配（media-worker 收到 inference-worker 请求）→ 409，不能静默跑错角色。
+        let (status, body) = call(
+            &router,
+            signed_request(
+                &path,
+                now,
+                &execute_body("task-pending", "inference-worker"),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        // 已在运行/初始化 → 409，避免重复启动。
+        let active = dispatch::execute_path("task-active");
+        let (status, body) = call(
+            &router,
+            signed_request(&active, now, &execute_body("task-active", "media-worker")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("initializing"), "{body}");
+
+        // stop 同样必须带签名。
+        let stop = dispatch::stop_path("task-pending");
+        let (status, body) = call(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri(&stop)
+                .body(Body::empty())
+                .expect("构建请求"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 }

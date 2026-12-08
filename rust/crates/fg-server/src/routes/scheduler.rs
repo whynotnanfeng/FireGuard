@@ -31,8 +31,8 @@ use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::scheduler::{
-    FailoverDecision, FailoverOutcome, ScheduleError, Scheduler, SchedulerConfig,
-    WorkerCapabilities, WorkerId, WorkerRegistration, WorkerState,
+    Assignment, FailoverDecision, FailoverOutcome, ScheduleError, Scheduler, SchedulerConfig,
+    TaskRequirement, WorkerCapabilities, WorkerId, WorkerRegistration, WorkerState,
 };
 use fg_app::state::AppState;
 use fg_domain::time::now_epoch_ms;
@@ -71,6 +71,53 @@ fn global() -> &'static RwLock<Scheduler> {
 
 fn now_ms() -> u64 {
     now_epoch_ms().max(0) as u64
+}
+
+/// 供任务分发器选择 worker：按需求分配，成功时一并返回注册地址。
+///
+/// `Ok(None)` 表示当前没有满足约束的空闲 worker（调用方决定回退或 503）；
+/// 配额超限等仍以 [`ScheduleError`] 返回，由调用方映射为明确的 409。
+pub fn dispatch_target(
+    requirement: &TaskRequirement,
+    now_ms: u64,
+) -> Result<Option<(Assignment, String)>, ScheduleError> {
+    let scheduler = global().read();
+    let assignment = match scheduler.assign(requirement, now_ms) {
+        Ok(assignment) => assignment,
+        Err(ScheduleError::NoCapacity) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let address = scheduler
+        .workers()
+        .into_iter()
+        .find(|registration| registration.worker_id == assignment.worker_id)
+        .map(|registration| registration.address)
+        .filter(|address| !address.trim().is_empty());
+    match address {
+        Some(address) => Ok(Some((assignment, address))),
+        // 注册表里存在分配却找不到地址说明注册信息被并发替换，视为暂无容量。
+        None => Ok(None),
+    }
+}
+
+/// 任务结束/派发失败时释放调度归属，保持槽位与配额统计准确。
+pub fn release_assignment(task_id: &str) {
+    let _ = global().read().release(task_id);
+}
+
+/// 查询任务当前的远端归属（worker_id + 地址），供 stop 转发使用。
+pub fn find_assignment(task_id: &str) -> Option<(String, String)> {
+    let scheduler = global().read();
+    let assignment = scheduler
+        .assignments()
+        .into_iter()
+        .find(|assignment| assignment.task_id == task_id)?;
+    let address = scheduler
+        .workers()
+        .into_iter()
+        .find(|registration| registration.worker_id == assignment.worker_id)
+        .map(|registration| registration.address)?;
+    Some((assignment.worker_id.as_str().to_string(), address))
 }
 
 /// 在线判定：未被判失联，且心跳仍在超时窗口内（`0` 表示不检测超时）。

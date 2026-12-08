@@ -35,6 +35,14 @@ fn main() -> ExitCode {
         }
     };
 
+    // 分发配置在启动阶段校验：worker 模式缺 secret 或 secret 过短时直接失败，
+    // 避免带着半配置运行到第一次派发才发现。
+    if let Err(err) = fg_server::dispatch::DispatchConfig::from_env() {
+        tracing::error!("任务分发配置无效：{err}");
+        eprintln!("任务分发配置无效：{err}");
+        return ExitCode::from(2);
+    }
+
     tracing::info!(
         role = cli.role.as_str(),
         bind = %format!("{}:{}", cli.bind.host, cli.bind.port),
