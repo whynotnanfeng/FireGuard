@@ -1,9 +1,12 @@
 /**
  * 服务端时间解析与本地展示（P-B10）。
  *
- * 后端存在两种 ISO8601：
- * - `YYYY-MM-DDTHH:MM:SS.ffffff`（`fg_domain::time::fmt_iso`，无偏移，语义是北京时间）
- * - `YYYY-MM-DDTHH:MM:SS.mmm+08:00`（`ms_to_iso`）
+ * 存储统一为 UTC epoch 毫秒，API 输出统一为
+ * `YYYY-MM-DDTHH:MM:SS.mmm+08:00`（`fg_domain::time::ms_to_iso`）。
+ * 解析层仍兼容三类历史输入：
+ * - epoch 毫秒（number）；
+ * - 带偏移的 ISO8601（`+08:00` / `Z`）；
+ * - 旧的无偏移北京时间字符串（按 `+08:00` 解释）。
  *
  * 无偏移字符串直接交给 `new Date()` 会被按浏览器本地时区解释，换一台时区不同的
  * 电脑就会偏移；这里统一按服务器时区（+08:00）解释，再转成本地时间展示。
