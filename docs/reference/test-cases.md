@@ -56,27 +56,53 @@ powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1
 powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 -KeepData
 
 # 已经推好 tc_rgb / tc_ir 两路流，跳过推流
+# （脚本自带 MediaMTX 须在 8555/9996 运行，源地址为脚本或 -StreamHost 选定的内网 IPv4）
 powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 -SkipStreams
+
+# 指定推流绑定的内网 IPv4（默认自动选择带默认网关的 RFC1918 地址）
+powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 -StreamHost 192.168.1.10
 ```
 
-脚本会：启动服务（临时数据目录）→ 注册账号 → 上传两个模型 → ffmpeg 推两路 RTSP →
-创建并执行双光任务 → 采集性能指标 → 判定 → 停止任务并清理。
+脚本会：启动服务（临时数据目录）→ 注册账号 → 上传两个模型 → 另起测试 MediaMTX（8555/9996）→
+ffmpeg 推两路 RTSP → 创建并执行双光任务 → 采集性能指标 → 判定 → 停止任务并清理。
 退出码 0=自动判定项全通过，1=有失败项。
+
+> 推流不使用后端自带的 MediaMTX（8554/9997）：该实例用随机凭据做了 internal 鉴权且只放行
+> 已注册路径，匿名推流会被拒绝；后端出站策略也拒绝 loopback 源地址。测试实例与模拟器拓扑一致，
+> 绑定本机内网 IPv4，任务源与真实局域网摄像头走同一条校验路径。
 
 **B. 手工执行（对照用）**
 
 1. 启动服务，注册账号并登录。
 2. 模型管理上传 `rgbir_model.onnx`（输入 RGB+IR）与 `yolo11rgb.onnx`（输入 RGB）。
-3. 用模拟器或 ffmpeg 推两路 RTSP：
+3. 起一个测试用 MediaMTX（与脚本相同：本机内网 IPv4、允许匿名发布），再推两路 RTSP：
 
-   ```powershell
-   ffmpeg -re -stream_loop -1 -i testdata\video\video2_RGB.MP4 -an -c:v libx264 -preset ultrafast `
-     -tune zerolatency -g 30 -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/tc_rgb
-   ffmpeg -re -stream_loop -1 -i testdata\video\video2_T.mp4 -an -c:v libx264 -preset ultrafast `
-     -tune zerolatency -g 30 -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/tc_ir
+   ```yaml
+   # %TEMP%\mtx-test.yaml；把 <内网IPv4> 换成 ipconfig 里的局域网地址
+   logLevel: warn
+   rtspTransports: [tcp]
+   rtspAddress: <内网IPv4>:8555
+   api: yes
+   apiAddress: 127.0.0.1:9996
+   rtmp: no
+   srt: no
+   hls: no
+   webrtc: no
+   paths:
+     all:
+       source: publisher
    ```
 
-4. 新建流任务：输入模式 RGB+IR，两个模型都选上，RGB/IR 地址分别填两路。
+   ```powershell
+   dist\FireGuard\bin\mediamtx.exe $env:TEMP\mtx-test.yaml
+   # GOP=15（1 秒）：原始观看通道是 -c:v copy，HLS 只能按关键帧切分
+   ffmpeg -re -stream_loop -1 -i testdata\video\video2_RGB.MP4 -an -c:v libx264 -preset ultrafast `
+     -tune zerolatency -g 15 -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://<内网IPv4>:8555/tc_rgb
+   ffmpeg -re -stream_loop -1 -i testdata\video\video2_T.mp4 -an -c:v libx264 -preset ultrafast `
+     -tune zerolatency -g 15 -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://<内网IPv4>:8555/tc_ir
+   ```
+
+4. 新建流任务：输入模式 RGB+IR，两个模型都选上，RGB/IR 地址分别填 `rtsp://<内网IPv4>:8555/tc_rgb` 与 `…/tc_ir`。
 5. 执行，按下表逐项检查。
 
 ---

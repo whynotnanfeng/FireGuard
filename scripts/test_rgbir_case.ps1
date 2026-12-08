@@ -12,6 +12,9 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 -SkipStreams
 #
 # 退出码：0 = 自动判定项全部通过，1 = 有失败项。
+#
+# 推流拓扑：脚本用 bin\mediamtx.exe 另起一个测试实例（8555/9996，仅本机、允许匿名发布），
+# 绑定本机内网 IPv4 并把该地址作为任务源。后端自带实例带随机凭据且拒绝 loopback 源。
 
 param(
     [string]$Exe = "E:\FireGuard\dist\FireGuard\FireGuard.exe",
@@ -20,6 +23,11 @@ param(
     [string]$RgbModel = "E:\FireGuard\testdata\model\yolo11rgb.onnx",
     [string]$IrModel = "E:\FireGuard\testdata\model\rgbir_model.onnx",
     [string]$Ffmpeg = "E:\FireGuard\bin\ffmpeg.exe",
+    # 测试专用 MediaMTX（8555/9996，允许匿名发布）。默认取 exe 同目录的 bin\mediamtx.exe。
+    [string]$Mediamtx = "",
+    # 推流监听/源地址使用的内网 IPv4；留空自动选第一个 RFC1918 地址。
+    # 后端出站策略拒绝 loopback，内网地址与真实摄像头场景一致。
+    [string]$StreamHost = "",
     [int]$Port = 8090,
     [double]$Threshold = 0.45,
     [int]$WaitSeconds = 90,
@@ -34,13 +42,45 @@ param(
 
 $ErrorActionPreference = "Stop"
 $baseUrl = "http://127.0.0.1:$Port"
-$rtspBase = "rtsp://127.0.0.1:8554"
+# 推流走测试自带的 MediaMTX（8555/9996）：后端实例已启用随机凭据的 internal 鉴权，
+# 匿名发布会被拒绝；模拟器拓扑同样是独立实例，这里与之一致。
+# 源地址必须是内网 IPv4：后端出站策略拒绝 loopback（与真实摄像头场景一致）。
+function Get-LanIPv4 {
+    $isPrivate = {
+        param($ip)
+        $o = $ip.Split(".")
+        ($o[0] -eq "10") -or
+            ($o[0] -eq "192" -and $o[1] -eq "168") -or
+            ($o[0] -eq "172" -and [int]$o[1] -ge 16 -and [int]$o[1] -le 31)
+    }
+    # 优先带默认网关的已连接网卡，避免选中 WSL/MEmu 这类虚拟交换机地址。
+    $connected = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4Address -and $_.IPv4DefaultGateway }
+    foreach ($c in $connected) {
+        $ip = $c.IPv4Address.IPAddress
+        if (& $isPrivate $ip) { return $ip }
+    }
+    $addrs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and
+            $_.AddressState -eq "Preferred"
+        }
+    foreach ($a in $addrs) {
+        if (& $isPrivate $a.IPAddress) { return $a.IPAddress }
+    }
+    return $null
+}
+if (-not $StreamHost) { $StreamHost = Get-LanIPv4 }
+if (-not $StreamHost) { throw "找不到可用的内网 IPv4，请用 -StreamHost 指定推流地址" }
+$rtspBase = "rtsp://${StreamHost}:8555"
+$mtxApi = "http://127.0.0.1:9996"
 $stamp = Get-Date -Format "MMdd-HHmmss"
 $dataDir = Join-Path $env:TEMP "fg-tc-rgbir-$stamp"
 
 $results = New-Object System.Collections.ArrayList
 $streamProcs = @()
 $serverProc = $null
+$mtxProc = $null
 $token = $null
 $taskId = $null
 $oldDataDir = $env:FIREGUARD_DATA_DIR
@@ -91,9 +131,19 @@ function Wait-Health([int]$TimeoutSec = 20) {
 function Wait-RtspPath([string]$Name, [int]$TimeoutSec = 25) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
-        $paths = & curl.exe -s -m 2 "http://127.0.0.1:9997/v3/paths/list"
+        $paths = & curl.exe -s -m 2 "$mtxApi/v3/paths/list"
         if ($LASTEXITCODE -eq 0 -and $paths -match ('"name":"' + $Name + '"')) { return $true }
         Start-Sleep -Milliseconds 800
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+
+function Wait-MtxApi([int]$TimeoutSec = 15) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        $null = & curl.exe -s -m 2 "$mtxApi/v3/paths/list"
+        if ($LASTEXITCODE -eq 0) { return $true }
+        Start-Sleep -Milliseconds 400
     } while ((Get-Date) -lt $deadline)
     return $false
 }
@@ -253,12 +303,39 @@ try {
 
     Write-Host "`n[4/7] 推流"
     if ($SkipStreams) {
+        if (-not (Wait-MtxApi)) {
+            throw "复用模式需要 $mtxApi 上已有测试 MediaMTX 与 tc_rgb/tc_ir 两路流"
+        }
         Add-Result "基础" "复用已有视频流" $true "$rtspBase/tc_rgb; $rtspBase/tc_ir"
     } else {
+        if (-not $Mediamtx) { $Mediamtx = Join-Path (Split-Path $Exe -Parent) "bin\mediamtx.exe" }
+        if (-not (Test-Path $Mediamtx)) { throw "缺少文件: $Mediamtx（先跑 packaging\build_rust.ps1 生成便携包）" }
+        $busy = (& netstat -ano | Select-String ":8555 .*LISTENING|:9996 .*LISTENING") -join "; "
+        if ($busy) { throw "测试 MediaMTX 端口已被占用（8555/9996）: $busy" }
+        # 仅本机、仅测试：开放匿名发布，避免依赖后端实例随机生成的 API 凭据。
+        $mtxCfg = Join-Path $dataDir "mediamtx_test.yaml"
+        @(
+            "logLevel: warn",
+            "rtspTransports: [tcp]",
+            "rtspAddress: ${StreamHost}:8555",
+            "api: yes",
+            "apiAddress: 127.0.0.1:9996",
+            "rtmp: no",
+            "srt: no",
+            "hls: no",
+            "webrtc: no",
+            "paths:",
+            "  all:",
+            "    source: publisher"
+        ) | Set-Content -Path $mtxCfg -Encoding ascii
+        $mtxProc = Start-Process -FilePath $Mediamtx -ArgumentList $mtxCfg -PassThru -WindowStyle Hidden
+        if (-not (Wait-MtxApi)) { throw "测试 MediaMTX 启动失败（检查 $Mediamtx 与 8555/9996 端口）" }
         # 参数顺序很关键：-f rtsp / -rtsp_transport 是输出选项，必须在 -i 之后。
         # 放在 -i 前面会被当成输入格式，ffmpeg 直接读不了 MP4。
+        # GOP=1s：原始通道是 -c:v copy，HLS 只能按关键帧切分。GOP 过长会让
+        # P7（原始分片增长）在短采样窗口内看起来停滞，与真实摄像头 1–2s GOP 也不符。
         $enc = @("-an", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-g", "30", "-pix_fmt", "yuv420p", "-f", "rtsp", "-rtsp_transport", "tcp")
+            "-g", "15", "-pix_fmt", "yuv420p", "-f", "rtsp", "-rtsp_transport", "tcp")
         # 不用 -RedirectStandardError：PS 5.1 在同时存在 HTTPS_PROXY/https_proxy 时
         # 会抛"字典中的关键字已添加"，这是它的已知缺陷。
         $streamProcs += Start-Process -FilePath $Ffmpeg -PassThru -WindowStyle Hidden `
@@ -268,9 +345,9 @@ try {
         $ready = (Wait-RtspPath "tc_rgb") -and (Wait-RtspPath "tc_ir")
         Add-Result "基础" "两路 RTSP 就绪" $ready
         if (-not $ready) {
-            $portOwner = (& netstat -ano | Select-String ":8554 .*LISTENING") -join "; "
+            $portOwner = (& netstat -ano | Select-String ":8555 .*LISTENING") -join "; "
             $exited = @($streamProcs | Where-Object { $_.HasExited } | ForEach-Object { $_.ExitCode }) -join ","
-            throw "RTSP 未就绪（8554 占用: $portOwner；ffmpeg 退出码: $exited）"
+            throw "RTSP 未就绪（8555 占用: $portOwner；ffmpeg 退出码: $exited）"
         }
     }
 
@@ -425,7 +502,12 @@ try {
             $manifestOk = $false
         }
     }
-    Add-Result "检测" "D11 证据包含清单与分片" ($manifestOk -and $segCount -gt 0) "http=$zipCode 分片=$segCount"
+    $d11Detail = "http=$zipCode 分片=$segCount"
+    if ($zipCode -ne "200" -and (Test-Path $zipPath)) {
+        $body = Get-Content $zipPath -Raw -ErrorAction SilentlyContinue
+        if ($body) { $d11Detail += " body=" + $body.Substring(0, [Math]::Min(160, $body.Length)) }
+    }
+    Add-Result "检测" "D11 证据包含清单与分片" ($manifestOk -and $segCount -gt 0) $d11Detail
 
     Write-Host "`n[8/8] 抽帧供人工确认（P5/P6、D6-D8、F4/F6）"
     $rgbPng = Join-Path $dataDir "frame_rgb.png"
@@ -450,6 +532,9 @@ finally {
     }
     foreach ($p in $streamProcs) {
         if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    }
+    if ($mtxProc -and -not $mtxProc.HasExited) {
+        Stop-Process -Id $mtxProc.Id -Force -ErrorAction SilentlyContinue
     }
     if ($serverProc -and -not $serverProc.HasExited) {
         Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
