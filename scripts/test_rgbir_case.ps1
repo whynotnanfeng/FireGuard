@@ -3,7 +3,8 @@
 # 一次跑完：启动服务 -> 注册 -> 上传两个模型 -> 推两路 RTSP -> 建任务 -> 执行
 #          -> 采集性能指标 -> 判定检测/融合 -> 停止并清理。
 #
-# 检查三类：性能（P1-P4）、检测（D1-D5）、融合（F1-F3）；P5/P6、D6-D8、F4-F6 需人工目视。
+# 检查四类：性能（P1-P4/P7）、检测（D1-D5/D9-D11）、融合（F1-F3/F7）、证据导出；
+# P5/P6、D6-D8、F4-F6 需人工目视。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1
@@ -103,6 +104,20 @@ function Get-M3u8Info([string]$TaskId, [string]$Channel) {
     if (-not (Test-Path $m3u8)) { return [pscustomobject]@{ Exists = $false; Segments = 0 } }
     $segments = @(Select-String -Path $m3u8 -Pattern '\.ts$').Count
     return [pscustomobject]@{ Exists = $true; Segments = $segments }
+}
+
+# 播放列表总时长（秒）：媒体时间漂移的对照基准
+function Get-PlaylistSeconds([string]$TaskId, [string]$Channel) {
+    $dir = Join-Path $dataDir "video_storage\$TaskId"
+    $m3u8 = Join-Path $dir "stream_$Channel.m3u8"
+    if (-not (Test-Path $m3u8)) { return -1 }
+    $text = Get-Content $m3u8 -Raw -ErrorAction SilentlyContinue
+    if (-not $text) { return -1 }
+    $sum = 0.0
+    foreach ($m in [regex]::Matches($text, '#EXTINF:([\d.]+)')) {
+        $sum += [double]$m.Groups[1].Value
+    }
+    return $sum
 }
 
 function Get-ServerLog {
@@ -290,16 +305,18 @@ try {
     $taskId = $taskJson.id
     Add-Result "基础" "任务创建" ([bool]$taskId) "id=$taskId"
 
-    Write-Host "`n[6/7] 执行并采集指标（P1/P3/P4）"
+    Write-Host "`n[6/8] 执行并采集指标（P1/P3/P4）"
     $execStart = Get-Date
     $null = Invoke-Api "POST" "/api/tasks/$taskId/execute" @() @(200)
     $deadline = $execStart.AddSeconds($WaitSeconds)
-    $rgb = $null; $ir = $null; $task = $null; $firstFrameSec = -1
+    $rgb = $null; $ir = $null; $rawRgb = $null; $rawIr = $null; $task = $null; $firstFrameSec = -1
     do {
         Start-Sleep -Seconds 2
         $task = Invoke-Api "GET" "/api/tasks/$taskId" | ConvertFrom-Json
         $rgb = Get-M3u8Info $taskId "annotated"
         $ir = Get-M3u8Info $taskId "ir_annotated"
+        $rawRgb = Get-M3u8Info $taskId "rgb"
+        $rawIr = Get-M3u8Info $taskId "ir"
         if ($task.status -eq "running" -and $rgb.Segments -gt 0 -and $ir.Segments -gt 0) {
             $firstFrameSec = ((Get-Date) - $execStart).TotalSeconds
             break
@@ -309,6 +326,9 @@ try {
     Add-Result "检测" "D1 任务运行中" ($task.status -eq "running") "status=$($task.status) err=$($task.error_msg)"
     Add-Result "检测" "D2 RGB 标注流" ($rgb.Exists -and $rgb.Segments -gt 0) "分片=$($rgb.Segments)"
     Add-Result "检测" "D3 IR 标注流" ($ir.Exists -and $ir.Segments -gt 0) "分片=$($ir.Segments)"
+    # 观看通道默认走原始流 + 前端叠框；原始分片缺失说明回退到了烧框流。
+    Add-Result "检测" "D9 原始观看流（RGB）" ($rawRgb.Exists -and $rawRgb.Segments -gt 0) "分片=$($rawRgb.Segments)"
+    Add-Result "检测" "D9b 原始观看流（IR）" ($rawIr.Exists -and $rawIr.Segments -gt 0) "分片=$($rawIr.Segments)"
     Add-Result "性能" "P1 首次出画面 ≤ ${MaxFirstFrameSec}s" `
         ($firstFrameSec -ge 0 -and $firstFrameSec -le $MaxFirstFrameSec) `
         $(if ($firstFrameSec -ge 0) { ("{0:N1}s" -f $firstFrameSec) } else { "超时未出片" })
@@ -319,6 +339,12 @@ try {
         $seg2 = (Get-M3u8Info $taskId "annotated").Segments
         $rate = ($seg2 - $seg1) / 5.0
         Add-Result "性能" "P4 分片持续增长 ≥ 0.5/s" ($rate -ge 0.5) ("{0:N1} 片/秒（{1}→{2}）" -f $rate, $seg1, $seg2)
+
+        $raw1 = (Get-M3u8Info $taskId "rgb").Segments
+        Start-Sleep -Seconds 3
+        $raw2 = (Get-M3u8Info $taskId "rgb").Segments
+        $rawRate = ($raw2 - $raw1) / 3.0
+        Add-Result "性能" "P7 原始观看流持续增长 ≥ 0.5/s" ($rawRate -ge 0.5) ("{0:N1} 片/秒（{1}→{2}）" -f $rawRate, $raw1, $raw2)
     }
 
     # 让跟踪器积累事件，再统一判定
@@ -353,7 +379,55 @@ try {
     Add-Result "融合" "F2 同类框已融合" ($overlap.Pairs -eq 0) `
         ("同帧同类 IoU>0.55 的对数={0}，最大 IoU={1:N2}，样本帧={2}" -f $overlap.Pairs, $overlap.MaxIou, $overlap.Frames)
 
-    Write-Host "`n[7/7] 抽帧供人工确认（P5/P6、D6-D8、F4/F6）"
+    # F7：逐模型溯源必须随检测记录落库（model_id/version/backend 非空），
+    # 融合框的 model_id 是逗号连接的参与模型列表。
+    $modelsSeen = @($recs | ForEach-Object { $_.model_id } | Where-Object { $_ } | Sort-Object -Unique)
+    $fullyTagged = @($recs | Where-Object {
+        $_.model_id -and $_.model_version -and $_.backend -and $_.output_kind
+    })
+    $multiSource = @($recs | Where-Object { $_.model_id -and $_.model_id -like "*,*" })
+    Add-Result "融合" "F7 逐模型溯源落库" (($recs.Count -gt 0) -and ($fullyTagged.Count -eq $recs.Count)) `
+        ("记录={0} 带溯源={1} 多模型来源={2} 模型=[{3}]" -f $recs.Count, $fullyTagged.Count, $multiSource.Count, ($modelsSeen -join ";"))
+
+    # D10：检测记录的媒体时间必须与画面播放列表保持同一时间线（漂移过大即失步）。
+    $annotatedSec = Get-PlaylistSeconds $taskId "annotated"
+    $maxPts = ($recs | Where-Object { $_.media_pts_ms -ne $null } |
+        Measure-Object -Property media_pts_ms -Maximum).Maximum
+    $drift = -1
+    if ($annotatedSec -gt 0 -and $maxPts -ne $null) {
+        $drift = [Math]::Abs(($maxPts / 1000.0) - $annotatedSec)
+    }
+    Add-Result "检测" "D10 媒体时间与画面同步（漂移 ≤ 10s）" ($drift -ge 0 -and $drift -le 10) `
+        $(if ($drift -ge 0) { "记录末点={0:N1}s 播放列表={1:N1}s 差={2:N1}s" -f ($maxPts / 1000.0), $annotatedSec, $drift } else { "缺少记录或播放列表" })
+
+    Write-Host "`n[7/8] 停止任务并导出证据"
+    $null = Invoke-Api "POST" "/api/tasks/$taskId/stop" @() @(200)
+    $stopDeadline = (Get-Date).AddSeconds(20)
+    do {
+        Start-Sleep -Milliseconds 800
+        $task = Invoke-Api "GET" "/api/tasks/$taskId" | ConvertFrom-Json
+    } while (($task.status -eq "running" -or $task.status -eq "initializing") -and (Get-Date) -lt $stopDeadline)
+    Add-Result "基础" "任务已停止（可导出证据）" ($task.status -ne "running" -and $task.status -ne "initializing") "status=$($task.status)"
+
+    $zipPath = Join-Path $dataDir "evidence.zip"
+    $zipCode = & curl.exe -s -o $zipPath -w "%{http_code}" -H "Authorization: Bearer $token" "$baseUrl/api/tasks/$taskId/download"
+    $manifestOk = $false
+    $segCount = 0
+    if ($zipCode -eq "200" -and (Test-Path $zipPath) -and (Get-Item $zipPath).Length -gt 0) {
+        try {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            $names = @($archive.Entries | ForEach-Object { $_.FullName })
+            $manifestOk = $names -contains "evidence_manifest.json"
+            $segCount = @($names | Where-Object { $_ -like "*.ts" }).Count
+            $archive.Dispose()
+        } catch {
+            $manifestOk = $false
+        }
+    }
+    Add-Result "检测" "D11 证据包含清单与分片" ($manifestOk -and $segCount -gt 0) "http=$zipCode 分片=$segCount"
+
+    Write-Host "`n[8/8] 抽帧供人工确认（P5/P6、D6-D8、F4/F6）"
     $rgbPng = Join-Path $dataDir "frame_rgb.png"
     $irPng = Join-Path $dataDir "frame_ir.png"
     $okRgb = Export-Frame $taskId "annotated" $rgbPng
