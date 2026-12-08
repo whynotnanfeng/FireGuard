@@ -158,3 +158,35 @@
 - `test_video_stream_dynamic_grace_after_success` — Verify that once a frame is received (self._ret = True), the 5s grace
 - `test_video_stream_exception_bypass_grace_period` — Verify that 'exception' status correctly bypasses the initial 5s grace period.
 - `test_video_stream_active_broadcast_grace` — Verify that _active_broadcast forces 'running/connecting' during the grace period.
+
+---
+
+## 迁移状态（2026-12-08）
+
+状态口径：
+
+- **已迁移**：Rust 侧存在语义等价的用例，可直接回归；
+- **等价覆盖**：实现形态已变化（进程模型/服务分层不同），由覆盖同一不变量的 Rust 用例替代；
+- **部分**：核心分支已有覆盖，剩余部分依赖真实素材或外部服务（单独标注）；
+- **废弃**：对应能力已随 Python 服务层删除，Rust 架构不提供该入口（记录原因，避免误迁）。
+
+| 来源文件 | 用例数 | 状态 | Rust 对应用例 / 说明 |
+|---|---:|---|---|
+| test_auth.py | 11 | 已迁移 | `fg-server/tests/auth_matrix.rs::auth_scenarios_match_python_suite`（注册/重复名/长度/登录/me/token 缺失与非法）+ `login_lockout_after_failures` |
+| test_detector.py | 6 | 已迁移 | `fg-infer/src/detector.rs` 新增 `parse_label_metadata_sorts_numeric_object_keys`、`parse_label_metadata_accepts_array_and_rejects_scalars`、`class_name_prefers_label_mapping_over_metadata_names`、`label_mappings_are_isolated_between_calls`；单例由 `fg-infer/tests/detector_metadata.rs::model_pool_is_process_singleton` 覆盖。标签映射下发到逐模型推理由 `plans.rs` 计划携带、流/文件任务逐模型传入，无全局单例 |
+| test_ffmpeg_capture.py | 14 | 等价覆盖 | `fg-media/tests/ffmpeg_capture.rs`（配置投影/分片编号/码率/真实 FFmpeg 三项）+ `media_clock.rs`（连续与断流时间轴）+ `time_base.rs`。Python 的 `showinfo` 正则与 PTS 单次消费属于旧解析实现细节，Rust 以 `CapturedFrame.pts_ms` 直接承载 |
+| test_full_system_flow.py | 2 | 等价覆盖 | 端到端由 `scripts/test_rgbir_case.ps1`（双光双模型、观看/证据双通道、证据导出）承担；存储清理由 `fg-app/tests/evidence_lifecycle.rs` 与存储保洁单测覆盖。脚本执行依赖 `testdata/` 素材 |
+| test_media_clock.py | 8 | 等价覆盖 | `fg-media/tests/media_clock.rs`（连续录制单调、断流新会话偏移递增）；回绕/跳变在采集 PTS 归一化中处理，并在 `capture_reads_frames_with_non_decreasing_pts`（真实 FFmpeg）验证 |
+| test_media_gateway.py | 14 | 等价覆盖 | Python 网关/服务工厂已删除；Rust 由 `MediaServer` 统一生命周期。配置/鉴权/回环绑定由 `fg-media/src/mediamtx.rs` 单测覆盖；代理注册与本地流判定在 `stream.rs` 装配，属于集成路径（e2e 脚本） |
+| test_model_upload_metadata.py | 2 | 部分 | 元数据解析由上述 `parse_label_value` 用例覆盖；上传路由用 `inspect_model` 自动填充，非法 ONNX 拒绝由 `fg-server/tests/model_onnx_guard.rs` 覆盖。真实 ONNX 自动填充需 `testdata/model/` 素材，CI 中未固定提供 |
+| test_new_architecture.py | 14 | 已迁移 | 注入空/单/多检测与颜色由 `fg-media/src/annotate.rs` 新增 4 个用例覆盖；进入/离开/更新、IoU 匹配、多目标与类别抖动由 `fg-infer/src/tracking.rs` 用例覆盖；`reset` 在新会话创建 `Tracker` 时天然成立 |
+| test_onnx_audit.py | 1 | 部分 | `fireguardd/src/golden.rs::golden_baseline_matches` 校验真实 ONNX 推理输出；缺少 `ONNXRUNTIME_DLL` 时按设计跳过。批量模型“全部可加载”依赖 `testdata/model/` 素材 |
+| test_service_boundary.py | 4 | 废弃 | 模拟器发现/端口让渡逻辑已删除：后端只探测配置端口上的 MediaMTX，模拟器是独立项目，不再影响检测端端口选择 |
+| test_service_probe.py | 5 | 废弃 | 同上，探测外部服务并“借用端口”的行为不再存在 |
+| test_stream_service.py | 13 | 废弃 | Python 抽象 `StreamService` 与工厂已删除；Rust 仅保留 `MediaServer`（MediaMTX 编排），生命周期与配置由 `mediamtx.rs` 用例覆盖 |
+| test_tasks.py | 7 | 已迁移 | `fg-server/tests/auth_matrix.rs` 覆盖任务/模型路由鉴权与列表；`fg-server/src/routes/tasks/create.rs` 单测覆盖输入类型、双光约束、文件任务拒绝 RGBIR；未绑定模型返回 400 由 `dispatch_api.rs` 覆盖 |
+| test_time_base.py | 5 | 已迁移 | `fg-media/tests/time_base.rs` 4 项 + `fg-domain/src/time.rs`（epoch 往返、ISO 偏移、旧格式解析）；`abs_ms` 优先于 `detected_at` 由记录序列化 `record_abs_ms` 统一实现 |
+| test_video_stream.py | 4 | 废弃 | Python 的 5 秒宽限期状态机已由 Rust 引擎实时状态广播替代；前端按 `detection` 消息存活判断“检测恢复中”，不再有服务层宽限逻辑 |
+
+> 结论：110 个场景已全部给出处置。可迁移的不变量均有 Rust 用例；4 个文件（service boundary/probe、stream service、video stream）对应能力已随 Python 服务层删除而废弃。
+
