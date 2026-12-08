@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("build", "test", "run", "release", "check")]
     [string]$Action = "build"
 )
@@ -25,11 +25,24 @@ if (Test-Path (Join-Path $toolchain "bin\rustc.exe")) {
     $cargo = "cargo"
 }
 
-switch ($Action) {
-    "build" { & $cargo build --manifest-path $manifest }
-    "release" { & $cargo build --release --manifest-path $manifest }
-    "test" { & $cargo test --manifest-path $manifest }
-    "check" { & $cargo check --manifest-path $manifest }
-    "run" { & $cargo run --manifest-path $manifest }
+# cargo 把编译进度写到 stderr。PowerShell 5 在 $ErrorActionPreference="Stop" 下会把
+# 重定向进来的 stderr 当成 NativeCommandError 直接终止脚本，而实际编译仍在正常进行。
+# 因此调用期间临时切到 Continue，把两条流合并后逐行输出，并原样透传退出码。
+function Invoke-Cargo {
+    param([string[]]$CargoArgs)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $cargo @CargoArgs 2>&1 | ForEach-Object { Write-Host $_ }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    return $code
 }
-exit $LASTEXITCODE
+
+$code = switch ($Action) {
+    "build" { Invoke-Cargo @("build", "--manifest-path", $manifest) }
+    "release" { Invoke-Cargo @("build", "--release", "--manifest-path", $manifest) }
+    "test" { Invoke-Cargo @("test", "--manifest-path", $manifest) }
+    "check" { Invoke-Cargo @("check", "--manifest-path", $manifest) }
+    "run" { Invoke-Cargo @("run", "--manifest-path", $manifest) }
+}
+exit $code
