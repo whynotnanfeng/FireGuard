@@ -81,6 +81,120 @@ jobs:
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File rust\check-deps.ps1
 
+  rust-integration:
+    name: rust integration (PostgreSQL / Redis / S3 / FFmpeg)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: fireguard
+          POSTGRES_USER: fireguard
+          POSTGRES_PASSWORD: fireguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fireguard -d fireguard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.92.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      # MinIO 官方镜像默认 CMD 不是 server，GitHub services 不支持覆盖 command，
+      # 因此这里用 docker run 起一个与 service container 等价的本机实例。
+      - name: start MinIO
+        working-directory: .
+        run: |
+          docker run -d --name minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=fireguard \
+            -e MINIO_ROOT_PASSWORD=fireguard123 \
+            minio/minio:latest server /data
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs minio
+          exit 1
+
+      - name: PostgreSQL integration tests
+        env:
+          FIREGUARD_TEST_PG_URL: postgresql://fireguard:fireguard@127.0.0.1:5432/fireguard
+        run: |
+          cargo test -p fg-store --features postgres --test postgres -- --ignored
+          cargo test -p fg-store --features postgres --test cross_form -- --ignored
+          cargo test -p fg-app --features postgres --test database_target -- --ignored
+
+      - name: Redis / S3 integration tests
+        env:
+          FIREGUARD_TEST_PG_URL: postgresql://fireguard:fireguard@127.0.0.1:5432/fireguard
+          FIREGUARD_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          FIREGUARD_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          FIREGUARD_TEST_S3_ACCESS_KEY: fireguard
+          FIREGUARD_TEST_S3_SECRET_KEY: fireguard123
+          FIREGUARD_TEST_S3_BUCKET: fireguard
+        run: cargo test -p fg-infra --features postgres,redis-streams,object-store -- --ignored
+
+      - name: real FFmpeg tests
+        env:
+          FIREGUARD_TEST_VIDEO: /tmp/fireguard-fire1.avi
+        run: |
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i testsrc=size=320x240:rate=10 -t 2 \
+            -c:v libx264 -pix_fmt yuv420p "$FIREGUARD_TEST_VIDEO"
+          cargo test -p fg-media --test ffmpeg_capture -- --ignored
+
+  container:
+    name: container build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 镜像只复制前端产物（不在容器内跑 npm），必须先构建。
+      - name: build frontend
+        run: |
+          npm ci
+          npm run build
+        working-directory: frontend
+
+      - name: validate compose file
+        run: docker compose -f deploy/compose/docker-compose.yml config -q
+
+      - name: build control/worker image
+        run: docker build -f deploy/Dockerfile -t fireguard:ci .
+
+      - name: build edge image
+        run: docker build -f deploy/Dockerfile.edge -t fireguard-edge:ci .
+
   frontend:
     name: frontend
     runs-on: ubuntu-latest
