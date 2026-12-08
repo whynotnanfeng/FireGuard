@@ -9,7 +9,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, Once};
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::sync::{LazyLock, Once};
 use std::time::Duration;
 
 /// 慢变量（磁盘/CPU/GPU）的采样周期。

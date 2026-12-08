@@ -459,7 +459,7 @@ impl RemoteBackend {
             allowed == "*" || allowed == host
         });
         // 空白名单且未允许 loopback 时 fail closed，避免“忘记配置”变成任意出域。
-        if !whitelisted && !(loopback && self.config.data_egress.allow_loopback) {
+        if !(whitelisted || loopback && self.config.data_egress.allow_loopback) {
             return Err(BackendError::Unauthorized);
         }
         Ok(())
