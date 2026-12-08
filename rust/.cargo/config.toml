@@ -1,0 +1,5 @@
+# 依赖解析遵循工作区 MSRV（1.92，ort 2.0.0-rc.15 要求）。
+# 没有该配置时，cargo update 会把 AWS SDK 等依赖升到要求更高 rustc 的版本，
+# CI 的固定 1.92 工具链会直接拒绝构建。fallback 表示优先选择 MSRV 兼容版本。
+[resolver]
+incompatible-rust-versions = "fallback"
