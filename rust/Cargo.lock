@@ -1163,6 +1163,7 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "parking_lot",
+ "percent-encoding",
  "reqwest",
  "schemars",
  "serde",
