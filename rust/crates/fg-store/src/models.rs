@@ -1,4 +1,7 @@
-﻿//! 数据库行结构（与 SQLModel 表一一对应），时间列统一按字符串读取后解析。
+﻿//! 数据库行结构（与 SQLModel 表一一对应）。
+//!
+//! 时间列统一存 UTC epoch 毫秒（`i64`）；可空时间（会话开始/离开）用
+//! `Option<i64>` 表达“无值”，避免 0 与真实时间混淆。
 
 use sqlx::FromRow;
 
@@ -10,7 +13,7 @@ pub struct UserRow {
     pub id: String,
     pub username: String,
     pub password_hash: String,
-    pub created_at: Option<String>,
+    pub created_at: i64,
     /// 所属组织；空字符串表示未分配（单租户便携版默认）。
     pub org_id: String,
     /// 逗号分隔的角色代码（如 `system_admin,security_admin`）。
@@ -26,7 +29,7 @@ pub struct OrgRow {
     pub name: String,
     pub parent_id: String,
     pub tenant_id: String,
-    pub created_at: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -42,7 +45,8 @@ pub struct ModelRow {
     pub label_config: Option<String>,
     pub default_threshold: f64,
     pub class_names: String,
-    pub created_at: Option<String>,
+    /// 创建时间（UTC epoch 毫秒）。
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -62,10 +66,10 @@ pub struct TaskRow {
     pub use_gpu: i64,
     pub has_history: i64,
     pub cumulative_running_seconds: f64,
-    pub session_start_time: Option<String>,
+    pub session_start_time: Option<i64>,
     pub resolution_width: Option<i64>,
     pub resolution_height: Option<i64>,
-    pub first_session_start_time: Option<String>,
+    pub first_session_start_time: Option<i64>,
     pub session_count: i64,
     /// 任务配置版本号：模型绑定/阈值/融合参数每次热变更自增，供引擎热加载与审计追溯。
     pub config_version: i64,
@@ -77,8 +81,8 @@ pub struct TaskRow {
     pub session_id: String,
     /// 当前会话持有者（进程/worker 标识）；空表示无人持有。
     pub session_owner: String,
-    pub created_at: Option<String>,
-    pub updated_at: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -97,7 +101,7 @@ pub struct RecordRow {
     pub confidence: f64,
     #[sqlx(rename = "box")]
     pub bbox: String,
-    pub detected_at: Option<String>,
+    pub detected_at: i64,
     pub abs_ms: Option<i64>,
     pub media_pts_ms: Option<i64>,
     pub model_id: String,
@@ -117,8 +121,8 @@ pub struct RuleRow {
     pub name: String,
     pub enabled: i64,
     pub config_json: String,
-    pub created_at: String,
-    pub updated_at: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// 告警行。
@@ -151,8 +155,8 @@ pub struct EventRow {
     pub confidence: f64,
     #[sqlx(rename = "box")]
     pub bbox: String,
-    pub entered_at: Option<String>,
-    pub left_at: Option<String>,
+    pub entered_at: i64,
+    pub left_at: Option<i64>,
     pub duration_ms: i64,
     pub max_confidence: f64,
     pub avg_confidence: f64,

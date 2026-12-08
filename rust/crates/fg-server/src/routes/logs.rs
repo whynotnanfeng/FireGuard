@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::auth::CurrentUser;
 use crate::error::ApiResult;
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_iso, now_beijing};
+use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_store::audit::{AuditEntry, AuditRepository};
 
 #[derive(Deserialize)]
@@ -39,7 +39,7 @@ pub async fn diag(
     {
         for entry in &body.logs {
             let line = json!({
-                "time": fmt_iso(now_beijing()),
+                "time": ms_to_iso(now_epoch_ms()),
                 "client_ts": entry.ts,
                 "task_id": body.task_id,
                 "tag": entry.tag,
@@ -80,7 +80,7 @@ pub async fn batch(
     {
         for entry in &body.logs {
             let line = json!({
-                "time": fmt_iso(now_beijing()),
+                "time": ms_to_iso(now_epoch_ms()),
                 "client_time": entry.timestamp,
                 "level": entry.level,
                 "category": entry.category,

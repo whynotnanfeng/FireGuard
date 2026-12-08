@@ -8,5 +8,7 @@ pub mod middleware;
 pub mod model_guard;
 pub mod notify;
 pub mod oidc;
+pub mod onnx_scan;
+pub mod openapi;
 pub mod ratelimit;
 pub mod routes;

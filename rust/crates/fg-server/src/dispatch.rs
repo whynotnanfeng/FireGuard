@@ -211,12 +211,24 @@ impl DispatchRole {
     }
 
     /// 流任务交给 media-worker，图片/视频任务交给 inference-worker。
-    pub fn for_task_type(task_type: &str) -> Self {
-        if task_type == "stream" {
-            Self::MediaWorker
-        } else {
-            Self::InferenceWorker
+    ///
+    /// 调度与派发两条路径共用这一份映射：`TaskKind` 直接决定角色，
+    /// 字符串任务类型先归一化成 `TaskKind` 再判断。
+    pub fn for_task_kind(kind: TaskKind) -> Self {
+        match kind {
+            TaskKind::Stream => Self::MediaWorker,
+            TaskKind::File => Self::InferenceWorker,
         }
+    }
+
+    /// 按数据库任务类型（`stream` / `image` / `video`）映射角色。
+    pub fn for_task_type(task_type: &str) -> Self {
+        let kind = if task_type == "stream" {
+            TaskKind::Stream
+        } else {
+            TaskKind::File
+        };
+        Self::for_task_kind(kind)
     }
 
     /// 角色能否承接该类型的任务；worker 侧据此拒绝跑错角色。

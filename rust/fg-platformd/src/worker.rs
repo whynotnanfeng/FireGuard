@@ -639,7 +639,7 @@ mod internal_api_tests {
     async fn seed_tasks(app: &AppState) {
         let users = UserRepository::from_database(app.pool.clone());
         users
-            .insert("u1", "tester", "not-a-real-hash", "2026-01-01 00:00:00")
+            .insert("u1", "tester", "not-a-real-hash", 1_767_225_600_000)
             .await
             .expect("写入用户");
         let repo = TaskRepository::from_database(app.pool.clone());
@@ -656,16 +656,16 @@ mod internal_api_tests {
                 use_gpu: 0,
                 org_id: "",
                 tenant_id: "",
-                created_at: "2026-01-01 00:00:00",
+                created_at: 1_767_225_600_000,
             })
             .await
             .expect("写入任务");
             // insert_task 初始为 creating；stop_stream 把它置回 pending。
-            repo.stop_stream(id, "2026-01-01 00:00:00")
+            repo.stop_stream(id, 1_767_225_600_000)
                 .await
                 .expect("置为 pending");
         }
-        repo.begin_stream_session("task-active", "2026-01-01 00:00:01", "2026-01-01 00:00:01")
+        repo.begin_stream_session("task-active", 1_767_225_601_000, 1_767_225_601_000)
             .await
             .expect("置为 initializing");
     }

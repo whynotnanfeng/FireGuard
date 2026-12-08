@@ -405,6 +405,13 @@ pub struct NotificationBus {
     recent: Mutex<HashMap<String, VecDeque<Value>>>,
 }
 
+/// 每次订阅使用独立 consumer group：保证同一主题的多个页面各自收到全量消息，
+/// 而不是在 Redis 组内被分摊。组名带随机后缀，不会与历史 PEL 冲突。
+#[cfg(feature = "redis-streams")]
+fn subscription_group() -> String {
+    format!("fg-sub-{}", uuid::Uuid::new_v4())
+}
+
 enum Backend {
     Local(Arc<EventBus>),
     #[cfg(feature = "redis-streams")]
@@ -531,7 +538,10 @@ impl NotificationBus {
                 let bus = bus.clone();
                 let topic = topic.to_string();
                 handle.spawn(async move {
-                    match EventBusPort::subscribe(bus.as_ref(), &topic, None).await {
+                    // 每个订阅者必须独占 consumer group，否则同一主题的多个 WS 连接
+                    // 会在 Redis 组内分摊消息（每个页面只收到一部分）。
+                    let group = subscription_group();
+                    match EventBusPort::subscribe(bus.as_ref(), &topic, Some(&group)).await {
                         Ok(mut subscription) => {
                             while let Ok(event) = subscription.recv().await {
                                 match decode_from_redis(&topic, &event) {

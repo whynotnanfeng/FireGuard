@@ -485,7 +485,7 @@ async fn execute_falls_back_or_returns_503() {
 
     let users = UserRepository::from_database(state.pool.clone());
     users
-        .insert("u1", "admin", "not-a-real-hash", "2026-01-01 00:00:00")
+        .insert("u1", "admin", "not-a-real-hash", 1_767_225_600_000)
         .await
         .expect("写入管理员");
     users
@@ -508,12 +508,12 @@ async fn execute_falls_back_or_returns_503() {
             use_gpu: 0,
             org_id: "",
             tenant_id: "",
-            created_at: "2026-01-01 00:00:00",
+            created_at: 1_767_225_600_000,
         })
         .await
         .expect("写入任务");
     tasks
-        .stop_stream("task-image", "2026-01-01 00:00:00")
+        .stop_stream("task-image", 1_767_225_600_000)
         .await
         .expect("置为 pending");
 
@@ -524,7 +524,7 @@ async fn execute_falls_back_or_returns_503() {
     assert!(body.contains("未绑定模型"), "{body}");
     // 文件任务在 build_plans 之前就已置为 queued；回退测试需要恢复 pending。
     tasks
-        .stop_stream("task-image", "2026-01-01 00:00:00")
+        .stop_stream("task-image", 1_767_225_600_000)
         .await
         .expect("恢复 pending");
 
@@ -534,7 +534,7 @@ async fn execute_falls_back_or_returns_503() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("未绑定模型"), "{body}");
     tasks
-        .stop_stream("task-image", "2026-01-01 00:00:00")
+        .stop_stream("task-image", 1_767_225_600_000)
         .await
         .expect("恢复 pending");
 

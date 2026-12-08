@@ -167,12 +167,7 @@ async fn postgres_boot_assembly_creates_and_reads_task() {
     let user_id = format!("u-{tag}");
     let task_id = format!("t-{tag}");
     UserRepository::from_database(database.clone())
-        .insert(
-            &user_id,
-            &format!("user-{tag}"),
-            "hash",
-            "2026-01-01 08:00:00",
-        )
+        .insert(&user_id, &format!("user-{tag}"), "hash", 1_767_225_600_000)
         .await
         .expect("创建用户");
     TaskRepository::from_database(database.clone())
@@ -188,7 +183,7 @@ async fn postgres_boot_assembly_creates_and_reads_task() {
             use_gpu: 0,
             org_id: "",
             tenant_id: "",
-            created_at: "2026-01-01 08:00:00",
+            created_at: 1_767_225_600_000,
         })
         .await
         .expect("创建任务");

@@ -146,7 +146,7 @@ async fn scheduler_worker_api_flow() {
 
     let users = UserRepository::from_database(state.pool.clone());
     users
-        .insert("u1", "admin", "not-a-real-hash", "2026-01-01 00:00:00")
+        .insert("u1", "admin", "not-a-real-hash", 1_767_225_600_000)
         .await
         .expect("写入管理员");
     users
@@ -156,7 +156,7 @@ async fn scheduler_worker_api_flow() {
     let admin = create_token("u1", "admin", &state.cfg.secret_key, 60).expect("签发管理员 token");
 
     users
-        .insert("u2", "viewer", "not-a-real-hash", "2026-01-01 00:00:00")
+        .insert("u2", "viewer", "not-a-real-hash", 1_767_225_600_000)
         .await
         .expect("写入普通用户");
     users

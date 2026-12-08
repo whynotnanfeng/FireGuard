@@ -19,7 +19,7 @@ use crate::dispatch;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::scheduler;
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_db, naive_to_epoch_ms, now_beijing};
+use fg_domain::time::now_epoch_ms;
 use fg_store::models::TaskRow;
 use uuid::Uuid;
 
@@ -126,7 +126,7 @@ pub async fn update(
     let name = body.name.unwrap_or(row.name);
     let description = body.description.unwrap_or(row.description);
     fg_store::repo::TaskRepository::from_database(state.pool.clone())
-        .update_name_desc(&task_id, &name, &description, &fmt_db(now_beijing()))
+        .update_name_desc(&task_id, &name, &description, now_epoch_ms())
         .await?;
     let updated = load_task(&state, &task_id, &user.id).await?;
     let (model_id, model_name) = primary_model(&state, &task_id).await;
@@ -164,7 +164,7 @@ pub async fn update_detection_config(
         .update_detection_config(
             &task_id,
             &serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
-            &fmt_db(now_beijing()),
+            now_epoch_ms(),
         )
         .await?;
     let version = fg_store::repo::TaskRepository::from_database(state.pool.clone())
@@ -292,7 +292,7 @@ pub async fn update_models(
         repo.update_detection_config(
             &task_id,
             &serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
-            &fmt_db(now_beijing()),
+            now_epoch_ms(),
         )
         .await?;
     }
@@ -445,14 +445,13 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
             })
             .unwrap_or(false);
 
-        let now = now_beijing();
-        let now_db = fmt_db(now);
+        let now_ms = now_epoch_ms();
         fg_store::repo::TaskRepository::from_database(state.pool.clone())
-            .begin_stream_session(&task_id, &now_db, &now_db)
+            .begin_stream_session(&task_id, now_ms, now_ms)
             .await?;
 
         let sources: Vec<String> = row.source_path.split(';').map(|s| s.to_string()).collect();
-        let session_start_ms = naive_to_epoch_ms(now);
+        let session_start_ms = now_ms;
         // 续存时从历史最大 track_id 之后继续编号，避免新旧会话 ID 冲突。
         let max_track_id = fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .max_track_id(&task_id)
@@ -494,10 +493,10 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
                 {
                     let pool = state.pool.clone();
                     let id = task_id.clone();
-                    let timestamp = fmt_db(now_beijing());
+                    let timestamp = now_epoch_ms();
                     state.engine.tokio.spawn(async move {
                         let _ = fg_store::repo::TaskRepository::from_database(pool)
-                            .mark_stream_running(&id, &timestamp, &timestamp)
+                            .mark_stream_running(&id, timestamp, timestamp)
                             .await;
                     });
                 }
@@ -514,7 +513,7 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
             Err(err) => {
                 let message = format!("{err:#}");
                 fg_store::repo::TaskRepository::from_database(state.pool.clone())
-                    .mark_stream_exception(&task_id, &message, &fmt_db(now_beijing()))
+                    .mark_stream_exception(&task_id, &message, now_epoch_ms())
                     .await?;
                 state
                     .engine
@@ -524,7 +523,7 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
         }
     } else {
         fg_store::repo::TaskRepository::from_database(state.pool.clone())
-            .queue_file_task(&task_id, &fmt_db(now_beijing()))
+            .queue_file_task(&task_id, now_epoch_ms())
             .await?;
         let plans = fg_app::plans::build_plans(&state.pool, row, state.cfg.gpu_auto).await?;
         let run_hash = fg_contracts::runmeta::run_config_hash(
@@ -548,7 +547,7 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
                 return;
             }
             let _ = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
-                .mark_file_running(&id, &fmt_db(now_beijing()))
+                .mark_file_running(&id, now_epoch_ms())
                 .await;
             engine.broadcast_status(&id, "running", "");
             engine.publish_run_meta(&id, &run_hash);
@@ -564,7 +563,7 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
                 if !cancel.load(Ordering::Relaxed) {
                     let message = format!("{err:#}");
                     let _ = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
-                        .mark_file_failed(&id, &message, &fmt_db(now_beijing()))
+                        .mark_file_failed(&id, &message, now_epoch_ms())
                         .await;
                     engine.broadcast_status(&id, "failed", &message);
                 }
@@ -739,7 +738,7 @@ pub async fn execute(
 /// - 文件任务：中途停止等同丢弃本次半成品（源文件保留），不存在暂停/继续。
 pub async fn stop_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Value>> {
     let task_id = row.id.clone();
-    let now = fmt_db(now_beijing());
+    let now = now_epoch_ms();
 
     if row.task_type == "stream" {
         // stop_stream 会 join 采集/编码线程，放到阻塞线程池，避免卡住 async worker。
@@ -765,7 +764,7 @@ pub async fn stop_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Value
         }
 
         fg_store::repo::TaskRepository::from_database(state.pool.clone())
-            .stop_stream(&task_id, &now)
+            .stop_stream(&task_id, now)
             .await?;
         let _ = fg_store::repo::TaskRepository::from_database(state.pool.clone())
             .release_session(&task_id, &session_owner(state.cfg.profile.as_str()))
@@ -783,7 +782,7 @@ pub async fn stop_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Value
         fg_app::engine::file_task::discard_result(&state.engine, &row.user_id, &task_id).await;
     }
     fg_store::repo::TaskRepository::from_database(state.pool.clone())
-        .stop_file_task(&task_id, &now)
+        .stop_file_task(&task_id, now)
         .await?;
     state.engine.broadcast_status(&task_id, "pending", "");
     Ok(Json(

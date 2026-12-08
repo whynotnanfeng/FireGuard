@@ -12,6 +12,7 @@ use crate::auth::{org_id_of, role_codes, AuthUser};
 use crate::error::{ApiError, ApiResult};
 use fg_app::rbac::{Principal, RbacPolicy, Role};
 use fg_app::state::AppState;
+use fg_domain::time::ms_to_iso;
 use fg_store::repo::{OrgRepository, UserRepository};
 
 #[derive(Deserialize)]
@@ -28,7 +29,7 @@ fn user_to_json(row: &fg_store::models::UserRow) -> Value {
         "username": row.username,
         "org_id": org_id_of(row),
         "roles": role_codes(&row.roles),
-        "created_at": row.created_at,
+        "created_at": ms_to_iso(row.created_at),
     })
 }
 

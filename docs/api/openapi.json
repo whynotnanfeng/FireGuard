@@ -1,0 +1,5368 @@
+{
+  "components": {
+    "schemas": {
+      "AccessUpdate": {
+        "properties": {
+          "org_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles"
+        ],
+        "type": "object"
+      },
+      "AccessUpdateResponse": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "roles"
+        ],
+        "type": "object"
+      },
+      "Alert": {
+        "properties": {
+          "acked_by": {
+            "nullable": true,
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dedupe_key": {
+            "type": "string"
+          },
+          "escalation_level": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hit_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "resolved_at_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created_at_ms",
+          "dedupe_key",
+          "escalation_level",
+          "evidence",
+          "hit_count",
+          "id",
+          "rule_id",
+          "severity",
+          "status",
+          "task_id",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "AlertListResponse": {
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alerts",
+          "limit",
+          "offset",
+          "total"
+        ],
+        "type": "object"
+      },
+      "Assignment": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "score": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "score",
+          "task_id",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "AssignmentListResponse": {
+        "properties": {
+          "assignments": {
+            "items": {
+              "$ref": "#/components/schemas/Assignment"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assignments",
+          "total"
+        ],
+        "type": "object"
+      },
+      "AuditEntry": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "entry_digest": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "occurred_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "prev_hash": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "detail",
+          "entry_digest",
+          "hash",
+          "id",
+          "ip",
+          "occurred_at_ms",
+          "prev_hash",
+          "resource",
+          "result",
+          "seq",
+          "user_id",
+          "username"
+        ],
+        "type": "object"
+      },
+      "AuditVerifyResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "tampered_positions": {
+            "items": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok",
+          "tampered_positions"
+        ],
+        "type": "object"
+      },
+      "BboxItem": {
+        "description": "`fg-domain::BboxItem` 的 schema 镜像。\n\n领域层刻意不引入 `schemars`，而契约派生需要嵌套类型也实现 `JsonSchema`； 这里用字段等价的私有镜像供生成器使用，**字段必须与 `BboxItem` 保持同步**。 它不参与任何序列化/反序列化。",
+        "properties": {
+          "class_id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "score": {
+            "format": "float",
+            "type": "number"
+          },
+          "xyxy": {
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          }
+        },
+        "required": [
+          "class_id",
+          "class_name",
+          "score",
+          "xyxy"
+        ],
+        "type": "object"
+      },
+      "ComponentHealth": {
+        "description": "单个组件的健康明细。",
+        "properties": {
+          "detail": {
+            "default": null,
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "DetectionBox": {
+        "properties": {
+          "conf": {
+            "format": "double",
+            "type": "number"
+          },
+          "h": {
+            "format": "double",
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "w": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "conf",
+          "h",
+          "label",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "DetectionBox2": {
+        "description": "画面叠加用的检测框（像素坐标，左上角 + 宽高）。",
+        "properties": {
+          "conf": {
+            "default": 0.0,
+            "format": "float",
+            "type": "number"
+          },
+          "h": {
+            "default": 0.0,
+            "format": "float",
+            "type": "number"
+          },
+          "label": {
+            "default": "",
+            "type": "string"
+          },
+          "track_id": {
+            "description": "跟踪器产出的目标 ID；未确认目标可以不携带。",
+            "format": "uint32",
+            "minimum": 0.0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "w": {
+            "default": 0.0,
+            "format": "float",
+            "type": "number"
+          },
+          "x": {
+            "default": 0.0,
+            "format": "float",
+            "type": "number"
+          },
+          "y": {
+            "default": 0.0,
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "DetectionConfigUpdate": {
+        "properties": {
+          "detection_config": {}
+        },
+        "required": [
+          "detection_config"
+        ],
+        "type": "object"
+      },
+      "DetectionEvent": {
+        "description": "跟踪事件（`GET /tasks/{id}/detection-events`），一目标一行。",
+        "properties": {
+          "avg_confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "box": {
+            "description": "`[x1, y1, x2, y2]`。",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "entered_at": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "left_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "max_confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "modality": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "models": {
+            "description": "参与融合的模型列表（JSON 字符串）。",
+            "type": "string"
+          },
+          "output_kind": {
+            "type": "string"
+          },
+          "track_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "update_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "avg_confidence",
+          "backend",
+          "box",
+          "class_name",
+          "confidence",
+          "duration_ms",
+          "entered_at",
+          "event_type",
+          "id",
+          "max_confidence",
+          "modality",
+          "model_id",
+          "model_version",
+          "models",
+          "output_kind",
+          "track_id",
+          "update_count"
+        ],
+        "type": "object"
+      },
+      "DetectionEventListResponse": {
+        "properties": {
+          "at_time": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionEvent"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DetectionFrame": {
+        "description": "实时检测帧，字段与 WS `detection` 消息的 `batch` 元素一一对应。",
+        "properties": {
+          "backend": {
+            "nullable": true,
+            "type": "string"
+          },
+          "boxes": {
+            "default": [],
+            "description": "即使没有目标也保留空数组：前端靠它判断检测链路存活。",
+            "items": {
+              "$ref": "#/components/schemas/DetectionBox2"
+            },
+            "type": "array"
+          },
+          "frame_height": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "frame_pts_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "frame_width": {
+            "description": "框坐标系对应的采集分辨率，前端按它把框缩放到实际视频尺寸。",
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "is_history": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "media_pts_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "modality": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model_version": {
+            "nullable": true,
+            "type": "string"
+          },
+          "output_kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timestamp": {
+            "description": "会话内媒体时间（秒），前端用它对齐画面与检测框。",
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "timestamp_ms": {
+            "description": "绝对时间（UTC epoch 毫秒）。",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "wall_clock": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "DetectionRecord": {
+        "description": "检测记录（`GET /tasks/{id}/detection-records`）。",
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "box": {
+            "description": "`[x1, y1, x2, y2]`。",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "detected_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "media_pts_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "modality": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "output_kind": {
+            "type": "string"
+          },
+          "timestamp_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "backend",
+          "box",
+          "class_name",
+          "confidence",
+          "detected_at",
+          "id",
+          "modality",
+          "model_id",
+          "model_version",
+          "output_kind",
+          "timestamp_ms"
+        ],
+        "type": "object"
+      },
+      "DetectionRecordListResponse": {
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "DetectionRecordLite": {
+        "properties": {
+          "box": {
+            "description": "`[x1, y1, x2, y2]`。",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "detected_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "media_pts_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "timestamp_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "box",
+          "class_name",
+          "confidence",
+          "detected_at",
+          "id",
+          "timestamp_ms"
+        ],
+        "type": "object"
+      },
+      "DetectionsFrame": {
+        "properties": {
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionBox"
+            },
+            "type": "array"
+          },
+          "timestamp": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "timestamp_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "boxes",
+          "timestamp",
+          "timestamp_ms"
+        ],
+        "type": "object"
+      },
+      "DrainRequest": {
+        "properties": {
+          "force": {
+            "nullable": true,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DrainResponse": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "force",
+          "ok",
+          "state",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "retry_after_secs": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "type": "object"
+      },
+      "Event": {
+        "description": "统一事件信封。\n\n`event_id` 用于全局去重与追踪，`idempotency_key` 由生产者按业务含义生成 （如 `task-42-status-running`），消费者据此丢弃重复投递。",
+        "properties": {
+          "event_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "UTC epoch 毫秒；不存本地时间字符串，避免时区漂移。",
+            "format": "int64",
+            "type": "integer"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/EventPayload"
+          },
+          "producer": {
+            "description": "生产者标识（模块名 / 进程实例）。",
+            "type": "string"
+          },
+          "schema_version": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "idempotency_key",
+          "occurred_at",
+          "payload",
+          "producer",
+          "schema_version"
+        ],
+        "type": "object"
+      },
+      "EventPayload": {
+        "description": "类型化事件载荷。新增变体必须同时补主题映射与契约测试。",
+        "oneOf": [
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/TaskStatusEvent"
+              },
+              "type": {
+                "enum": [
+                  "task_status"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/TaskDetectionEvent"
+              },
+              "type": {
+                "enum": [
+                  "task_detection"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/TaskEventsEvent"
+              },
+              "type": {
+                "enum": [
+                  "task_event"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/TaskAlertEvent"
+              },
+              "type": {
+                "enum": [
+                  "task_alert"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ModelStatusEvent"
+              },
+              "type": {
+                "enum": [
+                  "model_status"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/WorkerStatusEvent"
+              },
+              "type": {
+                "enum": [
+                  "worker_status"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SystemHealthEvent"
+              },
+              "type": {
+                "enum": [
+                  "system_health"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FailoverDecision": {
+        "properties": {
+          "outcome": {
+            "description": "`{\"reassigned\": Assignment}` 或 `{\"pending\": {\"reason\": \"...\"}}`。"
+          },
+          "previous_worker": {
+            "nullable": true,
+            "type": "string"
+          },
+          "requirement": {
+            "$ref": "#/components/schemas/TaskRequirementView"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "requirement",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "FailoverResult": {
+        "description": "`POST /scheduler/failover` 的响应。",
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/FailoverDecision"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reassigned": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decisions",
+          "pending",
+          "reassigned",
+          "total"
+        ],
+        "type": "object"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "HealthStatus": {
+        "description": "健康状态，端口（推理运行时/模型目录）与系统事件共用同一取值。",
+        "enum": [
+          "healthy",
+          "degraded",
+          "unhealthy"
+        ],
+        "type": "string"
+      },
+      "HeartbeatResponse": {
+        "properties": {
+          "busy": {
+            "type": "boolean"
+          },
+          "idle_timeout_secs": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "keep_alive": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "busy",
+          "idle_timeout_secs",
+          "keep_alive",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "LoginRequest": {
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "password",
+          "username"
+        ],
+        "type": "object"
+      },
+      "LoginResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "description": "固定 `bearer`。",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type"
+        ],
+        "type": "object"
+      },
+      "MeResponse": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "roles",
+          "username"
+        ],
+        "type": "object"
+      },
+      "MessageResponse": {
+        "description": "通用操作结果（执行/停止/删除/配置更新等）。",
+        "properties": {
+          "config_version": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "worker_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "ModelAnalyzeResponse": {
+        "properties": {
+          "class_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default_threshold": {
+            "format": "double",
+            "type": "number"
+          },
+          "label_config": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "class_names",
+          "default_threshold",
+          "label_config"
+        ],
+        "type": "object"
+      },
+      "ModelListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ModelSummary"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ModelStatus": {
+        "description": "模型生命周期状态。",
+        "enum": [
+          "loading",
+          "loaded",
+          "unloaded",
+          "degraded",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ModelStatusEvent": {
+        "description": "模型状态事件。",
+        "properties": {
+          "detail": {
+            "default": null,
+            "nullable": true,
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ModelSummary": {
+        "properties": {
+          "class_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "default_threshold": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "label_config": {
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "class_names",
+          "created_at",
+          "default_threshold",
+          "description",
+          "format",
+          "id",
+          "input_types",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ModelUpdateRequest": {
+        "properties": {
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "label_config": {
+            "nullable": true
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ModelUploadRequest": {
+        "description": "模型上传（`multipart/form-data`）；`input_types`/`label_config` 为 JSON 字符串。",
+        "properties": {
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "file": {
+            "description": "ONNX 文件（multipart 文件字段）。",
+            "nullable": true,
+            "type": "string"
+          },
+          "input_types": {
+            "nullable": true,
+            "type": "string"
+          },
+          "label_config": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Organization": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "tenant_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "OrganizationDeleteResponse": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "OrganizationInput": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "tenant_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "OrganizationListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Organization"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "PendingListResponse": {
+        "properties": {
+          "pending": {
+            "items": {
+              "$ref": "#/components/schemas/TaskRequirementView"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "total"
+        ],
+        "type": "object"
+      },
+      "PlaybackLogRequest": {
+        "properties": {
+          "details": {
+            "nullable": true
+          },
+          "event_type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timestamp": {
+            "nullable": true
+          }
+        },
+        "type": "object"
+      },
+      "ReadyChecks": {
+        "properties": {
+          "data_dir": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data_dir",
+          "database"
+        ],
+        "type": "object"
+      },
+      "ReadyResponse": {
+        "properties": {
+          "checks": {
+            "$ref": "#/components/schemas/ReadyChecks"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks",
+          "ready",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "RegisterResponse": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "username"
+        ],
+        "type": "object"
+      },
+      "ResultResponse": {
+        "description": "文件任务结果；流任务在 `running` 时返回 `type=stream` + WebSocket 地址。",
+        "properties": {
+          "detections": {
+            "description": "`{filename: boxes[]}`；流任务没有该字段。",
+            "nullable": true
+          },
+          "filenames": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "ir_filenames": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "ir_urls": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "type": {
+            "type": "string"
+          },
+          "url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "websocket_url": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "RuleCondition": {
+        "properties": {
+          "class_name": {
+            "type": "string"
+          },
+          "in_region": {
+            "type": "boolean"
+          },
+          "min_confidence": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "class_name",
+          "in_region",
+          "min_confidence"
+        ],
+        "type": "object"
+      },
+      "RuleDefinition": {
+        "properties": {
+          "condition_logic": {
+            "description": "`all` / `any`。",
+            "type": "string"
+          },
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/RuleCondition"
+            },
+            "type": "array"
+          },
+          "config_error": {
+            "description": "仅当数据库里的规则 JSON 损坏时出现。",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "count_window_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "debounce_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "escalate_after_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "min_count": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "min_duration_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "region": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RulePolygon"
+              }
+            ],
+            "nullable": true
+          },
+          "severity": {
+            "description": "`info` / `warning` / `critical`。",
+            "type": "string"
+          },
+          "target_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "condition_logic",
+          "conditions",
+          "debounce_ms",
+          "enabled",
+          "id",
+          "name",
+          "severity",
+          "target_classes"
+        ],
+        "type": "object"
+      },
+      "RuleDeleteResponse": {
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "id"
+        ],
+        "type": "object"
+      },
+      "RuleListResponse": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RuleDefinition"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rules"
+        ],
+        "type": "object"
+      },
+      "RulePolygon": {
+        "properties": {
+          "points": {
+            "description": "顶点数组，每个顶点为 `[x, y]`。",
+            "items": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "type": "object"
+      },
+      "RuleUpsertRequest": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RuleDefinition"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rules"
+        ],
+        "type": "object"
+      },
+      "RuleUpsertResponse": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RuleDefinition"
+            },
+            "type": "array"
+          },
+          "updated": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rules",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "SessionMapEntry": {
+        "properties": {
+          "index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "start_abs_time_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "start_offset_sec": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "index",
+          "start_abs_time_ms",
+          "start_offset_sec"
+        ],
+        "type": "object"
+      },
+      "Severity": {
+        "description": "告警级别。",
+        "enum": [
+          "info",
+          "warning",
+          "critical"
+        ],
+        "type": "string"
+      },
+      "SystemHealthEvent": {
+        "description": "系统健康事件。",
+        "properties": {
+          "components": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ComponentHealth"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "TaskAlertEvent": {
+        "description": "组织级告警事件。",
+        "properties": {
+          "alert_id": {
+            "type": "string"
+          },
+          "boxes": {
+            "default": [],
+            "description": "触发告警的证据框；无框告警（如设备离线）为空。",
+            "items": {
+              "$ref": "#/components/schemas/BboxItem"
+            },
+            "type": "array"
+          },
+          "detail": {
+            "default": null,
+            "nullable": true,
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_id",
+          "org_id",
+          "severity",
+          "task_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "TaskCreateRequest": {
+        "description": "任务创建使用 `multipart/form-data`；JSON 数组/对象字段以字符串形式提交。",
+        "properties": {
+          "category_thresholds": {
+            "description": "JSON 对象字符串：`{class_id: threshold}`。",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "enabled_classes": {
+            "description": "JSON 数组字符串：启用的类别 id。",
+            "nullable": true,
+            "type": "string"
+          },
+          "fusion_config": {
+            "description": "JSON 对象字符串：融合参数。",
+            "nullable": true,
+            "type": "string"
+          },
+          "input_types": {
+            "description": "JSON 数组字符串，如 `[\"rgb\"]` 或 `[\"rgb\",\"ir\"]`。",
+            "type": "string"
+          },
+          "ir_files": {
+            "description": "`source_type=upload` 时上传的 IR 文件（可多个）。",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "model_id": {
+            "description": "单模型时的模型 id（与 `model_ids` 二选一）。",
+            "nullable": true,
+            "type": "string"
+          },
+          "model_ids": {
+            "description": "多模型配置的 JSON 数组字符串。",
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "record_retention_days": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "rgb_files": {
+            "description": "`source_type=upload` 时上传的 RGB 文件（可多个）。",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "source_url": {
+            "description": "`upload` 时省略；`url` / `rtsp` 时为分号分隔的源地址。",
+            "nullable": true,
+            "type": "string"
+          },
+          "task_type": {
+            "description": "`image` / `video` / `stream`。",
+            "type": "string"
+          },
+          "threshold": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "use_gpu": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "video_retention_hours": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "input_types",
+          "name",
+          "source_type",
+          "task_type"
+        ],
+        "type": "object"
+      },
+      "TaskDetail": {
+        "description": "任务详情；当前与列表项同构（`GET /tasks/{id}`）。",
+        "properties": {
+          "config_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "cumulative_running_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "detection_config": {
+            "nullable": true
+          },
+          "error_msg": {
+            "type": "string"
+          },
+          "first_session_start_time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "has_history": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "progress": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "resolution_height": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "resolution_width": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "session_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_start_time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_models": {
+            "items": {
+              "$ref": "#/components/schemas/TaskModelBindingView"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "task_type": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_version",
+          "created_at",
+          "cumulative_running_seconds",
+          "description",
+          "error_msg",
+          "has_history",
+          "id",
+          "input_types",
+          "model_id",
+          "name",
+          "progress",
+          "session_count",
+          "source_path",
+          "source_type",
+          "status",
+          "task_type",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TaskDetectionEvent": {
+        "description": "任务检测结果事件。\n\n直接携带 `InferenceOutput`，让溯源信息随事件一起传递； 落库侧据此写入 model_id / model_version / output_kind。",
+        "properties": {
+          "batch": {
+            "default": [],
+            "description": "实时检测帧批次：WS `detection` 消息里的 `batch` 原样承载。\n\n`outputs` 面向落库/溯源，`batch` 面向实时画面叠加；两者可以只填其一。",
+            "items": {
+              "$ref": "#/components/schemas/DetectionFrame"
+            },
+            "type": "array"
+          },
+          "outputs": {
+            "default": [],
+            "description": "结果信封来自 `fg-domain`，领域层未派生 `JsonSchema`，这里以 `unknown[]` 暴露。",
+            "items": {},
+            "type": "array"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "TaskEventType": {
+        "description": "任务时间线事件类别。",
+        "enum": [
+          "enter",
+          "leave",
+          "alert",
+          "info",
+          "warning"
+        ],
+        "type": "string"
+      },
+      "TaskEventsEvent": {
+        "description": "任务时间线/跟踪事件（进入、离开、告警提示）。",
+        "properties": {
+          "detail": {
+            "default": null,
+            "nullable": true,
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "$ref": "#/components/schemas/TaskEventType"
+          },
+          "media_pts_ms": {
+            "default": null,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_id": {
+            "default": null,
+            "format": "uint32",
+            "minimum": 0.0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "task_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "TaskListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "TaskModelBindingInput": {
+        "properties": {
+          "enabled_classes": {
+            "nullable": true
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "per_class_thresholds": {
+            "nullable": true
+          },
+          "weight": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "model_id"
+        ],
+        "type": "object"
+      },
+      "TaskModelBindingView": {
+        "properties": {
+          "enabled_classes": {
+            "nullable": true
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "order_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "per_class_thresholds": {
+            "nullable": true
+          },
+          "weight": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "model_id",
+          "order_index",
+          "weight"
+        ],
+        "type": "object"
+      },
+      "TaskModelsUpdate": {
+        "properties": {
+          "detection_config": {
+            "description": "可选：仅合并 `global_threshold` / `fusion_config` / `categories`。",
+            "nullable": true
+          },
+          "model_ids": {
+            "items": {
+              "$ref": "#/components/schemas/TaskModelBindingInput"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "model_ids"
+        ],
+        "type": "object"
+      },
+      "TaskRequirementView": {
+        "properties": {
+          "gpu_required": {
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "`stream` / `file`。",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "preferred_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "priority": {
+            "format": "uint8",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "vram_need_mb": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "gpu_required",
+          "kind",
+          "models",
+          "preferred_labels",
+          "priority",
+          "task_id",
+          "tenant",
+          "vram_need_mb"
+        ],
+        "type": "object"
+      },
+      "TaskSnapshotResponse": {
+        "properties": {
+          "has_history": {
+            "type": "boolean"
+          },
+          "hls_ready": {
+            "type": "boolean"
+          },
+          "last_status": {
+            "description": "最近一条原始状态消息；无会话时为 `null`。",
+            "nullable": true
+          },
+          "ntp_avg_offset_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "ntp_offset_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "ntp_offset_stats": {
+            "nullable": true
+          },
+          "ntp_synced": {
+            "type": "boolean"
+          },
+          "recent_detections": {
+            "items": {},
+            "type": "array"
+          },
+          "recent_records": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionRecordLite"
+            },
+            "type": "array"
+          },
+          "server_time": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskDetail"
+          }
+        },
+        "required": [
+          "has_history",
+          "hls_ready",
+          "ntp_avg_offset_ms",
+          "ntp_offset_ms",
+          "ntp_synced",
+          "recent_detections",
+          "recent_records",
+          "server_time",
+          "task"
+        ],
+        "type": "object"
+      },
+      "TaskStatus": {
+        "description": "任务状态机取值，与 API/数据库保持一致。\n\n`Deleted` 只用于任务删除后的 WS 通知（前端据此关闭监控页），不写入数据库。",
+        "enum": [
+          "pending",
+          "initializing",
+          "running",
+          "queued",
+          "completed",
+          "failed",
+          "exception",
+          "deleted"
+        ],
+        "type": "string"
+      },
+      "TaskStatusEvent": {
+        "description": "任务状态变更事件。",
+        "properties": {
+          "annotated_hls_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "hls_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "message": {
+            "default": null,
+            "description": "面向用户的补充说明（失败原因等）；不得包含堆栈或密钥。",
+            "nullable": true,
+            "type": "string"
+          },
+          "previous_status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              }
+            ],
+            "default": null,
+            "nullable": true
+          },
+          "server_time": {
+            "description": "服务端 UTC epoch 毫秒，供前端校准时钟。",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "watch_mode": {
+            "description": "`raw` 表示前端自己叠框，`annotated` 表示画面已烧框。",
+            "nullable": true,
+            "type": "string"
+          },
+          "webrtc_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ws_type": {
+            "description": "原始 WS 消息类型。本地链路里 `type` 并不总等于状态值 （无流会话时固定为 `status`），跨进程还原必须保留原值， 否则前端 `switch(message.type)` 会落到不同分支。",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "TaskSummary": {
+        "description": "任务列表项，字段与 `routes/tasks::task_to_json` 一致。",
+        "properties": {
+          "config_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "cumulative_running_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "detection_config": {
+            "nullable": true
+          },
+          "error_msg": {
+            "type": "string"
+          },
+          "first_session_start_time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "has_history": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model_id": {
+            "description": "兼容字段：`task_models` 中 `order_index` 最小的主模型，无绑定时为空串。",
+            "type": "string"
+          },
+          "model_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "progress": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "resolution_height": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "resolution_width": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "session_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_start_time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_models": {
+            "items": {
+              "$ref": "#/components/schemas/TaskModelBindingView"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "task_type": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_version",
+          "created_at",
+          "cumulative_running_seconds",
+          "description",
+          "error_msg",
+          "has_history",
+          "id",
+          "input_types",
+          "model_id",
+          "name",
+          "progress",
+          "session_count",
+          "source_path",
+          "source_type",
+          "status",
+          "task_type",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TaskUpdateRequest": {
+        "properties": {
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TicketResponse": {
+        "properties": {
+          "expires_in": {
+            "description": "票据有效期（秒）。",
+            "format": "int64",
+            "type": "integer"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_in",
+          "ticket"
+        ],
+        "type": "object"
+      },
+      "UserListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UserSummary"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "UserSummary": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "roles",
+          "username"
+        ],
+        "type": "object"
+      },
+      "VideoSegment": {
+        "properties": {
+          "duration": {
+            "format": "double",
+            "type": "number"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "first_session_start_time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "session_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_map": {
+            "items": {
+              "$ref": "#/components/schemas/SessionMapEntry"
+            },
+            "type": "array"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "duration",
+          "filename",
+          "session_count",
+          "session_map",
+          "url"
+        ],
+        "type": "object"
+      },
+      "VideosResponse": {
+        "properties": {
+          "first_session_start_time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/VideoSegment"
+            },
+            "type": "array"
+          },
+          "session_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_map": {
+            "items": {
+              "$ref": "#/components/schemas/SessionMapEntry"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_duration": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "segments",
+          "session_count",
+          "session_map",
+          "total",
+          "total_duration"
+        ],
+        "type": "object"
+      },
+      "WorkerCapabilitiesView": {
+        "properties": {
+          "execution_providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gpu_model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "loaded_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_file_tasks": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "max_stream_tasks": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "vram_mb": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "execution_providers",
+          "labels",
+          "loaded_models",
+          "max_file_tasks",
+          "max_stream_tasks",
+          "vram_mb"
+        ],
+        "type": "object"
+      },
+      "WorkerHeartbeatResponse": {
+        "properties": {
+          "last_heartbeat_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "last_heartbeat_ms",
+          "ok",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerListResponse": {
+        "properties": {
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "total",
+          "workers"
+        ],
+        "type": "object"
+      },
+      "WorkerRegisterRequest": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "capabilities": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkerCapabilitiesView"
+              }
+            ],
+            "nullable": true
+          },
+          "state": {
+            "description": "`ready` / `draining` / `unhealthy`；缺省按 `ready`。",
+            "nullable": true,
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerStatus": {
+        "description": "工作线程/推理 worker 状态。",
+        "enum": [
+          "idle",
+          "busy",
+          "draining",
+          "offline",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "WorkerStatusEvent": {
+        "description": "worker 状态事件。",
+        "properties": {
+          "active_jobs": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "capacity": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkerStatus"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_jobs",
+          "capacity",
+          "status",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerView": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/WorkerCapabilitiesView"
+          },
+          "heartbeat_age_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "last_heartbeat_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "state": {
+            "description": "`ready` / `draining` / `unhealthy`。",
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "capabilities",
+          "heartbeat_age_ms",
+          "last_heartbeat_ms",
+          "online",
+          "state",
+          "worker_id"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "登录返回的 access_token（Authorization: Bearer <token>）。",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "cookieAuth": {
+        "description": "登录时下发的 HttpOnly Cookie，供媒体标签（HLS/结果）同源访问。",
+        "in": "cookie",
+        "name": "fg_token",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "火灾智能监测系统接口。本文件由 `cargo run -p fg-server --example gen_openapi` 根据 `fg-server/src/openapi.rs` 生成，请勿手工编辑。",
+    "license": {
+      "name": "Proprietary"
+    },
+    "title": "FireGuard API",
+    "version": "3.0.0"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/alerts": {
+      "get": {
+        "parameters": [
+          {
+            "description": "new / acked / investigating / resolved",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "按任务过滤",
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "每页条数（1-500）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "偏移",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertListResponse"
+                }
+              }
+            },
+            "description": "告警分页"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "告警列表",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/alerts/{alert_id}/ack": {
+      "post": {
+        "parameters": [
+          {
+            "description": "告警 ID",
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              }
+            },
+            "description": "更新后的告警"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "告警处置：ack",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/alerts/{alert_id}/investigate": {
+      "post": {
+        "parameters": [
+          {
+            "description": "告警 ID",
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              }
+            },
+            "description": "更新后的告警"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "告警处置：investigate",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/alerts/{alert_id}/resolve": {
+      "post": {
+        "parameters": [
+          {
+            "description": "告警 ID",
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              }
+            },
+            "description": "更新后的告警"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "告警处置：resolve",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/audit-logs": {
+      "get": {
+        "parameters": [
+          {
+            "description": "每页条数（1-500）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "偏移",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "审计条目数组"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "审计日志查询（哈希链）",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/audit-logs/verify": {
+      "get": {
+        "parameters": [
+          {
+            "description": "起始序号",
+            "in": "query",
+            "name": "from_seq",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditVerifyResult"
+                }
+              }
+            },
+            "description": "校验结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "校验审计哈希链",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "登录成功"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "security": [],
+        "summary": "账号密码登录，返回 JWT 并下发媒体 Cookie",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            },
+            "description": "当前用户"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "当前登录用户",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/media-ticket": {
+      "post": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketResponse"
+                }
+              }
+            },
+            "description": "票据"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "签发 60 秒媒体票据（HLS/结果 ?token=）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponse"
+                }
+              }
+            },
+            "description": "创建成功"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "security": [],
+        "summary": "注册账号（仅空库首启或显式放开时可用）",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/ws-ticket": {
+      "post": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketResponse"
+                }
+              }
+            },
+            "description": "票据"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "签发 60 秒 WebSocket 握手票据",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "服务状态"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "security": [],
+        "summary": "健康检查",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/health/live": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "存活"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "security": [],
+        "summary": "存活探针",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            },
+            "description": "就绪状态"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "security": [],
+        "summary": "就绪探针（DB + 数据目录可写）",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/heartbeat": {
+      "post": {
+        "parameters": [
+          {
+            "description": "1 表示页面正在卸载",
+            "in": "query",
+            "name": "leaving",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatResponse"
+                }
+              }
+            },
+            "description": "心跳结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "前端页面心跳（关闭浏览器后退出服务）",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Prometheus 文本"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "Prometheus 指标（要求登录）",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/models": {
+      "get": {
+        "parameters": [
+          {
+            "description": "跳过的条数",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数（1-500）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelListResponse"
+                }
+              }
+            },
+            "description": "模型分页"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "模型列表",
+        "tags": [
+          "models"
+        ]
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelSummary"
+                }
+              }
+            },
+            "description": "创建成功"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "上传模型（multipart，解析元数据）",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/models/analyze": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAnalyzeResponse"
+                }
+              }
+            },
+            "description": "解析结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "解析模型文件元数据（不上传）",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/models/{model_id}": {
+      "delete": {
+        "parameters": [
+          {
+            "description": "模型 ID",
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "已删除"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "删除模型（被任务引用时 409）",
+        "tags": [
+          "models"
+        ]
+      },
+      "get": {
+        "parameters": [
+          {
+            "description": "模型 ID",
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelSummary"
+                }
+              }
+            },
+            "description": "模型"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "模型详情",
+        "tags": [
+          "models"
+        ]
+      },
+      "put": {
+        "parameters": [
+          {
+            "description": "模型 ID",
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelSummary"
+                }
+              }
+            },
+            "description": "更新后的模型"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "更新模型元数据",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/organizations": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationListResponse"
+                }
+              }
+            },
+            "description": "组织节点"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "组织树列表",
+        "tags": [
+          "organizations"
+        ]
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrganizationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            },
+            "description": "组织节点"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "新增/更新组织节点",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/organizations/{org_id}": {
+      "delete": {
+        "parameters": [
+          {
+            "description": "组织 ID",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationDeleteResponse"
+                }
+              }
+            },
+            "description": "已删除"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "删除组织节点（有子节点时 409）",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/rules": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleListResponse"
+                }
+              }
+            },
+            "description": "规则"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "规则列表（含禁用项）",
+        "tags": [
+          "rules"
+        ]
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "items": {
+                      "$ref": "#/components/schemas/RuleDefinition"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "properties": {
+                      "rules": {
+                        "items": {
+                          "$ref": "#/components/schemas/RuleDefinition"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "rules"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleUpsertResponse"
+                }
+              }
+            },
+            "description": "已更新"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "批量覆盖规则（裸数组或 {rules: []}）",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/rules/{rule_id}": {
+      "delete": {
+        "parameters": [
+          {
+            "description": "规则 ID",
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleDeleteResponse"
+                }
+              }
+            },
+            "description": "已删除"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "删除规则",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/scheduler/assignments": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentListResponse"
+                }
+              }
+            },
+            "description": "分配列表"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "当前运行中的分配",
+        "tags": [
+          "scheduler"
+        ]
+      }
+    },
+    "/scheduler/failover": {
+      "post": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailoverResult"
+                }
+              }
+            },
+            "description": "巡检结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "触发一次故障巡检",
+        "tags": [
+          "scheduler"
+        ]
+      }
+    },
+    "/scheduler/pending": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingListResponse"
+                }
+              }
+            },
+            "description": "待调度列表"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "等待容量的任务需求",
+        "tags": [
+          "scheduler"
+        ]
+      }
+    },
+    "/tasks": {
+      "get": {
+        "parameters": [
+          {
+            "description": "跳过的条数",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数（1-200）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "任务状态",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "名称/描述模糊搜索",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "image / video / stream",
+            "in": "query",
+            "name": "task_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "按绑定模型过滤",
+            "in": "query",
+            "name": "model_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "描述模糊搜索",
+            "in": "query",
+            "name": "description",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "创建时间下界（ISO8601）",
+            "in": "query",
+            "name": "date_from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "创建时间上界（ISO8601）",
+            "in": "query",
+            "name": "date_to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                }
+              }
+            },
+            "description": "任务分页"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "任务列表（按数据范围过滤）",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "创建成功"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "创建任务（multipart）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}": {
+      "delete": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "已删除"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "删除任务（停止并清空历史）",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "任务详情"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "任务详情",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "put": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "更新后的任务"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "修改名称/描述（仅 pending）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/detection-config": {
+      "put": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetectionConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "已更新"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "更新检测配置（阈值/融合参数）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/detection-events": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "跳过的条数",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数（1-2000）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "enter / leave / alert / info / warning",
+            "in": "query",
+            "name": "event_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "按类别过滤",
+            "in": "query",
+            "name": "class_name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "asc / desc",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "历史还原时刻（epoch 毫秒）",
+            "in": "query",
+            "name": "at_time",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectionEventListResponse"
+                }
+              }
+            },
+            "description": "跟踪事件"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "跟踪事件分页（一目标一行）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/detection-records": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "跳过的条数",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数（1-5000）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "asc / desc",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "起始时间（ISO8601）",
+            "in": "query",
+            "name": "start_time",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "结束时间（ISO8601）",
+            "in": "query",
+            "name": "end_time",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectionRecordListResponse"
+                }
+              }
+            },
+            "description": "检测记录"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "检测记录分页",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/detections": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "起始时间（epoch 毫秒）",
+            "in": "query",
+            "name": "start_time",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "结束时间（epoch 毫秒）",
+            "in": "query",
+            "name": "end_time",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DetectionsFrame"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "检测帧数组"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "按时间窗口取检测框帧",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/download": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "zip 包"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "导出任务证据 zip（含清单校验）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/execute": {
+      "post": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "已启动或已派发"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "执行/续存任务",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/models": {
+      "put": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskModelsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "更新后的任务"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "热变更模型绑定/权重/阈值",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/playback-log": {
+      "post": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaybackLogRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "已记录"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "上报回放日志",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/result": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultResponse"
+                }
+              }
+            },
+            "description": "结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "任务结果（文件结果或流 WebSocket 地址）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/snapshot": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSnapshotResponse"
+                }
+              }
+            },
+            "description": "快照"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "监控页快照（任务+最近记录+状态）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/stop": {
+      "post": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "已停止"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "停止任务（流任务保留历史）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/tasks/{task_id}/videos": {
+      "get": {
+        "parameters": [
+          {
+            "description": "任务 ID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "起始偏移（秒）",
+            "in": "query",
+            "name": "start_sec",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "结束偏移（秒）",
+            "in": "query",
+            "name": "end_sec",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "分片起始下标",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "分片条数（1-20000）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "是否返回分片明细",
+            "in": "query",
+            "name": "include_segments",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideosResponse"
+                }
+              }
+            },
+            "description": "录像信息"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "历史录像摘要/分片",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/users": {
+      "get": {
+        "parameters": [
+          {
+            "description": "每页条数（1-500）",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "偏移",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserListResponse"
+                }
+              }
+            },
+            "description": "用户分页"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "用户列表",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/users/{user_id}/access": {
+      "put": {
+        "parameters": [
+          {
+            "description": "用户 ID",
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessUpdateResponse"
+                }
+              }
+            },
+            "description": "更新后的访问配置"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "更新用户组织与角色（三员分立校验）",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/workers": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerListResponse"
+                }
+              }
+            },
+            "description": "worker 分页"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "worker 列表",
+        "tags": [
+          "scheduler"
+        ]
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerView"
+                }
+              }
+            },
+            "description": "worker 状态"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "注册/更新 worker",
+        "tags": [
+          "scheduler"
+        ]
+      }
+    },
+    "/workers/{worker_id}/drain": {
+      "post": {
+        "parameters": [
+          {
+            "description": "worker ID",
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrainRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrainResponse"
+                }
+              }
+            },
+            "description": "排水结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "worker 排水",
+        "tags": [
+          "scheduler"
+        ]
+      }
+    },
+    "/workers/{worker_id}/heartbeat": {
+      "post": {
+        "parameters": [
+          {
+            "description": "worker ID",
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerHeartbeatResponse"
+                }
+              }
+            },
+            "description": "心跳结果"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "错误响应"
+          }
+        },
+        "summary": "worker 心跳",
+        "tags": [
+          "scheduler"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "cookieAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "description": "同源部署（前端静态资源由同一进程托管）",
+      "url": "/api"
+    },
+    {
+      "description": "本地开发",
+      "url": "http://localhost:8000/api"
+    }
+  ],
+  "tags": [
+    {
+      "description": "认证与票据",
+      "name": "auth"
+    },
+    {
+      "description": "任务与媒体",
+      "name": "tasks"
+    },
+    {
+      "description": "模型管理",
+      "name": "models"
+    },
+    {
+      "description": "告警查询与处警",
+      "name": "alerts"
+    },
+    {
+      "description": "规则定义",
+      "name": "rules"
+    },
+    {
+      "description": "用户与角色",
+      "name": "users"
+    },
+    {
+      "description": "组织树",
+      "name": "organizations"
+    },
+    {
+      "description": "worker 与调度",
+      "name": "scheduler"
+    },
+    {
+      "description": "审计与哈希链校验",
+      "name": "audit"
+    },
+    {
+      "description": "健康检查与指标",
+      "name": "system"
+    }
+  ],
+  "x-generated-by": "cargo run -p fg-server --example gen_openapi"
+}

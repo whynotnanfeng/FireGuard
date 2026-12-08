@@ -15,7 +15,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::rbac::{OrgError, OrgNode, OrgTree, RbacPolicy};
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_db, now_beijing};
+use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_store::models::OrgRow;
 use fg_store::repo::OrgRepository;
 
@@ -25,7 +25,7 @@ fn org_to_json(row: &OrgRow) -> Value {
         "name": row.name,
         "parent_id": none_if_empty(&row.parent_id),
         "tenant_id": none_if_empty(&row.tenant_id),
-        "created_at": row.created_at,
+        "created_at": ms_to_iso(row.created_at),
     })
 }
 
@@ -125,7 +125,7 @@ pub async fn upsert(
             node.name = name.clone();
             node.tenant_id = tenant.clone();
         }
-        (row.created_at.clone(), tenant)
+        (row.created_at, tenant)
     } else {
         let tenant = match (&body.tenant_id, &parent_id) {
             (Some(tenant), _) => Some(tenant.trim().to_string()),
@@ -144,7 +144,7 @@ pub async fn upsert(
             tenant_id: tenant.clone(),
         })
         .map_err(org_error)?;
-        (fmt_db(now_beijing()), tenant)
+        (now_epoch_ms(), tenant)
     };
 
     // 空树 / 单根 / 父子一致；新增第二个根节点会被拒绝。

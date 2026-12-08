@@ -26,18 +26,13 @@ pub async fn gpu_status(AuthUser { user: _ }: AuthUser) -> ApiResult<Json<Value>
         reasons.push("ONNX Runtime GPU provider 未安装".to_string());
     }
 
-    // nvidia-smi 是控制台程序：发布版是 GUI 子系统，不加 CREATE_NO_WINDOW
-    // 会在"新建任务"查询 GPU 时闪一个黑窗。
+    // 控制台子进程统一经平台层隐藏，避免 GUI 子系统闪黑窗。
     let mut smi_cmd = std::process::Command::new("nvidia-smi");
     smi_cmd.args([
         "--query-gpu=name,memory.total",
         "--format=csv,noheader,nounits",
     ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        smi_cmd.creation_flags(0x0800_0000);
-    }
+    fg_platform::process::hide_console(&mut smi_cmd);
     let smi = smi_cmd.output();
     let mut device_name = String::new();
     let mut vram_mb = 0i64;

@@ -4,7 +4,7 @@ use fg_store::db;
 use fg_store::repo::{NewTask, RecordRepository, TaskRepository, TrackWrite, UserRepository};
 use tempfile::TempDir;
 
-const NOW: &str = "2026-01-01 00:00:00";
+const NOW: i64 = 1_766_995_200_000;
 
 async fn setup() -> (TempDir, fg_store::DbPool, TaskRepository) {
     let dir = tempfile::tempdir().expect("临时目录");
@@ -77,7 +77,7 @@ async fn claim_release_allows_other_owner_and_resume_keeps_track_ids() {
                 class_name: "fire".to_string(),
                 confidence: 0.9,
                 bbox_json: "[0,0,1,1]".to_string(),
-                entered_at: NOW.to_string(),
+                entered_at: NOW,
                 ..Default::default()
             }],
         )

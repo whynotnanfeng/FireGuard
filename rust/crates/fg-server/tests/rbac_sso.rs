@@ -39,7 +39,7 @@ async fn gate() -> MutexGuard<'static, ()> {
     GATE.lock().await
 }
 
-const NOW: &str = "2026-01-01 00:00:00";
+const NOW: i64 = 1_767_225_600_000;
 
 /// 仅用于测试签名的 RSA 私钥（PKCS#8）；不得用于生产。
 const TEST_RSA_PRIVATE_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
@@ -188,7 +188,7 @@ async fn seed_org(state: &AppState, id: &str, name: &str, parent_id: &str) {
             name: name.to_string(),
             parent_id: parent_id.to_string(),
             tenant_id: String::new(),
-            created_at: NOW.to_string(),
+            created_at: NOW,
         })
         .await
         .expect("写入组织");

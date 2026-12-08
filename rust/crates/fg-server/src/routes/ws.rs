@@ -153,7 +153,7 @@ pub async fn stream(
                             "watch_mode": watch_mode,
                             "webrtc_url": "",
                             "cumulative_running_seconds": cumulative,
-                            "session_start_time": session_start,
+                            "session_start_time": session_start.map(fg_domain::time::ms_to_iso),
                         })
                         .to_string()
                         .into(),

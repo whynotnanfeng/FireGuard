@@ -65,29 +65,28 @@ pub async fn ping(pool: &SqlitePool) -> bool {
 /// 前端会一直显示"运行中"并等待一个永远不会到来的视频流。
 /// 返回被修正的任务数。
 pub async fn reconcile_stale_tasks(pool: &SqlitePool) -> Result<u32> {
+    let now = fg_domain::time::now_epoch_ms();
     // 暂停与停止已统一：旧库里的 paused 直接回退为 pending，保留历史与记录。
     let paused = sqlx::query(
         "UPDATE tasks SET status = 'pending', session_start_time = NULL, updated_at = ? WHERE status = 'paused'",
     )
-    .bind(fg_domain::time::fmt_db(fg_domain::time::now_beijing()))
+    .bind(now)
     .execute(pool)
     .await?
     .rows_affected();
 
-    let rows: Vec<(String, Option<String>, f64)> = sqlx::query_as(
+    let rows: Vec<(String, Option<i64>, f64)> = sqlx::query_as(
         "SELECT id, session_start_time, cumulative_running_seconds FROM tasks \
          WHERE status IN ('running','initializing','queued','creating')",
     )
     .fetch_all(pool)
     .await?;
 
-    let now = fg_domain::time::now_beijing();
     let mut fixed = 0u32;
     for (id, started_at, cumulative) in rows {
+        // session_start_time 已是 UTC epoch 毫秒，直接与 now 相减。
         let extra = started_at
-            .as_deref()
-            .and_then(fg_domain::time::parse_dt)
-            .map(|started| (now - started).num_milliseconds().max(0) as f64 / 1000.0)
+            .map(|started| (now - started).max(0) as f64 / 1000.0)
             .unwrap_or(0.0);
         sqlx::query(
             "UPDATE tasks SET status = 'failed', error_msg = ?, session_start_time = NULL, \
@@ -95,7 +94,7 @@ pub async fn reconcile_stale_tasks(pool: &SqlitePool) -> Result<u32> {
         )
         .bind("服务异常退出（关机或强制结束），任务已中断，请重新执行")
         .bind(cumulative + extra)
-        .bind(fg_domain::time::fmt_db(now))
+        .bind(now)
         .bind(&id)
         .execute(pool)
         .await?;
@@ -206,19 +205,21 @@ pub(crate) async fn create_schema(pool: &SqlitePool) -> Result<()> {
             label_config TEXT,
             default_threshold FLOAT NOT NULL DEFAULT 0.25,
             class_names TEXT NOT NULL DEFAULT '[]',
-            created_at DATETIME
+            created_at INTEGER NOT NULL DEFAULT 0
         )"#
             .to_string(),
         tasks_table_sql("tasks"),
         r#"CREATE TABLE IF NOT EXISTS task_models (
             id TEXT PRIMARY KEY,
-            task_id TEXT NOT NULL REFERENCES tasks(id),
-            model_id TEXT NOT NULL REFERENCES detection_models(id),
+            task_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
             weight FLOAT NOT NULL DEFAULT 1.0,
             per_class_thresholds TEXT NOT NULL DEFAULT '{}',
             enabled_classes TEXT NOT NULL DEFAULT '[]',
             order_index INTEGER NOT NULL DEFAULT 0,
-            created_at DATETIME
+            created_at INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(model_id) REFERENCES detection_models(id) ON DELETE RESTRICT
         )"#
             .to_string(),
         r#"CREATE TABLE IF NOT EXISTS detection_records (

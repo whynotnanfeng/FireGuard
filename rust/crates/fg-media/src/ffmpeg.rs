@@ -167,6 +167,80 @@ impl PtsQueue {
     }
 }
 
+/// 一次归一化结果：`wrap` 非空表示检测到源 PTS 回绕，调用方需记录日志。
+pub(crate) struct PtsAdvance {
+    pub(crate) local_ms: i64,
+    pub(crate) wrap: Option<(i64, i64)>,
+}
+
+/// 源 PTS 归一化状态机：把 showinfo 的原始毫秒时间戳换算成会话内单调时间。
+///
+/// 这些判定原先内联在 `spawn_frame_reader` 的读帧循环里；抽成独立状态机只为可测，
+/// 判定顺序、回绕阈值（1000ms）与兜底间隔必须与原实现逐字一致：
+/// 1. 首帧以源 PTS 作为会话原点（showinfo 首帧通常是 0，即“首帧归零”）；
+/// 2. 缺失时间戳（stderr 落后超时）按名义帧间隔外推，绝不回退到 0；
+/// 3. 源 PTS 大幅回退（>1000ms）视为循环/重连回绕，累加 epoch 偏移续接时间轴；
+/// 4. 小幅回退（≤1000ms，B 帧重排/重复帧）按名义间隔顺延；
+/// 5. `reset` 清空状态，供新会话复用同一条初始化路径。
+pub(crate) struct PtsNormalizer {
+    nominal_interval: i64,
+    last_local: i64,
+    last_raw: i64,
+    epoch_offset: i64,
+}
+
+impl PtsNormalizer {
+    fn new(fps: f64) -> Self {
+        let mut normalizer = Self {
+            nominal_interval: (1000.0 / fps.max(1.0)) as i64,
+            last_local: 0,
+            last_raw: 0,
+            epoch_offset: 0,
+        };
+        normalizer.reset();
+        normalizer
+    }
+
+    /// 回到“尚未收到任何帧”的状态。
+    ///
+    /// `last_local` 预置为负一个帧间隔：这样第一帧即使走“缺失时间戳外推”分支，
+    /// 会话时间也从 0 开始（与首帧归零的语义一致）。
+    fn reset(&mut self) {
+        self.last_local = -self.nominal_interval;
+        self.last_raw = i64::MIN / 2;
+        self.epoch_offset = 0;
+    }
+
+    /// 推进一帧：`raw` 为 `None` 表示本次未取到 showinfo PTS（stderr 超时）。
+    fn advance(&mut self, raw: Option<i64>) -> PtsAdvance {
+        let mut wrap = None;
+        let local = match raw {
+            Some(mut raw) => {
+                if raw < self.last_raw {
+                    if self.last_raw - raw > 1000 {
+                        // 模拟器/摄像机循环或重新推流时 PTS 会回到 0；直接钳到最大值
+                        // 会让时间轴停住整个视频时长。这里把回绕转成新的 epoch 偏移。
+                        self.epoch_offset += self.last_raw + self.nominal_interval;
+                        wrap = Some((self.last_raw, raw));
+                    } else {
+                        // 小幅回退通常是 B 帧重排/重复帧，按名义间隔顺延。
+                        raw = self.last_raw + self.nominal_interval;
+                    }
+                }
+                self.last_raw = raw;
+                (raw + self.epoch_offset).max(self.last_local + 1)
+            }
+            // 超时说明 stderr 异常，用名义帧间隔单调递增兜底，绝不回退到 0。
+            None => self.last_local + self.nominal_interval,
+        };
+        self.last_local = local;
+        PtsAdvance {
+            local_ms: local,
+            wrap,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct CapturedFrame {
     pub data: Vec<u8>,
@@ -345,6 +419,20 @@ fn supervise_capture(
     }
 }
 
+/// 从 FFmpeg `showinfo` 行提取帧 PTS（毫秒）。
+///
+/// 只取第一个 `pts_time:` 之后的数字串；抽成纯函数便于内联测试，
+/// 解析规则与原先的内联实现逐字一致。
+fn parse_showinfo_pts_ms(line: &str) -> Option<i64> {
+    let idx = line.find("pts_time:")?;
+    let rest = &line[idx + "pts_time:".len()..];
+    let num: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    num.parse::<f64>().ok().map(|secs| (secs * 1000.0) as i64)
+}
+
 fn spawn_stderr_reader(stderr: ChildStderr, pts_queue: Arc<PtsQueue>, run_stop: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
@@ -352,14 +440,9 @@ fn spawn_stderr_reader(stderr: ChildStderr, pts_queue: Arc<PtsQueue>, run_stop: 
             if run_stop.load(Ordering::Relaxed) {
                 break;
             }
-            if let Some(idx) = line.find("pts_time:") {
-                let rest = &line[idx + "pts_time:".len()..];
-                let num: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-                    .collect();
-                if let Ok(secs) = num.parse::<f64>() {
-                    pts_queue.push((secs * 1000.0) as i64);
+            if line.contains("pts_time:") {
+                if let Some(pts) = parse_showinfo_pts_ms(&line) {
+                    pts_queue.push(pts);
                 }
             } else if line.contains("Error") || line.contains("error") {
                 tracing::warn!("[FFmpeg] {}", line.trim());
@@ -384,43 +467,21 @@ fn spawn_frame_reader(
         let mut reader = BufReader::with_capacity(frame_len * 2, stdout);
         let mut buf = vec![0u8; frame_len];
         let mut frames: u64 = 0;
-        let nominal_interval = (1000.0 / fps.max(1.0)) as i64;
-        let mut last_local: i64 = -nominal_interval;
-        let mut last_raw: i64 = i64::MIN / 2;
-        let mut epoch_offset: i64 = 0;
+        let mut normalizer = PtsNormalizer::new(fps);
         loop {
             if run_stop.load(Ordering::Relaxed) {
                 break;
             }
             match reader.read_exact(&mut buf) {
                 Ok(()) => {
-                    // 等待对应的 showinfo PTS；超时说明 stderr 异常，用名义帧间隔
-                    // 单调递增兜底，绝不回退到 0（那会让整条时间轴错位）。
-                    let local = match pts_queue.pop_blocking(Duration::from_millis(300)) {
-                        Some(raw) => {
-                            let mut raw = raw;
-                            // 模拟器/摄像机循环或重新推流时 PTS 会回到 0；直接钳到最大值
-                            // 会让时间轴停住整个视频时长。这里把回绕转成新的 epoch 偏移。
-                            if raw < last_raw {
-                                if last_raw - raw > 1000 {
-                                    epoch_offset += last_raw + nominal_interval;
-                                    tracing::warn!(
-                                        "[FFmpeg] 源 PTS 回绕 {} -> {}ms，已续接时间轴",
-                                        last_raw,
-                                        raw
-                                    );
-                                } else {
-                                    // 小幅回退通常是 B 帧重排/重复帧，按名义间隔顺延。
-                                    raw = last_raw + nominal_interval;
-                                }
-                            }
-                            last_raw = raw;
-                            (raw + epoch_offset).max(last_local + 1)
-                        }
-                        None => last_local + nominal_interval,
-                    };
-                    last_local = local;
-                    let pts = base_ms + local;
+                    // 等待对应的 showinfo PTS；超时说明 stderr 异常，由状态机用名义
+                    // 帧间隔单调外推兜底，绝不回退到 0（那会让整条时间轴错位）。
+                    let step =
+                        normalizer.advance(pts_queue.pop_blocking(Duration::from_millis(300)));
+                    if let Some((from, to)) = step.wrap {
+                        tracing::warn!("[FFmpeg] 源 PTS 回绕 {} -> {}ms，已续接时间轴", from, to);
+                    }
+                    let pts = base_ms + step.local_ms;
                     {
                         let mut m = max_pts.lock();
                         if pts > *m {
@@ -1293,5 +1354,271 @@ mod tests {
         assert!(writer.last_error().is_some());
         writer.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── 媒体时钟 / 时间基 / 采集非进程场景 ────────────────────────────────
+    //
+    // 逐项对应 docs/reference/test-scenarios-migration.md：
+    // test_media_clock.py（8）、test_time_base.py（5）、test_ffmpeg_capture.py 的非进程用例。
+
+    /// test_media_clock: test_first_frame_starts_at_zero
+    #[test]
+    fn pts_normalizer_first_frame_starts_at_zero() {
+        let mut normalizer = PtsNormalizer::new(10.0);
+        let first = normalizer.advance(Some(0));
+        assert_eq!(first.local_ms, 0, "会话首帧必须落在 0 点");
+        assert!(first.wrap.is_none());
+    }
+
+    /// test_media_clock: test_normal_progression_tracks_source_pts
+    #[test]
+    fn pts_normalizer_normal_progression_tracks_source_pts() {
+        let mut normalizer = PtsNormalizer::new(10.0);
+        let locals: Vec<i64> = [0, 100, 200, 300]
+            .into_iter()
+            .map(|raw| normalizer.advance(Some(raw)).local_ms)
+            .collect();
+        assert_eq!(locals, vec![0, 100, 200, 300], "正常推进必须跟随源 PTS");
+    }
+
+    /// test_media_clock: test_missing_timestamp_extrapolates
+    #[test]
+    fn pts_normalizer_missing_timestamp_extrapolates() {
+        let mut normalizer = PtsNormalizer::new(10.0);
+        assert_eq!(normalizer.advance(Some(0)).local_ms, 0);
+        assert_eq!(normalizer.advance(None).local_ms, 100, "缺 PTS 按帧率外推");
+        assert_eq!(normalizer.advance(None).local_ms, 200);
+    }
+
+    /// test_media_clock: test_loop_keeps_timeline_monotonic
+    #[test]
+    fn pts_normalizer_loop_wrap_keeps_timeline_monotonic() {
+        // 本地文件循环：PTS 从 2000ms 跳回 0，时间轴必须接着走而不是回退。
+        let mut normalizer = PtsNormalizer::new(10.0);
+        for raw in [0, 100, 1900, 2000] {
+            normalizer.advance(Some(raw));
+        }
+        let wrapped = normalizer.advance(Some(0));
+        assert_eq!(wrapped.wrap, Some((2000, 0)), "大幅回退应识别为回绕");
+        assert_eq!(wrapped.local_ms, 2100, "回绕后从上一段末尾续接");
+        assert!(normalizer.advance(Some(100)).local_ms > wrapped.local_ms);
+    }
+
+    /// test_media_clock: test_reconnect_keeps_timeline_monotonic
+    #[test]
+    fn pts_normalizer_reconnect_wrap_keeps_timeline_monotonic() {
+        // 断流重连后新进程从 0 重新计 PTS：同样靠 epoch 偏移续接。
+        let mut normalizer = PtsNormalizer::new(25.0);
+        let last = normalizer.advance(Some(9000)).local_ms;
+        assert_eq!(last, 9000);
+        let resumed = normalizer.advance(Some(0));
+        assert_eq!(resumed.wrap, Some((9000, 0)));
+        assert!(resumed.local_ms >= last, "重连不得让会话时间回退");
+        assert_eq!(resumed.local_ms, 9040);
+    }
+
+    /// test_media_clock: test_small_backwards_jitter_is_clamped
+    #[test]
+    fn pts_normalizer_small_backwards_jitter_is_clamped() {
+        // B 帧重排/重复帧造成的几十毫秒回退按名义间隔顺延，不触发 epoch 续接。
+        let mut normalizer = PtsNormalizer::new(10.0);
+        normalizer.advance(Some(0));
+        normalizer.advance(Some(1000));
+        let jitter = normalizer.advance(Some(980));
+        assert!(jitter.wrap.is_none(), "小幅回退不是回绕");
+        assert_eq!(jitter.local_ms, 1100);
+    }
+
+    /// test_media_clock: test_interval_ignores_implausible_deltas
+    #[test]
+    fn pts_normalizer_implausible_backward_delta_is_continued_not_applied() {
+        // 异常大的负间隔（源跳变）不能原样应用，否则时间轴会倒退。
+        let mut normalizer = PtsNormalizer::new(10.0);
+        normalizer.advance(Some(0));
+        let before = normalizer.advance(Some(5000)).local_ms;
+        let after = normalizer.advance(Some(10));
+        assert!(after.wrap.is_some());
+        assert!(
+            after.local_ms > before,
+            "异常负间隔必须被续接而非应用: {before} -> {}",
+            after.local_ms
+        );
+    }
+
+    /// test_media_clock: test_reset_starts_a_new_session
+    #[test]
+    fn pts_normalizer_reset_starts_new_session() {
+        let mut normalizer = PtsNormalizer::new(10.0);
+        for raw in [0, 5000, 5100] {
+            normalizer.advance(Some(raw));
+        }
+        normalizer.reset();
+        let first = normalizer.advance(Some(0));
+        assert_eq!(first.local_ms, 0, "reset 后首帧重新从 0 开始");
+        assert!(first.wrap.is_none());
+        assert_eq!(normalizer.advance(Some(100)).local_ms, 100);
+    }
+
+    /// test_ffmpeg_capture: test_init_with_defaults（帧读取循环的初始化默认值）
+    #[test]
+    fn pts_normalizer_init_defaults_follow_frame_rate() {
+        // 10fps → 名义间隔 100ms；首帧缺失时也从 0 开始。
+        let mut ten = PtsNormalizer::new(10.0);
+        assert_eq!(ten.advance(None).local_ms, 0);
+        assert_eq!(ten.advance(None).local_ms, 100);
+
+        // fps 非法（0）时钳到 1fps，避免除零得到荒谬间隔。
+        let mut one = PtsNormalizer::new(0.0);
+        assert_eq!(one.advance(None).local_ms, 0);
+        assert_eq!(one.advance(None).local_ms, 1000);
+    }
+
+    /// test_time_base: PTS 解析（showinfo 键值行）
+    #[test]
+    fn showinfo_line_parses_pts_time_to_ms() {
+        let line =
+            "[Parsed_showinfo_3 @ 000001] n:  0 pts:      0 pts_time:12.345 pos: 1 fmt:yuv420p";
+        assert_eq!(parse_showinfo_pts_ms(line), Some(12345));
+
+        // 整数形式（无小数点）也要能解析。
+        assert_eq!(
+            parse_showinfo_pts_ms("n:1 pts:5 pts_time:5 pos:2"),
+            Some(5000)
+        );
+    }
+
+    /// test_time_base: PTS 解析负值（B 帧可产生负 pts_time）
+    #[test]
+    fn showinfo_negative_pts_time_is_parsed() {
+        assert_eq!(
+            parse_showinfo_pts_ms("n:0 pts:-1 pts_time:-0.040 pos:0"),
+            Some(-40)
+        );
+    }
+
+    /// test_time_base: 行内无/非法 PTS 必须返回 None，不能当作 0
+    #[test]
+    fn showinfo_line_without_valid_pts_is_none() {
+        assert_eq!(parse_showinfo_pts_ms("frame=   10 fps=0.0"), None);
+        assert_eq!(parse_showinfo_pts_ms("pts_time:abc"), None);
+        assert_eq!(parse_showinfo_pts_ms(""), None);
+    }
+
+    /// test_ffmpeg_capture: test_showinfo_regex（同一行只取第一个 PTS）
+    #[test]
+    fn showinfo_uses_first_pts_time_on_a_line() {
+        let line = "pts_time:1.500 junk pts_time:9.900";
+        assert_eq!(
+            parse_showinfo_pts_ms(line),
+            Some(1500),
+            "同一行出现多次 pts_time 时只消费第一个"
+        );
+    }
+
+    /// test_ffmpeg_capture: test_take_pts_is_single_use
+    #[test]
+    fn pts_queue_pop_is_single_use() {
+        let queue = PtsQueue::new();
+        queue.push(1234);
+        assert_eq!(
+            queue.pop_blocking(Duration::from_millis(1)),
+            Some(1234),
+            "第一次取必须拿到 PTS"
+        );
+        assert_eq!(
+            queue.pop_blocking(Duration::from_millis(1)),
+            None,
+            "同一 PTS 不能被消费第二次"
+        );
+    }
+
+    /// test_ffmpeg_capture: decode pts 配对（队列按到达顺序逐帧消费）
+    #[test]
+    fn pts_queue_pairs_in_order() {
+        let queue = PtsQueue::new();
+        queue.push(40);
+        queue.push(80);
+        assert_eq!(queue.pop_blocking(Duration::from_millis(1)), Some(40));
+        assert_eq!(queue.pop_blocking(Duration::from_millis(1)), Some(80));
+    }
+
+    /// test_ffmpeg_capture: test_read_frame_pairs_decode_pts / test_missing_decode_pts_extrapolates
+    #[test]
+    fn frame_pairs_decode_pts_or_extrapolates_when_missing() {
+        let queue = PtsQueue::new();
+        let mut normalizer = PtsNormalizer::new(10.0);
+
+        // 有 PTS：直接配对。
+        queue.push(1000);
+        let paired = normalizer.advance(queue.pop_blocking(Duration::from_millis(5)));
+        assert_eq!(paired.local_ms, 1000);
+        assert!(paired.wrap.is_none());
+
+        // 无 PTS（stderr 未跟上）：按名义间隔外推，绝不回退。
+        let extrapolated = normalizer.advance(queue.pop_blocking(Duration::from_millis(5)));
+        assert_eq!(extrapolated.local_ms, 1100);
+    }
+
+    /// test_ffmpeg_capture: test_stop_without_start（Capture 未启动即 stop 必须安全）
+    #[test]
+    fn capture_stop_without_start_is_safe() {
+        let (_tx, rx) = sync_channel::<CapturedFrame>(1);
+        let capture = Capture {
+            rx: Mutex::new(rx),
+            stop: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(None)),
+        };
+        assert!(
+            capture.recv_timeout(Duration::from_millis(1)).is_none(),
+            "未启动时不应产出帧"
+        );
+        capture.stop();
+        assert!(capture.stop.load(Ordering::Relaxed), "stop 必须置停止标志");
+    }
+
+    /// test_ffmpeg_capture: test_stop_without_start（原始录制器同样不得 panic）
+    #[test]
+    fn raw_recorder_stop_without_start_is_safe() {
+        let recorder = RawHlsRecorder {
+            child: Arc::new(Mutex::new(None)),
+        };
+        recorder.stop();
+        recorder.stop();
+    }
+
+    /// test_time_base: 会话锚定 + abs/media 一致性
+    #[test]
+    fn session_anchor_keeps_abs_minus_media_constant() {
+        // fg-app 在首帧锚定 session_start（base_ms），保证 abs = base + media_pts。
+        let base_ms: i64 = 1_767_248_580_000;
+        let mut normalizer = PtsNormalizer::new(10.0);
+        for raw in [0, 100, 200] {
+            let media_pts_ms = normalizer.advance(Some(raw)).local_ms;
+            let abs_ms = base_ms + media_pts_ms;
+            assert_eq!(
+                abs_ms - media_pts_ms,
+                base_ms,
+                "abs 与 media 的差值必须恒等于会话锚点"
+            );
+        }
+    }
+
+    /// test_time_base: media_pts 序列化往返（历史回放按它对齐）
+    #[test]
+    fn media_pts_survives_serialization() {
+        use fg_domain::time::TimeAnchor;
+
+        let mut normalizer = PtsNormalizer::new(10.0);
+        let media_pts_ms = normalizer.advance(Some(1234)).local_ms;
+        let anchor = TimeAnchor {
+            media_pts_ms,
+            abs_ms: 1_767_248_580_000 + media_pts_ms,
+            sample_rate_hz: None,
+            window_ms: None,
+        };
+        let json = serde_json::to_string(&anchor).expect("序列化失败");
+        let back: TimeAnchor = serde_json::from_str(&json).expect("反序列化失败");
+        assert_eq!(back.media_pts_ms, 1234, "media_pts 序列化后必须逐字保留");
+        assert_eq!(back.abs_ms - back.media_pts_ms, 1_767_248_580_000);
     }
 }

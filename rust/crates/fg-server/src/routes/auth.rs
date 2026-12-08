@@ -14,7 +14,7 @@ use crate::auth::{
 use crate::error::{ApiError, ApiResult};
 use crate::ratelimit;
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_db, fmt_iso, now_beijing, parse_dt};
+use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_store::repo::UserRepository;
 
 #[derive(Deserialize)]
@@ -91,9 +91,8 @@ pub async fn register(
     .map_err(|err| ApiError::internal(format!("密码哈希失败: {err}")))?;
 
     let id = Uuid::new_v4().to_string();
-    let created = now_beijing();
-    repo.insert(&id, &body.username, &hash, &fmt_db(created))
-        .await?;
+    let created = now_epoch_ms();
+    repo.insert(&id, &body.username, &hash, created).await?;
     // 首启用户由迁移默认值得到 system_admin；其余新账号默认 viewer，
     // 组织为空，由管理员后续在用户/组织页分配。
     if has_users {
@@ -117,7 +116,7 @@ pub async fn register(
         Json(json!({
             "id": id,
             "username": body.username,
-            "created_at": fmt_iso(created),
+            "created_at": ms_to_iso(created),
         })),
     ))
 }
@@ -295,12 +294,7 @@ pub async fn me(
     AuthUser { user }: AuthUser,
     headers: HeaderMap,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
-    let created = user
-        .created_at
-        .as_deref()
-        .and_then(parse_dt)
-        .map(fmt_iso)
-        .unwrap_or_default();
+    let created = ms_to_iso(user.created_at);
     // 老客户端只保存了 localStorage token；首次 /auth/me 时补发媒体 Cookie，
     // 避免升级后必须重新登录才能播放 HLS/查看结果。
     let roles = normalised_role_codes(&user.roles);

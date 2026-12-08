@@ -294,11 +294,7 @@ impl Engine {
         let db_message = message.to_string();
         self.tokio.spawn(async move {
             let _ = fg_store::repo::TaskRepository::from_database(pool)
-                .mark_file_failed_guarded(
-                    &db_task_id,
-                    &db_message,
-                    &fg_domain::time::fmt_db(fg_domain::time::now_beijing()),
-                )
+                .mark_file_failed_guarded(&db_task_id, &db_message, fg_domain::time::now_epoch_ms())
                 .await;
         });
         self.broadcast_status(task_id, "failed", message);
@@ -402,14 +398,13 @@ impl Engine {
     /// 用子查询 + LIMIT 控制单次事务大小，避免长时间持有写锁；每轮最多 20 批，
     /// 大量历史数据会在后续周期继续清理。
     async fn prune_history(&self, retentions: &HashMap<String, (f64, f64)>) -> anyhow::Result<u64> {
-        let now = fg_domain::time::now_beijing();
+        let now = fg_domain::time::now_epoch_ms();
         let mut deleted = 0u64;
         let repo = fg_store::repo::RecordRepository::from_database(self.pool.clone());
         for (task_id, (days, _)) in retentions {
-            let cutoff =
-                fg_domain::time::fmt_db(now - chrono::Duration::seconds((days * 86400.0) as i64));
+            let cutoff = now - (days * 86_400_000.0) as i64;
             deleted += repo
-                .purge_task_data_before(task_id, &cutoff)
+                .purge_task_data_before(task_id, cutoff)
                 .await
                 .unwrap_or(0);
             tokio::time::sleep(Duration::from_millis(20)).await;

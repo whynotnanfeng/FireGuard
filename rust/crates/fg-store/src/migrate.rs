@@ -17,7 +17,7 @@ use sqlx::{Connection, FromRow, SqlitePool, Transaction};
 use crate::db;
 
 /// 最新 schema 版本，必须与 [`MIGRATIONS`] 最后一项一致（有测试校验）。
-pub const LATEST_VERSION: i64 = 7;
+pub const LATEST_VERSION: i64 = 9;
 
 /// 一个迁移单元；SQL 只能出现在 `fg-store` 内。
 #[derive(Debug, Clone, Copy)]
@@ -119,8 +119,8 @@ const V6_UP: &[&str] = &[
         name TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1,
         config_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
     )"#,
     r#"CREATE TABLE IF NOT EXISTS alerts (
         id TEXT PRIMARY KEY,
@@ -178,7 +178,7 @@ const V7_UP: &[&str] = &[
         name TEXT NOT NULL,
         parent_id TEXT NOT NULL DEFAULT '',
         tenant_id TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL
+        created_at BIGINT NOT NULL
     )"#,
     "CREATE INDEX IF NOT EXISTS ix_organizations_parent ON organizations(parent_id)",
     "CREATE INDEX IF NOT EXISTS ix_organizations_tenant ON organizations(tenant_id)",
@@ -228,6 +228,381 @@ const V7_DOWN: &[&str] = &[
     "ALTER TABLE users DROP COLUMN roles",
     "ALTER TABLE users DROP COLUMN org_id",
 ];
+
+/// v8：时间列统一为 UTC epoch 毫秒（P-B10）。
+///
+/// SQLite 不支持修改列类型，只能整表重建。这里只重建含时间列的表：新表按
+/// `INTEGER` 定义，旧值按“无偏移北京时间”解释后转成 epoch 毫秒，索引按原名
+/// 重建，外键定义原样保留。可空时间（会话开始/结束、目标离开）保持 `NULL`
+/// 语义，其余时间列非法值落到 0。
+///
+/// 具体动作见 [`apply_v8_up`] / [`apply_v8_down`]。
+const V8_UP: &[&str] = &[];
+const V8_DOWN: &[&str] = &[];
+
+/// 一张需要重建的表：新/旧列定义、列清单、时间列与索引。
+struct TimeTable {
+    name: &'static str,
+    /// 新结构（epoch 毫秒）。
+    body_up: &'static str,
+    /// 回滚结构（旧的无偏移北京时间字符串）。
+    body_down: &'static str,
+    columns: &'static [&'static str],
+    /// 可空时间列：转换时保留 NULL。
+    nullable_time: &'static [&'static str],
+    /// 非空时间列：NULL/非法值转为 0。
+    not_null_time: &'static [&'static str],
+    indexes: &'static [&'static str],
+}
+
+const V8_USERS_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS ix_users_username ON users(username)"];
+const V8_TASKS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_tasks_user_id ON tasks(user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_org_id ON tasks(org_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_tenant_id ON tasks(tenant_id)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_session_owner ON tasks(session_owner)",
+];
+const V8_TASK_MODELS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_task_models_task_id ON task_models(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_task_models_model_id ON task_models(model_id)",
+];
+const V8_RECORDS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_task_id ON detection_records(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_detected_at ON detection_records(detected_at)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_media_pts ON detection_records(media_pts_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_task_abs ON detection_records(task_id, abs_ms)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_records_task_detected ON detection_records(task_id, detected_at)",
+];
+const V8_EVENTS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_detection_events_task_id ON detection_events(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_events_entered_at ON detection_events(entered_at)",
+    "CREATE INDEX IF NOT EXISTS ix_detection_events_task_entered ON detection_events(task_id, entered_at)",
+];
+const V8_ORGS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_organizations_parent ON organizations(parent_id)",
+    "CREATE INDEX IF NOT EXISTS ix_organizations_tenant ON organizations(tenant_id)",
+];
+const V8_RULES_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS ix_rule_definitions_enabled ON rule_definitions(enabled)"];
+
+static V8_TABLES: &[TimeTable] = &[
+    TimeTable {
+        name: "users",
+        body_up: "id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, \
+                   created_at INTEGER NOT NULL DEFAULT 0, org_id TEXT NOT NULL DEFAULT '', \
+                   roles TEXT NOT NULL DEFAULT 'system_admin'",
+        body_down: "id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, \
+                    created_at DATETIME, org_id TEXT NOT NULL DEFAULT '', \
+                    roles TEXT NOT NULL DEFAULT 'system_admin'",
+        columns: &["id", "username", "password_hash", "created_at", "org_id", "roles"],
+        nullable_time: &[],
+        not_null_time: &["created_at"],
+        indexes: V8_USERS_INDEXES,
+    },
+    TimeTable {
+        name: "tasks",
+        body_up: "id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, \
+                   task_type TEXT NOT NULL, input_types TEXT NOT NULL, \
+                   source_path TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL, \
+                   description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', \
+                   progress INTEGER NOT NULL DEFAULT 0, error_msg TEXT NOT NULL DEFAULT '', \
+                   detection_config TEXT NOT NULL DEFAULT '{}', use_gpu BOOLEAN NOT NULL DEFAULT 0, \
+                   has_history BOOLEAN NOT NULL DEFAULT 0, \
+                   cumulative_running_seconds FLOAT NOT NULL DEFAULT 0.0, \
+                   session_start_time INTEGER, resolution_width INTEGER, resolution_height INTEGER, \
+                   first_session_start_time INTEGER, session_count INTEGER NOT NULL DEFAULT 0, \
+                   created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, \
+                   config_version INTEGER NOT NULL DEFAULT 0, org_id TEXT NOT NULL DEFAULT '', \
+                   tenant_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '', \
+                   session_owner TEXT NOT NULL DEFAULT ''",
+        body_down: "id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, \
+                    task_type TEXT NOT NULL, input_types TEXT NOT NULL, \
+                    source_path TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL, \
+                    description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', \
+                    progress INTEGER NOT NULL DEFAULT 0, error_msg TEXT NOT NULL DEFAULT '', \
+                    detection_config TEXT NOT NULL DEFAULT '{}', use_gpu BOOLEAN NOT NULL DEFAULT 0, \
+                    has_history BOOLEAN NOT NULL DEFAULT 0, \
+                    cumulative_running_seconds FLOAT NOT NULL DEFAULT 0.0, \
+                    session_start_time DATETIME, resolution_width INTEGER, resolution_height INTEGER, \
+                    first_session_start_time DATETIME, session_count INTEGER NOT NULL DEFAULT 0, \
+                    created_at DATETIME, updated_at DATETIME, \
+                    config_version INTEGER NOT NULL DEFAULT 0, org_id TEXT NOT NULL DEFAULT '', \
+                    tenant_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '', \
+                    session_owner TEXT NOT NULL DEFAULT ''",
+        columns: &[
+            "id",
+            "user_id",
+            "name",
+            "task_type",
+            "input_types",
+            "source_path",
+            "source_type",
+            "description",
+            "status",
+            "progress",
+            "error_msg",
+            "detection_config",
+            "use_gpu",
+            "has_history",
+            "cumulative_running_seconds",
+            "session_start_time",
+            "resolution_width",
+            "resolution_height",
+            "first_session_start_time",
+            "session_count",
+            "created_at",
+            "updated_at",
+            "config_version",
+            "org_id",
+            "tenant_id",
+            "session_id",
+            "session_owner",
+        ],
+        nullable_time: &["session_start_time", "first_session_start_time"],
+        not_null_time: &["created_at", "updated_at"],
+        indexes: V8_TASKS_INDEXES,
+    },
+    TimeTable {
+        name: "task_models",
+        body_up: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), \
+                   model_id TEXT NOT NULL REFERENCES detection_models(id), \
+                   weight FLOAT NOT NULL DEFAULT 1.0, \
+                   per_class_thresholds TEXT NOT NULL DEFAULT '{}', \
+                   enabled_classes TEXT NOT NULL DEFAULT '[]', \
+                   order_index INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0",
+        body_down: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), \
+                    model_id TEXT NOT NULL REFERENCES detection_models(id), \
+                    weight FLOAT NOT NULL DEFAULT 1.0, \
+                    per_class_thresholds TEXT NOT NULL DEFAULT '{}', \
+                    enabled_classes TEXT NOT NULL DEFAULT '[]', \
+                    order_index INTEGER NOT NULL DEFAULT 0, created_at DATETIME",
+        columns: &[
+            "id",
+            "task_id",
+            "model_id",
+            "weight",
+            "per_class_thresholds",
+            "enabled_classes",
+            "order_index",
+            "created_at",
+        ],
+        nullable_time: &[],
+        not_null_time: &["created_at"],
+        indexes: V8_TASK_MODELS_INDEXES,
+    },
+    TimeTable {
+        name: "detection_records",
+        body_up: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), \
+                   class_name TEXT NOT NULL, confidence FLOAT NOT NULL, \
+                   box TEXT NOT NULL DEFAULT '[]', detected_at INTEGER NOT NULL DEFAULT 0, \
+                   abs_ms INTEGER, media_pts_ms INTEGER, model_id TEXT NOT NULL DEFAULT '', \
+                   model_version TEXT NOT NULL DEFAULT '', modality TEXT NOT NULL DEFAULT '', \
+                   backend TEXT NOT NULL DEFAULT '', output_kind TEXT NOT NULL DEFAULT 'bbox'",
+        body_down: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), \
+                    class_name TEXT NOT NULL, confidence FLOAT NOT NULL, \
+                    box TEXT NOT NULL DEFAULT '[]', detected_at DATETIME, \
+                    abs_ms INTEGER, media_pts_ms INTEGER, model_id TEXT NOT NULL DEFAULT '', \
+                    model_version TEXT NOT NULL DEFAULT '', modality TEXT NOT NULL DEFAULT '', \
+                    backend TEXT NOT NULL DEFAULT '', output_kind TEXT NOT NULL DEFAULT 'bbox'",
+        columns: &[
+            "id",
+            "task_id",
+            "class_name",
+            "confidence",
+            "box",
+            "detected_at",
+            "abs_ms",
+            "media_pts_ms",
+            "model_id",
+            "model_version",
+            "modality",
+            "backend",
+            "output_kind",
+        ],
+        nullable_time: &[],
+        not_null_time: &["detected_at"],
+        indexes: V8_RECORDS_INDEXES,
+    },
+    TimeTable {
+        name: "detection_events",
+        body_up: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), \
+                   track_id INTEGER NOT NULL, event_type TEXT NOT NULL, class_name TEXT NOT NULL, \
+                   confidence FLOAT NOT NULL, box TEXT NOT NULL DEFAULT '[]', \
+                   entered_at INTEGER NOT NULL DEFAULT 0, left_at INTEGER, \
+                   duration_ms INTEGER NOT NULL DEFAULT 0, \
+                   max_confidence FLOAT NOT NULL DEFAULT 0.0, \
+                   avg_confidence FLOAT NOT NULL DEFAULT 0.0, \
+                   update_count INTEGER NOT NULL DEFAULT 0, model_id TEXT NOT NULL DEFAULT '', \
+                   model_version TEXT NOT NULL DEFAULT '', modality TEXT NOT NULL DEFAULT '', \
+                   backend TEXT NOT NULL DEFAULT '', output_kind TEXT NOT NULL DEFAULT 'bbox', \
+                   models TEXT NOT NULL DEFAULT ''",
+        body_down: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), \
+                    track_id INTEGER NOT NULL, event_type TEXT NOT NULL, class_name TEXT NOT NULL, \
+                    confidence FLOAT NOT NULL, box TEXT NOT NULL DEFAULT '[]', \
+                    entered_at DATETIME, left_at DATETIME, \
+                    duration_ms INTEGER NOT NULL DEFAULT 0, \
+                    max_confidence FLOAT NOT NULL DEFAULT 0.0, \
+                    avg_confidence FLOAT NOT NULL DEFAULT 0.0, \
+                    update_count INTEGER NOT NULL DEFAULT 0, model_id TEXT NOT NULL DEFAULT '', \
+                    model_version TEXT NOT NULL DEFAULT '', modality TEXT NOT NULL DEFAULT '', \
+                    backend TEXT NOT NULL DEFAULT '', output_kind TEXT NOT NULL DEFAULT 'bbox', \
+                    models TEXT NOT NULL DEFAULT ''",
+        columns: &[
+            "id",
+            "task_id",
+            "track_id",
+            "event_type",
+            "class_name",
+            "confidence",
+            "box",
+            "entered_at",
+            "left_at",
+            "duration_ms",
+            "max_confidence",
+            "avg_confidence",
+            "update_count",
+            "model_id",
+            "model_version",
+            "modality",
+            "backend",
+            "output_kind",
+            "models",
+        ],
+        nullable_time: &["left_at"],
+        not_null_time: &["entered_at"],
+        indexes: V8_EVENTS_INDEXES,
+    },
+    TimeTable {
+        name: "results",
+        body_up: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id), \
+                   result_path TEXT NOT NULL DEFAULT '', \
+                   detections TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL DEFAULT 0",
+        body_down: "id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id), \
+                    result_path TEXT NOT NULL DEFAULT '', \
+                    detections TEXT NOT NULL DEFAULT '[]', created_at DATETIME",
+        columns: &["id", "task_id", "result_path", "detections", "created_at"],
+        nullable_time: &[],
+        not_null_time: &["created_at"],
+        indexes: &[],
+    },
+    TimeTable {
+        name: "organizations",
+        body_up: "id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', \
+                   tenant_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0",
+        body_down: "id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', \
+                    tenant_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL",
+        columns: &["id", "name", "parent_id", "tenant_id", "created_at"],
+        nullable_time: &[],
+        not_null_time: &["created_at"],
+        indexes: V8_ORGS_INDEXES,
+    },
+    TimeTable {
+        name: "rule_definitions",
+        body_up: "id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, \
+                   config_json TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, \
+                   updated_at INTEGER NOT NULL DEFAULT 0",
+        body_down: "id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, \
+                    config_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL",
+        columns: &["id", "name", "enabled", "config_json", "created_at", "updated_at"],
+        nullable_time: &[],
+        not_null_time: &["created_at", "updated_at"],
+        indexes: V8_RULES_INDEXES,
+    },
+];
+
+/// v9：模型时间列收敛为 epoch 毫秒 + junction 两端外键（P-B02 / P-B10 收尾）。
+///
+/// - `detection_models.created_at` 从无偏移北京时间字符串改为 `INTEGER` 毫秒，
+///   转换口径与 v8 完全一致（空/非法值落 0）。
+/// - `task_models` 整表重建并补两端外键：任务删除级联清理绑定，模型仍被绑定时
+///   拒绝删除（`RESTRICT`）。重建前先清理孤儿绑定，否则外键检查会失败。
+///
+/// 具体动作见 [`apply_v9_up`] / [`apply_v9_down`]。
+const V9_UP: &[&str] = &[];
+const V9_DOWN: &[&str] = &[];
+
+const V9_DETECTION_MODELS_COLUMNS: &str = "id, user_id, name, format, input_types, file_path, \
+    description, status, label_config, default_threshold, class_names, created_at";
+const V9_TASK_MODELS_COLUMNS: &str = "id, task_id, model_id, weight, per_class_thresholds, \
+    enabled_classes, order_index, created_at";
+
+const V9_DETECTION_MODELS_BODY_UP: &str = "id TEXT PRIMARY KEY, \
+    user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, format TEXT NOT NULL, \
+    input_types TEXT NOT NULL, file_path TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', \
+    status TEXT NOT NULL, label_config TEXT, default_threshold FLOAT NOT NULL DEFAULT 0.25, \
+    class_names TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL DEFAULT 0";
+const V9_DETECTION_MODELS_BODY_DOWN: &str = "id TEXT PRIMARY KEY, \
+    user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, format TEXT NOT NULL, \
+    input_types TEXT NOT NULL, file_path TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', \
+    status TEXT NOT NULL, label_config TEXT, default_threshold FLOAT NOT NULL DEFAULT 0.25, \
+    class_names TEXT NOT NULL DEFAULT '[]', created_at DATETIME";
+const V9_TASK_MODELS_BODY_UP: &str = "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, \
+    model_id TEXT NOT NULL, weight FLOAT NOT NULL DEFAULT 1.0, \
+    per_class_thresholds TEXT NOT NULL DEFAULT '{}', enabled_classes TEXT NOT NULL DEFAULT '[]', \
+    order_index INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0, \
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE, \
+    FOREIGN KEY(model_id) REFERENCES detection_models(id) ON DELETE RESTRICT";
+const V9_TASK_MODELS_BODY_DOWN: &str = "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, \
+    model_id TEXT NOT NULL, weight FLOAT NOT NULL DEFAULT 1.0, \
+    per_class_thresholds TEXT NOT NULL DEFAULT '{}', enabled_classes TEXT NOT NULL DEFAULT '[]', \
+    order_index INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0";
+
+const V9_DETECTION_MODELS_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS ix_detection_models_user_id ON detection_models(user_id)"];
+const V9_TASK_MODELS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS ix_task_models_task_id ON task_models(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_task_models_model_id ON task_models(model_id)",
+];
+
+/// 单列从旧字符串转 epoch 毫秒的 SQL 表达式（`nullable` 时保留 NULL）。
+fn v8_up_expr(column: &str, nullable: bool) -> String {
+    let conv = format!(
+        "CASE \
+         WHEN typeof({c}) IN ('integer','real') THEN CAST({c} AS INTEGER) \
+         WHEN trim(CAST({c} AS TEXT)) = '' THEN 0 \
+         ELSE COALESCE(((CAST(strftime('%s', {c}) AS INTEGER) - 28800) * 1000) \
+                       + CAST(SUBSTR(strftime('%f', {c}), 4, 3) AS INTEGER), 0) END",
+        c = column
+    );
+    if nullable {
+        format!("(CASE WHEN {column} IS NULL THEN NULL ELSE {conv} END)")
+    } else {
+        conv
+    }
+}
+
+/// 单列从 epoch 毫秒转旧北京时间字符串的 SQL 表达式。
+fn v8_down_expr(column: &str, nullable: bool) -> String {
+    let conv = format!("strftime('%Y-%m-%d %H:%M:%f', {column}/1000.0, 'unixepoch', '+8 hours')");
+    if nullable {
+        format!("(CASE WHEN {column} IS NULL THEN NULL ELSE {conv} END)")
+    } else {
+        format!("COALESCE({conv}, '1970-01-01 08:00:00.000')")
+    }
+}
+
+/// 生成整表重建的拷贝 SQL（列清单 + 逐列转换表达式）。
+fn v8_copy_sql(table: &TimeTable, up: bool) -> String {
+    let mut selects = Vec::with_capacity(table.columns.len());
+    for column in table.columns {
+        let nullable = table.nullable_time.contains(column);
+        let is_time = nullable || table.not_null_time.contains(column);
+        if !is_time {
+            selects.push((*column).to_string());
+        } else if up {
+            selects.push(v8_up_expr(column, nullable));
+        } else {
+            selects.push(v8_down_expr(column, nullable));
+        }
+    }
+    format!(
+        "INSERT INTO {t}__v8 ({cols}) SELECT {selects} FROM {t}",
+        t = table.name,
+        cols = table.columns.join(", "),
+        selects = selects.join(", ")
+    )
+}
 
 /// 审计链回填时读取的旧行（不含链字段）。
 #[derive(Debug, FromRow)]
@@ -305,6 +680,18 @@ static MIGRATIONS: &[Migration] = &[
             "add organizations, user access, task data scope/session ownership and audit hash chain",
         up: V7_UP,
         down: Some(V7_DOWN),
+    },
+    Migration {
+        version: 8,
+        description: "store all business timestamps as UTC epoch milliseconds",
+        up: V8_UP,
+        down: Some(V8_DOWN),
+    },
+    Migration {
+        version: 9,
+        description: "model timestamps as epoch milliseconds and task_models foreign keys",
+        up: V9_UP,
+        down: Some(V9_DOWN),
     },
 ];
 
@@ -402,6 +789,26 @@ pub async fn migrate_down_to(pool: &SqlitePool, target: i64) -> Result<SchemaSta
                 migration.version
             );
         };
+        // v8 需要整表重建并临时关闭外键，走专用连接完成，再单独删除版本行。
+        if migration.version == 8 {
+            apply_v8_down(pool).await?;
+            sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+                .bind(migration.version)
+                .execute(pool)
+                .await
+                .with_context(|| format!("删除迁移版本 v{} 失败", migration.version))?;
+            continue;
+        }
+        // v9 同样需要整表重建并临时关闭外键。
+        if migration.version == 9 {
+            apply_v9_down(pool).await?;
+            sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+                .bind(migration.version)
+                .execute(pool)
+                .await
+                .with_context(|| format!("删除迁移版本 v{} 失败", migration.version))?;
+            continue;
+        }
         let mut tx = pool.begin().await?;
         for stmt in down {
             sqlx::query(stmt)
@@ -451,6 +858,14 @@ async fn apply_up(pool: &SqlitePool, migration: &Migration) -> Result<()> {
     // v7 需要 Rust 计算审计哈希链，DDL 与回填必须在同一事务内完成。
     if migration.version == 7 {
         return apply_v7_up(pool, migration).await;
+    }
+    // v8 需要整表重建并临时关闭外键，占专用连接执行。
+    if migration.version == 8 {
+        return apply_v8_up(pool, migration).await;
+    }
+    // v9 需要整表重建、清理孤儿绑定并补外键。
+    if migration.version == 9 {
+        return apply_v9_up(pool, migration).await;
     }
     let mut tx = pool.begin().await?;
     for stmt in migration.up {
@@ -648,6 +1063,272 @@ async fn apply_v7_up(pool: &SqlitePool, migration: &Migration) -> Result<()> {
     Ok(())
 }
 
+/// v8 正向迁移：在单事务内重建所有含时间列的表。
+///
+/// 外键需要暂时关闭（重建会 DROP 父表），`PRAGMA foreign_keys` 只能在事务外
+/// 切换且必须与事务共用同一条连接，因此这里独占一条连接；无论成败都恢复开关。
+async fn apply_v8_up(pool: &SqlitePool, migration: &Migration) -> Result<()> {
+    apply_v8_rebuild(pool, true, Some(migration)).await?;
+    tracing::info!(
+        "[DB] 已应用迁移 v{}: {}",
+        migration.version,
+        migration.description
+    );
+    Ok(())
+}
+
+/// v8 回滚：把 epoch 毫秒还原成旧的无偏移北京时间字符串。
+async fn apply_v8_down(pool: &SqlitePool) -> Result<()> {
+    apply_v8_rebuild(pool, false, None).await?;
+    tracing::info!("[DB] 已回滚迁移 v{}", 8);
+    Ok(())
+}
+
+/// 统一的重建执行器；`record` 为 `Some` 时在同一事务内记录版本。
+async fn apply_v8_rebuild(pool: &SqlitePool, up: bool, record: Option<&Migration>) -> Result<()> {
+    let mut conn = pool.acquire().await.context("v8 迁移获取连接失败")?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .context("v8 迁移关闭外键失败")?;
+
+    let outcome = async {
+        let mut tx = conn.begin().await?;
+        for table in V8_TABLES {
+            let body = if up { table.body_up } else { table.body_down };
+            let create = format!("CREATE TABLE {t}__v8 ({body})", t = table.name);
+            sqlx::query(&create)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("v8 迁移创建 {}__v8 失败", table.name))?;
+            let copy = v8_copy_sql(table, up);
+            sqlx::query(&copy)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("v8 迁移拷贝 {} 数据失败", table.name))?;
+            sqlx::query(&format!("DROP TABLE {}", table.name))
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("v8 迁移删除旧表 {} 失败", table.name))?;
+            sqlx::query(&format!(
+                "ALTER TABLE {t}__v8 RENAME TO {t}",
+                t = table.name
+            ))
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("v8 迁移重命名 {} 失败", table.name))?;
+            for stmt in table.indexes {
+                sqlx::query(stmt)
+                    .execute(&mut *tx)
+                    .await
+                    .with_context(|| format!("v8 迁移重建索引失败: {stmt}"))?;
+            }
+        }
+
+        // 重建会同时搬运外键列，必须在记录版本前确认没有悬空引用。
+        let violations = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&mut *tx)
+            .await
+            .context("v8 迁移外键检查失败")?;
+        if !violations.is_empty() {
+            bail!("v8 迁移后发现 {} 条外键违规，已回滚", violations.len());
+        }
+
+        if let Some(migration) = record {
+            record_version(&mut tx, migration).await?;
+        }
+        tx.commit().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    // 无论成败都要恢复外键开关，否则该连接回到池里会影响后续业务。
+    if let Err(err) = sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+    {
+        tracing::error!("[DB] v8 迁移后恢复外键开关失败: {err}");
+    }
+    outcome
+}
+
+/// v9 正向迁移：清理孤儿绑定 → 重建 `detection_models` / `task_models`。
+///
+/// 外键需要暂时关闭（重建会 DROP 父表），`PRAGMA foreign_keys` 只能在事务外
+/// 切换且必须与事务共用同一条连接，因此这里独占一条连接；无论成败都恢复开关。
+async fn apply_v9_up(pool: &SqlitePool, migration: &Migration) -> Result<()> {
+    apply_v9_rebuild(pool, true, Some(migration)).await?;
+    tracing::info!(
+        "[DB] 已应用迁移 v{}: {}",
+        migration.version,
+        migration.description
+    );
+    Ok(())
+}
+
+/// v9 回滚：去掉外键并把模型时间还原成旧的无偏移北京时间字符串。
+async fn apply_v9_down(pool: &SqlitePool) -> Result<()> {
+    apply_v9_rebuild(pool, false, None).await?;
+    tracing::info!("[DB] 已回滚迁移 v{}", 9);
+    Ok(())
+}
+
+/// 统一的重建执行器；`record` 为 `Some` 时在同一事务内记录版本。
+async fn apply_v9_rebuild(pool: &SqlitePool, up: bool, record: Option<&Migration>) -> Result<()> {
+    let mut conn = pool.acquire().await.context("v9 迁移获取连接失败")?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .context("v9 迁移关闭外键失败")?;
+
+    let outcome = async {
+        let mut tx = conn.begin().await?;
+
+        if up {
+            // 先把指向不存在模型/任务的绑定删掉，否则补外键时检查必然失败。
+            let orphan_models = sqlx::query(
+                "DELETE FROM task_models WHERE model_id NOT IN (SELECT id FROM detection_models)",
+            )
+            .execute(&mut *tx)
+            .await
+            .context("v9 迁移清理孤儿模型绑定失败")?
+            .rows_affected();
+            let orphan_tasks =
+                sqlx::query("DELETE FROM task_models WHERE task_id NOT IN (SELECT id FROM tasks)")
+                    .execute(&mut *tx)
+                    .await
+                    .context("v9 迁移清理孤儿任务绑定失败")?
+                    .rows_affected();
+            if orphan_models + orphan_tasks > 0 {
+                tracing::warn!(
+                    "[DB] v9 迁移清理 {} 条孤儿 task_models 绑定（模型 {} / 任务 {}）",
+                    orphan_models + orphan_tasks,
+                    orphan_models,
+                    orphan_tasks
+                );
+            }
+
+            // 模型表先重建，任务绑定随后引用新表。
+            let model_copy = format!(
+                "INSERT INTO detection_models__v9 ({cols}) SELECT \
+                 id, user_id, name, format, input_types, file_path, description, status, \
+                 label_config, default_threshold, class_names, {created} FROM detection_models",
+                cols = V9_DETECTION_MODELS_COLUMNS,
+                created = v8_up_expr("created_at", false)
+            );
+            v9_rebuild_table(
+                &mut tx,
+                "detection_models",
+                V9_DETECTION_MODELS_BODY_UP,
+                &model_copy,
+                V9_DETECTION_MODELS_INDEXES,
+            )
+            .await?;
+
+            let task_model_copy = format!(
+                "INSERT INTO task_models__v9 ({cols}) SELECT {cols} FROM task_models",
+                cols = V9_TASK_MODELS_COLUMNS
+            );
+            v9_rebuild_table(
+                &mut tx,
+                "task_models",
+                V9_TASK_MODELS_BODY_UP,
+                &task_model_copy,
+                V9_TASK_MODELS_INDEXES,
+            )
+            .await?;
+        } else {
+            // 回滚顺序与正向相反：先去掉引用，再还原模型时间格式。
+            let task_model_copy = format!(
+                "INSERT INTO task_models__v9 ({cols}) SELECT {cols} FROM task_models",
+                cols = V9_TASK_MODELS_COLUMNS
+            );
+            v9_rebuild_table(
+                &mut tx,
+                "task_models",
+                V9_TASK_MODELS_BODY_DOWN,
+                &task_model_copy,
+                V9_TASK_MODELS_INDEXES,
+            )
+            .await?;
+
+            let model_copy = format!(
+                "INSERT INTO detection_models__v9 ({cols}) SELECT \
+                 id, user_id, name, format, input_types, file_path, description, status, \
+                 label_config, default_threshold, class_names, {created} FROM detection_models",
+                cols = V9_DETECTION_MODELS_COLUMNS,
+                created = v8_down_expr("created_at", false)
+            );
+            v9_rebuild_table(
+                &mut tx,
+                "detection_models",
+                V9_DETECTION_MODELS_BODY_DOWN,
+                &model_copy,
+                V9_DETECTION_MODELS_INDEXES,
+            )
+            .await?;
+        }
+
+        // 重建会搬运外键列，必须在记录版本前确认没有悬空引用。
+        let violations = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&mut *tx)
+            .await
+            .context("v9 迁移外键检查失败")?;
+        if !violations.is_empty() {
+            bail!("v9 迁移后发现 {} 条外键违规，已回滚", violations.len());
+        }
+
+        if let Some(migration) = record {
+            record_version(&mut tx, migration).await?;
+        }
+        tx.commit().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    // 无论成败都要恢复外键开关，否则该连接回到池里会影响后续业务。
+    if let Err(err) = sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+    {
+        tracing::error!("[DB] v9 迁移后恢复外键开关失败: {err}");
+    }
+    outcome
+}
+
+/// 重建单张表：建 `__v9` → 拷贝 → 删旧表 → 改名 → 重建索引。
+async fn v9_rebuild_table(
+    tx: &mut Transaction<'_, sqlx::Sqlite>,
+    table: &str,
+    body: &str,
+    copy_sql: &str,
+    indexes: &[&str],
+) -> Result<()> {
+    sqlx::query(&format!("CREATE TABLE {table}__v9 ({body})"))
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("v9 迁移创建 {table}__v9 失败"))?;
+    sqlx::query(copy_sql)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("v9 迁移拷贝 {table} 数据失败"))?;
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("v9 迁移删除旧表 {table} 失败"))?;
+    sqlx::query(&format!("ALTER TABLE {table}__v9 RENAME TO {table}"))
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("v9 迁移重命名 {table} 失败"))?;
+    for stmt in indexes {
+        sqlx::query(stmt)
+            .execute(&mut **tx)
+            .await
+            .with_context(|| format!("v9 迁移重建索引失败: {stmt}"))?;
+    }
+    Ok(())
+}
+
 /// 把任务的 `org_id` 从属主用户的组织归属回填（仅补空值）。
 ///
 /// 独立成函数便于单测直接验证回填 SQL，而不必伪造“旧库已有 org 列”的中间态。
@@ -759,7 +1440,7 @@ async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool> {
 // - 已有库通过 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补齐后补列；
 // - 版本日志补齐到最新，`migrations()` / `LATEST_VERSION` 在两种后端一致。
 //
-// 时间列仍存 TEXT（与 SQLite 一致），数值列用 BIGINT / DOUBLE PRECISION，
+// 时间列与 SQLite 一致存 BIGINT（UTC epoch 毫秒），数值列用 BIGINT / DOUBLE PRECISION，
 // SQLite 的 BOOLEAN 列（use_gpu / has_history）在 PG 侧同样用 BIGINT 保存 0/1，
 // 使两种后端的绑定值与 `models::TaskRow` 完全一致。
 //
@@ -774,7 +1455,7 @@ static PG_SCHEMA: &[&str] = &[
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
-        created_at TEXT,
+        created_at BIGINT,
         org_id TEXT NOT NULL DEFAULT '',
         roles TEXT NOT NULL DEFAULT 'system_admin'
     )"#,
@@ -790,7 +1471,7 @@ static PG_SCHEMA: &[&str] = &[
         label_config TEXT,
         default_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.25,
         class_names TEXT NOT NULL DEFAULT '[]',
-        created_at TEXT
+        created_at BIGINT NOT NULL DEFAULT 0
     )"#,
     r#"CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
@@ -808,28 +1489,32 @@ static PG_SCHEMA: &[&str] = &[
         use_gpu BIGINT NOT NULL DEFAULT 0,
         has_history BIGINT NOT NULL DEFAULT 0,
         cumulative_running_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-        session_start_time TEXT,
+        session_start_time BIGINT,
         resolution_width BIGINT,
         resolution_height BIGINT,
-        first_session_start_time TEXT,
+        first_session_start_time BIGINT,
         session_count BIGINT NOT NULL DEFAULT 0,
         config_version BIGINT NOT NULL DEFAULT 0,
         org_id TEXT NOT NULL DEFAULT '',
         tenant_id TEXT NOT NULL DEFAULT '',
         session_id TEXT NOT NULL DEFAULT '',
         session_owner TEXT NOT NULL DEFAULT '',
-        created_at TEXT,
-        updated_at TEXT
+        created_at BIGINT,
+        updated_at BIGINT
     )"#,
     r#"CREATE TABLE IF NOT EXISTS task_models (
         id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES tasks(id),
-        model_id TEXT NOT NULL REFERENCES detection_models(id),
+        task_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
         weight DOUBLE PRECISION NOT NULL DEFAULT 1.0,
         per_class_thresholds TEXT NOT NULL DEFAULT '{}',
         enabled_classes TEXT NOT NULL DEFAULT '[]',
         order_index BIGINT NOT NULL DEFAULT 0,
-        created_at TEXT
+        created_at BIGINT,
+        CONSTRAINT fk_task_models_task FOREIGN KEY (task_id)
+            REFERENCES tasks(id) ON DELETE CASCADE,
+        CONSTRAINT fk_task_models_model FOREIGN KEY (model_id)
+            REFERENCES detection_models(id) ON DELETE RESTRICT
     )"#,
     r#"CREATE TABLE IF NOT EXISTS detection_records (
         id TEXT PRIMARY KEY,
@@ -837,7 +1522,7 @@ static PG_SCHEMA: &[&str] = &[
         class_name TEXT NOT NULL,
         confidence DOUBLE PRECISION NOT NULL,
         box TEXT NOT NULL DEFAULT '[]',
-        detected_at TEXT,
+        detected_at BIGINT,
         abs_ms BIGINT,
         media_pts_ms BIGINT,
         model_id TEXT NOT NULL DEFAULT '',
@@ -854,8 +1539,8 @@ static PG_SCHEMA: &[&str] = &[
         class_name TEXT NOT NULL,
         confidence DOUBLE PRECISION NOT NULL,
         box TEXT NOT NULL DEFAULT '[]',
-        entered_at TEXT,
-        left_at TEXT,
+        entered_at BIGINT,
+        left_at BIGINT,
         duration_ms BIGINT NOT NULL DEFAULT 0,
         max_confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0,
         avg_confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0,
@@ -872,7 +1557,7 @@ static PG_SCHEMA: &[&str] = &[
         task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
         result_path TEXT NOT NULL DEFAULT '',
         detections TEXT NOT NULL DEFAULT '[]',
-        created_at TEXT
+        created_at BIGINT
     )"#,
     r#"CREATE TABLE IF NOT EXISTS audit_logs (
         id TEXT PRIMARY KEY,
@@ -894,7 +1579,7 @@ static PG_SCHEMA: &[&str] = &[
         name TEXT NOT NULL,
         parent_id TEXT NOT NULL DEFAULT '',
         tenant_id TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL
+        created_at BIGINT NOT NULL
     )"#,
     r#"CREATE TABLE IF NOT EXISTS audit_chain_anchors (
         id BIGSERIAL PRIMARY KEY,
@@ -907,8 +1592,8 @@ static PG_SCHEMA: &[&str] = &[
         name TEXT NOT NULL,
         enabled BIGINT NOT NULL DEFAULT 1,
         config_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
     )"#,
     r#"CREATE TABLE IF NOT EXISTS alerts (
         id TEXT PRIMARY KEY,
@@ -931,10 +1616,10 @@ static PG_SCHEMA: &[&str] = &[
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS use_gpu BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS has_history BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS cumulative_running_seconds DOUBLE PRECISION NOT NULL DEFAULT 0.0",
-    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_start_time TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_start_time BIGINT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resolution_width BIGINT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resolution_height BIGINT",
-    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS first_session_start_time TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS first_session_start_time BIGINT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_count BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS config_version BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT ''",
@@ -986,6 +1671,48 @@ static PG_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS ix_rule_definitions_enabled ON rule_definitions(enabled)",
 ];
 
+/// PostgreSQL v9：把 `task_models` 的两端外键统一成带级联语义的命名约束。
+///
+/// 旧库的内联外键（`task_models_task_id_fkey` / `task_models_model_id_fkey`）
+/// 没有 `ON DELETE` 行为，先删除再用 `IF NOT EXISTS` 补齐命名约束，
+/// 因而重复执行只做检查、不再改动结构。
+#[cfg(feature = "postgres")]
+const PG_V9_TASK_MODELS_FK_SQL: &str = r#"
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'task_models' AND c.conname = 'task_models_task_id_fkey'
+    ) THEN
+        ALTER TABLE task_models DROP CONSTRAINT task_models_task_id_fkey;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'task_models' AND c.conname = 'task_models_model_id_fkey'
+    ) THEN
+        ALTER TABLE task_models DROP CONSTRAINT task_models_model_id_fkey;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'task_models' AND c.conname = 'fk_task_models_task'
+    ) THEN
+        ALTER TABLE task_models ADD CONSTRAINT fk_task_models_task
+            FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'task_models' AND c.conname = 'fk_task_models_model'
+    ) THEN
+        ALTER TABLE task_models ADD CONSTRAINT fk_task_models_model
+            FOREIGN KEY (model_id) REFERENCES detection_models(id) ON DELETE RESTRICT;
+    END IF;
+END $$;
+"#;
+
 /// PostgreSQL 迁移入口：建结构并把版本日志补齐到最新。
 ///
 /// 与 SQLite 的差异：PG 新库直接落 v5 结构（无 v3 整表重建需求），随后把
@@ -1009,6 +1736,26 @@ pub async fn run_migrations_pg(pool: &sqlx::PgPool) -> Result<SchemaStatus> {
             .await
             .with_context(|| format!("PostgreSQL 建表/建索引失败: {stmt}"))?;
     }
+
+    // v8：已有库的时间列可能还是 TEXT，按“无偏移北京时间”幂等转成 BIGINT。
+    convert_pg_text_times(pool).await?;
+
+    // v9：先清理孤儿绑定，再确保 task_models 两端外键带预期级联语义（幂等）。
+    let orphan = sqlx::query(
+        "DELETE FROM task_models WHERE model_id NOT IN (SELECT id FROM detection_models) \
+         OR task_id NOT IN (SELECT id FROM tasks)",
+    )
+    .execute(pool)
+    .await
+    .context("PostgreSQL v9 清理孤儿 task_models 失败")?
+    .rows_affected();
+    if orphan > 0 {
+        tracing::warn!("[DB] PostgreSQL v9 清理 {orphan} 条孤儿 task_models 绑定");
+    }
+    sqlx::query(PG_V9_TASK_MODELS_FK_SQL)
+        .execute(pool)
+        .await
+        .context("PostgreSQL v9 建立 task_models 外键失败")?;
 
     // v7 回填：旧库的组织归属与审计哈希链。全部幂等，可重复执行。
     sqlx::query(
@@ -1037,6 +1784,77 @@ pub async fn run_migrations_pg(pool: &sqlx::PgPool) -> Result<SchemaStatus> {
         .with_context(|| format!("记录迁移 v{} 失败", migration.version))?;
     }
     Ok(build_status(load_applied_pg(pool).await?))
+}
+
+/// PostgreSQL：把旧 TEXT 时间列幂等转换为 epoch 毫秒（BIGINT）。
+///
+/// 只处理仍是 `text` 的列，因此可重复执行；转换口径与 SQLite 一致：
+/// 无偏移字符串按北京时间解释（`- 8h`）。
+#[cfg(feature = "postgres")]
+async fn convert_pg_text_times(pool: &sqlx::PgPool) -> Result<()> {
+    const TIME_COLUMNS: &[(&str, &str, bool)] = &[
+        ("users", "created_at", false),
+        ("detection_models", "created_at", false),
+        ("tasks", "session_start_time", true),
+        ("tasks", "first_session_start_time", true),
+        ("tasks", "created_at", false),
+        ("tasks", "updated_at", false),
+        ("task_models", "created_at", false),
+        ("detection_records", "detected_at", false),
+        ("detection_events", "entered_at", false),
+        ("detection_events", "left_at", true),
+        ("results", "created_at", false),
+        ("organizations", "created_at", false),
+        ("rule_definitions", "created_at", false),
+        ("rule_definitions", "updated_at", false),
+    ];
+    for (table, column, nullable) in TIME_COLUMNS {
+        let kind: Option<String> = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns \
+             WHERE table_name = $1 AND column_name = $2",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_optional(pool)
+        .await?;
+        if kind.as_deref() != Some("text") {
+            continue;
+        }
+        let conv = format!(
+            "(CASE WHEN {c} IS NULL THEN NULL \
+             WHEN trim({c}) = '' THEN 0 \
+             WHEN {c} ~ '^[0-9]+$' THEN {c}::BIGINT \
+             ELSE ((EXTRACT(EPOCH FROM ({c}::timestamp - TIMESTAMP '1970-01-01 00:00:00'))::BIGINT \
+                    - 28800) * 1000) END)",
+            c = column
+        );
+        // 旧默认值是文本字面量，转换前必须先移除，否则 ALTER TYPE 类型不匹配。
+        let _ = sqlx::query(&format!(
+            "ALTER TABLE {table} ALTER COLUMN {column} DROP DEFAULT"
+        ))
+        .execute(pool)
+        .await;
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT USING {conv}"
+        ))
+        .execute(pool)
+        .await
+        .with_context(|| format!("v8 PostgreSQL 转换 {table}.{column} 失败"))?;
+        if !*nullable {
+            let _ = sqlx::query(&format!(
+                "ALTER TABLE {table} ALTER COLUMN {column} SET DEFAULT 0"
+            ))
+            .execute(pool)
+            .await;
+            // 旧行可能是 NULL，Rust 侧按 i64 读取，统一回落为 0。
+            let _ = sqlx::query(&format!(
+                "UPDATE {table} SET {column} = 0 WHERE {column} IS NULL"
+            ))
+            .execute(pool)
+            .await;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "postgres")]
@@ -1160,7 +1978,7 @@ mod tests {
         assert_eq!(status.latest_version, LATEST_VERSION);
         assert_eq!(
             status.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
         assert!(column_exists(&pool, "tasks", "config_version").await);
         assert!(column_exists(&pool, "tasks", "org_id").await);
@@ -1710,5 +2528,345 @@ mod tests {
             .await
             .expect("读取任务组织");
         assert_eq!(org, "org-x", "任务组织必须继承属主用户");
+    }
+
+    /// 构造 v7 结构并写入旧格式（无偏移北京时间）的时间值。
+    async fn v7_pool_with_legacy_times() -> (TempDir, SqlitePool) {
+        let (dir, pool) = temp_pool().await;
+        run_migrations_to(&pool, 7).await.expect("升级到 v7");
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at) \
+             VALUES ('u1', 'alice', 'hash', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入旧用户");
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, name, task_type, input_types, source_type, \
+             status, session_start_time, first_session_start_time, created_at, updated_at) \
+             VALUES ('t1', 'u1', 't1', 'stream', 'rgb', 'rtsp', 'running', \
+             '2026-01-01 08:00:00', '2026-01-01 08:00:00', '2026-01-01 08:00:00', \
+             '2026-01-01 08:00:01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入旧任务");
+        sqlx::query("UPDATE tasks SET updated_at = '2026-01-01 08:00:01' WHERE id = 't1'")
+            .execute(&pool)
+            .await
+            .expect("更新时间");
+        sqlx::query(
+            "INSERT INTO detection_models (id, user_id, name, format, input_types, file_path, status, created_at) \
+             VALUES ('m1', 'u1', 'm1', 'onnx', 'rgb', 'm.onnx', 'completed', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入模型");
+        sqlx::query(
+            "INSERT INTO task_models (id, task_id, model_id, created_at) \
+             VALUES ('tm1', 't1', 'm1', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入绑定");
+        sqlx::query(
+            "INSERT INTO detection_records (id, task_id, class_name, confidence, detected_at) \
+             VALUES ('r1', 't1', 'fire', 0.9, '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入记录");
+        sqlx::query(
+            "INSERT INTO detection_events (id, task_id, track_id, event_type, class_name, confidence, entered_at) \
+             VALUES ('e1', 't1', 1, 'enter', 'fire', 0.9, '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入事件");
+        sqlx::query(
+            "INSERT INTO results (id, task_id, created_at) \
+             VALUES ('res1', 't1', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入结果");
+        sqlx::query(
+            "INSERT INTO organizations (id, name, created_at) \
+             VALUES ('o1', '总部', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入组织");
+        sqlx::query(
+            "INSERT INTO rule_definitions (id, name, config_json, created_at, updated_at) \
+             VALUES ('r1', '火焰', '{}', '2026-01-01 08:00:00', '2026-01-01 08:00:01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入规则");
+        (dir, pool)
+    }
+
+    #[tokio::test]
+    async fn v8_converts_legacy_times_to_epoch_ms_and_roundtrips() {
+        let (_dir, pool) = v7_pool_with_legacy_times().await;
+
+        let status = run_migrations(&pool).await.expect("升级到 v8");
+        assert_eq!(status.current_version, LATEST_VERSION);
+
+        // 旧值按“无偏移北京时间”解释：2026-01-01 08:00:00 +08:00。
+        let (user_created,): (i64,) =
+            sqlx::query_as("SELECT created_at FROM users WHERE id = 'u1'")
+                .fetch_one(&pool)
+                .await
+                .expect("读取用户时间");
+        assert_eq!(user_created, 1_767_225_600_000);
+
+        let (start, first, created, updated): (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT session_start_time, first_session_start_time, created_at, updated_at \
+             FROM tasks WHERE id = 't1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("读取任务时间");
+        assert_eq!(start, 1_767_225_600_000);
+        assert_eq!(first, 1_767_225_600_000);
+        assert_eq!(created, 1_767_225_600_000);
+        assert_eq!(updated, 1_767_225_601_000);
+
+        let (record_at, event_at, left_at): (i64, i64, Option<i64>) = sqlx::query_as(
+            "SELECT (SELECT detected_at FROM detection_records WHERE id = 'r1'), \
+                    (SELECT entered_at FROM detection_events WHERE id = 'e1'), \
+                    (SELECT left_at FROM detection_events WHERE id = 'e1')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("读取记录/事件时间");
+        assert_eq!(record_at, 1_767_225_600_000);
+        assert_eq!(event_at, 1_767_225_600_000);
+        assert_eq!(left_at, None, "未离开必须保持 NULL");
+
+        let (result_at, org_at, rule_at): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT created_at FROM results WHERE id = 'res1'), \
+                    (SELECT created_at FROM organizations WHERE id = 'o1'), \
+                    (SELECT created_at FROM rule_definitions WHERE id = 'r1')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("读取结果/组织/规则时间");
+        assert_eq!(result_at, 1_767_225_600_000);
+        assert_eq!(org_at, 1_767_225_600_000);
+        assert_eq!(rule_at, 1_767_225_600_000);
+
+        // 外键与索引必须保留。
+        let violations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_foreign_key_check")
+            .fetch_one(&pool)
+            .await
+            .expect("外键检查");
+        assert_eq!(violations, 0);
+        assert!(index_exists(&pool, "ix_tasks_user_id").await);
+        assert!(index_exists(&pool, "ix_detection_events_task_entered").await);
+
+        // 回滚：列恢复为可读的北京时间字符串。
+        let status = migrate_down_to(&pool, 7).await.expect("回滚 v8");
+        assert_eq!(status.current_version, 7);
+        let (rolled_back,): (String,) =
+            sqlx::query_as("SELECT created_at FROM users WHERE id = 'u1'")
+                .fetch_one(&pool)
+                .await
+                .expect("读取回滚时间");
+        assert_eq!(rolled_back, "2026-01-01 08:00:00.000");
+
+        // 再次升级保持幂等。
+        let status = run_migrations(&pool).await.expect("重新应用 v8");
+        assert_eq!(status.current_version, LATEST_VERSION);
+        let (again,): (i64,) = sqlx::query_as("SELECT created_at FROM users WHERE id = 'u1'")
+            .fetch_one(&pool)
+            .await
+            .expect("读取重新转换时间");
+        assert_eq!(again, 1_767_225_600_000);
+    }
+
+    #[tokio::test]
+    async fn v8_converts_empty_and_invalid_times_to_zero() {
+        let (_dir, pool) = v7_pool_with_legacy_times().await;
+        sqlx::query("UPDATE users SET created_at = '' WHERE id = 'u1'")
+            .execute(&pool)
+            .await
+            .expect("写入空时间");
+        run_migrations(&pool).await.expect("升级到 v8");
+        let (ms,): (i64,) = sqlx::query_as("SELECT created_at FROM users WHERE id = 'u1'")
+            .fetch_one(&pool)
+            .await
+            .expect("读取空时间");
+        assert_eq!(ms, 0, "空串/非法值必须按 0 处理");
+    }
+
+    async fn foreign_key_list(pool: &SqlitePool, table: &str) -> Vec<(String, String, String)> {
+        sqlx::query_as::<_, (String, String, String)>(&format!(
+            "SELECT \"table\", \"from\", on_delete FROM pragma_foreign_key_list('{table}')"
+        ))
+        .fetch_all(pool)
+        .await
+        .expect("读取外键")
+    }
+
+    /// 构造 v8 结构并写入合法/孤儿绑定：模型时间仍是旧字符串，junction 无级联外键。
+    async fn v8_pool_with_models_and_junction() -> (TempDir, SqlitePool) {
+        let (dir, pool) = temp_pool().await;
+        run_migrations_to(&pool, 8).await.expect("升级到 v8");
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at) \
+             VALUES ('u1', 'alice', 'hash', 1767225600000)",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入用户");
+        sqlx::query(
+            "INSERT INTO detection_models (id, user_id, name, format, input_types, file_path, status, created_at) \
+             VALUES ('m1', 'u1', 'm1', 'onnx', 'rgb', 'm.onnx', 'completed', '2026-01-01 08:00:00')",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入模型");
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, name, task_type, input_types, source_type, created_at, updated_at) \
+             VALUES ('t1', 'u1', 't1', 'stream', 'rgb', 'rtsp', 1767225600000, 1767225600000)",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入任务");
+        sqlx::query(
+            "INSERT INTO task_models (id, task_id, model_id, created_at) \
+             VALUES ('tm1', 't1', 'm1', 1767225600000)",
+        )
+        .execute(&pool)
+        .await
+        .expect("写入合法绑定");
+
+        // 孤儿绑定来自历史脏数据：临时关闭外键才能写入，模拟升级前状态。
+        let mut conn = pool.acquire().await.expect("获取连接");
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .expect("关闭外键");
+        sqlx::query(
+            "INSERT INTO task_models (id, task_id, model_id, created_at) \
+             VALUES ('orphan', 't1', 'ghost', 1767225600000)",
+        )
+        .execute(&mut *conn)
+        .await
+        .expect("写入孤儿绑定");
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .expect("恢复外键");
+        (dir, pool)
+    }
+
+    #[tokio::test]
+    async fn v9_converts_model_time_adds_fk_and_cleans_orphans() {
+        let (_dir, pool) = v8_pool_with_models_and_junction().await;
+
+        let status = run_migrations(&pool).await.expect("升级到 v9");
+        assert_eq!(status.current_version, LATEST_VERSION);
+
+        let (created,): (i64,) =
+            sqlx::query_as("SELECT created_at FROM detection_models WHERE id = 'm1'")
+                .fetch_one(&pool)
+                .await
+                .expect("读取模型时间");
+        assert_eq!(created, 1_767_225_600_000, "模型时间必须转成 epoch 毫秒");
+
+        let orphan: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM task_models WHERE id = 'orphan'")
+                .fetch_one(&pool)
+                .await
+                .expect("统计孤儿绑定");
+        assert_eq!(orphan, 0, "孤儿绑定必须被清理");
+        let valid: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_models WHERE id = 'tm1'")
+            .fetch_one(&pool)
+            .await
+            .expect("统计合法绑定");
+        assert_eq!(valid, 1, "合法绑定不得被删除");
+
+        let keys = foreign_key_list(&pool, "task_models").await;
+        assert!(
+            keys.iter().any(|(table, from, on_delete)| table == "tasks"
+                && from == "task_id"
+                && on_delete == "CASCADE"),
+            "缺少任务级联外键: {keys:?}"
+        );
+        assert!(
+            keys.iter()
+                .any(|(table, from, on_delete)| table == "detection_models"
+                    && from == "model_id"
+                    && on_delete == "RESTRICT"),
+            "缺少模型 RESTRICT 外键: {keys:?}"
+        );
+        let violations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_foreign_key_check")
+            .fetch_one(&pool)
+            .await
+            .expect("外键检查");
+        assert_eq!(violations, 0);
+        assert!(index_exists(&pool, "ix_task_models_task_id").await);
+        assert!(index_exists(&pool, "ix_task_models_model_id").await);
+        assert!(index_exists(&pool, "ix_detection_models_user_id").await);
+    }
+
+    #[tokio::test]
+    async fn v9_model_delete_restricted_and_task_delete_cascades() {
+        let (_dir, pool) = v8_pool_with_models_and_junction().await;
+        run_migrations(&pool).await.expect("升级到 v9");
+
+        let err = sqlx::query("DELETE FROM detection_models WHERE id = 'm1'")
+            .execute(&pool)
+            .await;
+        assert!(err.is_err(), "仍被 task_models 引用的模型不得删除");
+
+        sqlx::query("DELETE FROM tasks WHERE id = 't1'")
+            .execute(&pool)
+            .await
+            .expect("删除任务");
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_models")
+            .fetch_one(&pool)
+            .await
+            .expect("统计绑定");
+        assert_eq!(left, 0, "删除任务必须级联清理绑定");
+
+        sqlx::query("DELETE FROM detection_models WHERE id = 'm1'")
+            .execute(&pool)
+            .await
+            .expect("解除绑定后模型可删除");
+    }
+
+    #[tokio::test]
+    async fn v9_rollback_and_reapply() {
+        let (_dir, pool) = v8_pool_with_models_and_junction().await;
+        run_migrations(&pool).await.expect("升级到 v9");
+
+        let status = migrate_down_to(&pool, 8).await.expect("回滚 v9");
+        assert_eq!(status.current_version, 8);
+        let (rolled_back,): (String,) =
+            sqlx::query_as("SELECT created_at FROM detection_models WHERE id = 'm1'")
+                .fetch_one(&pool)
+                .await
+                .expect("读取回滚时间");
+        assert_eq!(rolled_back, "2026-01-01 08:00:00.000");
+        assert!(
+            foreign_key_list(&pool, "task_models").await.is_empty(),
+            "回滚后不得保留外键"
+        );
+
+        let status = run_migrations(&pool).await.expect("重新应用 v9");
+        assert_eq!(status.current_version, LATEST_VERSION);
+        let (again,): (i64,) =
+            sqlx::query_as("SELECT created_at FROM detection_models WHERE id = 'm1'")
+                .fetch_one(&pool)
+                .await
+                .expect("读取重新转换时间");
+        assert_eq!(again, 1_767_225_600_000);
+        let keys = foreign_key_list(&pool, "task_models").await;
+        assert_eq!(keys.len(), 2, "重新应用后两端外键恢复: {keys:?}");
     }
 }
