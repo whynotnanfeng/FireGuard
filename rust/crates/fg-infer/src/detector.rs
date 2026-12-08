@@ -111,31 +111,9 @@ impl Detector {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
                 continue;
             };
-            match &value {
-                serde_json::Value::Object(map) => {
-                    label_map = map
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
-                        .collect();
-                    let mut keys: Vec<&String> = map.keys().collect();
-                    keys.sort_by_key(|k| k.parse::<i64>().unwrap_or(i64::MAX));
-                    class_names = keys
-                        .iter()
-                        .map(|k| map[*k].as_str().unwrap_or_default().to_string())
-                        .collect();
-                }
-                serde_json::Value::Array(items) => {
-                    class_names = items
-                        .iter()
-                        .map(|v| v.as_str().unwrap_or_default().to_string())
-                        .collect();
-                    label_map = class_names
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| (i.to_string(), v.clone()))
-                        .collect();
-                }
-                _ => {}
+            if let Some((names, map)) = parse_label_value(&value) {
+                class_names = names;
+                label_map = map;
             }
             break;
         }
@@ -662,6 +640,46 @@ fn class_name_for(
         .unwrap_or_else(|| format!("Class {class_id}"))
 }
 
+/// 解析 ONNX 元数据里的类别定义。
+///
+/// 兼容三种历史写法：
+/// - 对象：`{"0": "fire", "1": "smoke"}`（键可能是数字，也可能是类别名）；
+/// - 数组：`["fire", "smoke"]`；
+/// - 其他 JSON 类型：视为没有类别元数据。
+///
+/// 对象键必须按数值排序后再生成 `class_names`：`serde_json` 默认按字典序
+/// 排列键，`"10"` 会排在 `"2"` 前面，直接取值会让类别索引整体错位。
+fn parse_label_value(value: &serde_json::Value) -> Option<(Vec<String>, HashMap<String, String>)> {
+    match value {
+        serde_json::Value::Object(map) => {
+            let label_map = map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_string()))
+                .collect();
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by_key(|key| key.parse::<i64>().unwrap_or(i64::MAX));
+            let class_names = keys
+                .iter()
+                .map(|key| map[*key].as_str().unwrap_or_default().to_string())
+                .collect();
+            Some((class_names, label_map))
+        }
+        serde_json::Value::Array(items) => {
+            let class_names: Vec<String> = items
+                .iter()
+                .map(|value| value.as_str().unwrap_or_default().to_string())
+                .collect();
+            let label_map = class_names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (index.to_string(), name.clone()))
+                .collect();
+            Some((class_names, label_map))
+        }
+        _ => None,
+    }
+}
+
 /// per-class 贪心 NMS。
 ///
 /// 只抑制同类别框：火焰与烟雾天然重叠，类别无关 NMS 会把后出现的 smoke 框压掉。
@@ -941,5 +959,46 @@ mod tests {
         println!("预处理(1280x720): 旧 {old_ms:.2}ms → 新 {new_ms:.2}ms");
         println!("后处理转置(84x8400): 旧 {old_t:.2}ms → 新 {new_t:.2}ms");
         assert!(new_ms < 50.0 && new_t < 50.0);
+    }
+
+    #[test]
+    fn parse_label_metadata_sorts_numeric_object_keys() {
+        // serde_json 默认按字典序排列：如果直接取键，"10" 会排在 "2" 前面。
+        let value = serde_json::json!({"10": "ten", "2": "two", "0": "zero"});
+        let (names, map) = parse_label_value(&value).expect("对象元数据应可解析");
+        assert_eq!(names, vec!["zero", "two", "ten"]);
+        assert_eq!(map.get("10").map(String::as_str), Some("ten"));
+    }
+
+    #[test]
+    fn parse_label_metadata_accepts_array_and_rejects_scalars() {
+        let (names, map) =
+            parse_label_value(&serde_json::json!(["fire", "smoke"])).expect("数组元数据");
+        assert_eq!(names, vec!["fire", "smoke"]);
+        assert_eq!(map.get("1").map(String::as_str), Some("smoke"));
+        assert!(parse_label_value(&serde_json::json!("fire")).is_none());
+    }
+
+    #[test]
+    fn class_name_prefers_label_mapping_over_metadata_names() {
+        let names = vec!["fire".to_string(), "smoke".to_string()];
+        let mut mapping = HashMap::new();
+        mapping.insert("0".to_string(), "火焰".to_string());
+        // 标签映射优先：与 test_detector.py 的 label_mapping_isolation 等价。
+        assert_eq!(class_name_for(0, &names, &mapping), "火焰");
+        assert_eq!(class_name_for(1, &names, &mapping), "smoke");
+        assert_eq!(class_name_for(5, &names, &mapping), "Class 5");
+    }
+
+    #[test]
+    fn label_mappings_are_isolated_between_calls() {
+        let names = vec!["a".to_string()];
+        let mut first = HashMap::new();
+        first.insert("0".to_string(), "rgb-fire".to_string());
+        let mut second = HashMap::new();
+        second.insert("0".to_string(), "ir-smoke".to_string());
+        assert_eq!(class_name_for(0, &names, &first), "rgb-fire");
+        assert_eq!(class_name_for(0, &names, &second), "ir-smoke");
+        assert_eq!(class_name_for(0, &names, &HashMap::new()), "a");
     }
 }

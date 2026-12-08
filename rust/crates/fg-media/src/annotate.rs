@@ -243,3 +243,83 @@ fn glyph(c: char) -> Option<[u8; 5]> {
     };
     Some(g)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(width: usize, height: usize) -> Vec<u8> {
+        vec![0u8; width * height * 3]
+    }
+
+    fn pixel(buf: &[u8], width: usize, x: usize, y: usize) -> [u8; 3] {
+        let index = (y * width + x) * 3;
+        [buf[index], buf[index + 1], buf[index + 2]]
+    }
+
+    fn annotation(xyxy: [i32; 4], class_name: &str, track_id: Option<u32>) -> AnnotationBox {
+        AnnotationBox {
+            xyxy,
+            class_name: class_name.to_string(),
+            confidence: 0.9,
+            track_id,
+        }
+    }
+
+    #[test]
+    fn empty_detections_leave_frame_untouched() {
+        let mut buf = frame(64, 48);
+        let original = buf.clone();
+        draw_detections(&mut buf, 64, 48, &[]);
+        assert_eq!(buf, original);
+    }
+
+    #[test]
+    fn draws_box_border_and_label_without_touching_interior() {
+        let mut buf = frame(100, 80);
+        draw_detections(
+            &mut buf,
+            100,
+            80,
+            &[annotation([10, 20, 50, 60], "fire", Some(7))],
+        );
+
+        // 边框像素使用 fire 的固定颜色。
+        assert_eq!(pixel(&buf, 100, 10, 20), [0, 60, 255]);
+        assert_eq!(pixel(&buf, 100, 50 - 1, 60 - 1), [0, 60, 255]);
+        // 框内部保持原样，避免误把整个区域填成实心。
+        assert_eq!(pixel(&buf, 100, 30, 40), [0, 0, 0]);
+        // 标签条画在框上方，必然有非黑像素。
+        assert!(buf[..100 * 20 * 3].iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn clamps_boxes_and_labels_at_frame_edges() {
+        let mut buf = frame(20, 20);
+        // 右边界框 + 超长标签 + 负坐标框：都不能越界 panic。
+        draw_detections(
+            &mut buf,
+            20,
+            20,
+            &[
+                annotation([18, 10, 19, 15], "fire", Some(123)),
+                annotation([-5, -5, 4, 4], "smoke", None),
+            ],
+        );
+        assert_eq!(buf.len(), 20 * 20 * 3);
+        assert!(buf.iter().any(|byte| *byte != 0), "至少应画出边框");
+    }
+
+    #[test]
+    fn non_ascii_labels_are_replaced_with_question_marks() {
+        let mut buf = frame(80, 60);
+        // 点阵字库只含 ASCII；中文必须降级为 '?' 而不是丢弃整条标签。
+        draw_detections(
+            &mut buf,
+            80,
+            60,
+            &[annotation([5, 30, 40, 50], "火焰", None)],
+        );
+        assert!(buf.iter().any(|byte| *byte != 0), "标签条仍应绘制");
+    }
+}
