@@ -368,6 +368,41 @@ impl TaskRepository {
         Ok(owner.filter(|value| !value.is_empty()))
     }
 
+    /// 故障重派发前清掉死节点留下的运行态与会话归属。
+    ///
+    /// 控制面判定 worker 失联后调用：文件任务停在 `running` 会被
+    /// `validate_executable` 拒绝，流任务残留的 `session_owner` 会让新节点
+    /// `claim_session` 失败，两者都会让重派发永远失败。这里统一退回 `pending`、
+    /// 清空会话归属，并把本次运行时长累加进 `cumulative_running_seconds`，
+    /// 与原进程启动时的异常恢复语义保持一致。
+    ///
+    /// 返回是否命中并更新了任务：`pending`/已完成等状态不需要重置。
+    pub async fn reset_for_redispatch(&self, task_id: &str, now_ms: i64) -> sqlx::Result<bool> {
+        let Some((started_at, cumulative)) = self
+            .pool
+            .fetch_optional_as::<(Option<i64>, f64)>(
+                "SELECT session_start_time, cumulative_running_seconds FROM tasks \
+                 WHERE id = ? AND status IN ('running','initializing','queued')",
+                &[task_id.into()],
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        let extra = started_at
+            .map(|started| (now_ms - started).max(0) as f64 / 1000.0)
+            .unwrap_or(0.0);
+        self.pool
+            .execute(
+                "UPDATE tasks SET status = 'pending', session_start_time = NULL, \
+                 session_owner = '', session_id = '', cumulative_running_seconds = ?, \
+                 updated_at = ? WHERE id = ? AND status IN ('running','initializing','queued')",
+                &[(cumulative + extra).into(), now_ms.into(), task_id.into()],
+            )
+            .await?;
+        Ok(true)
+    }
+
     pub async fn status_meta(
         &self,
         task_id: &str,
@@ -2707,6 +2742,46 @@ mod tests {
             .claim_session("t1", "worker-b", "s2")
             .await
             .expect("释放后可重新抢占"));
+    }
+
+    #[tokio::test]
+    async fn reset_for_redispatch_clears_dead_session_and_accumulates_runtime() {
+        let (_dir, pool) = temp_pool().await;
+        seed_user(&pool).await;
+        seed_task(&pool, "t1").await;
+        let repo = TaskRepository::new(pool);
+
+        // 旧节点启动并持有会话，60 秒后失联。
+        let started = NOW - 60_000;
+        assert!(repo
+            .claim_session("t1", "dead-worker", "s1")
+            .await
+            .expect("抢占会话"));
+        repo.mark_stream_running("t1", started, started)
+            .await
+            .expect("置运行");
+
+        assert!(repo.reset_for_redispatch("t1", NOW).await.expect("重置"));
+        let row = repo.find("t1").await.expect("查询").expect("任务存在");
+        assert_eq!(row.status, "pending");
+        assert_eq!(row.session_start_time, None);
+        assert!(row.session_owner.is_empty(), "死节点归属必须清空");
+        assert!(row.session_id.is_empty());
+        assert!(
+            (row.cumulative_running_seconds - 60.0).abs() < 0.01,
+            "本次运行时长应累加: {}",
+            row.cumulative_running_seconds
+        );
+
+        // 已回到 pending 的任务不需要重置；缺失任务也不报错。
+        assert!(!repo
+            .reset_for_redispatch("t1", NOW + 1_000)
+            .await
+            .expect("再次重置"));
+        assert!(!repo
+            .reset_for_redispatch("missing", NOW)
+            .await
+            .expect("缺失任务"));
     }
 
     #[tokio::test]
