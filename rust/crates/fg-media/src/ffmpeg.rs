@@ -1149,15 +1149,10 @@ impl RawHlsRecorder {
         std::fs::create_dir_all(output_dir)?;
         let m3u8_path = output_dir.join(format!("stream_{channel}.m3u8"));
         let mut cmd = ffmpeg_cmd(cfg);
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-fflags",
-            "+discardcorrupt+nofillin",
-        ]);
+        cmd.args(["-hide_banner", "-loglevel", "warning"]);
         if is_network_source(source) {
-            // 同采集侧：RTSP 实时源不能用 nofillin，否则录制进程也读不到帧。
+            // 与采集侧一致：RTSP 实时源不能用 nofillin，否则读到 0 帧，
+            // 表现为录制进程一直运行但永远不产出分片。
             cmd.args([
                 "-fflags",
                 "+discardcorrupt",
@@ -1179,7 +1174,15 @@ impl RawHlsRecorder {
             // 单个 .ts 会无限增长（曾出现 700MB+/片）。这里改为转码保证时间轴单调。
             // 默认只录标注流，此路径仅在显式开启 RECORD_RAW_HLS 时使用；
             // 同样优先硬件编码，避免额外再开一路 CPU 编码。
-            cmd.args(["-stream_loop", "-1", "-re", "-i", source]);
+            cmd.args([
+                "-fflags",
+                "+discardcorrupt+nofillin",
+                "-stream_loop",
+                "-1",
+                "-re",
+                "-i",
+                source,
+            ]);
             let (encoder, is_hw) = resolve_hls_encoder(cfg);
             if is_hw && encoder.contains("nvenc") {
                 cmd.args([
