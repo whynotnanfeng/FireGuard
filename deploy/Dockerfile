@@ -6,9 +6,35 @@
 # 前置：先构建前端（frontend/dist），镜像只复制构建产物，不在容器内跑 npm。
 #   cd frontend && npm ci && npm run build
 #
-# 镜像内**不含模型权重与用户数据**：模型通过控制面上传/注册，数据由 volume 挂载。
-# MediaMTX 二进制不打包（Windows 版二进制不可用于 Linux）；Linux 版需放到 PATH
-# （例如挂载到 /usr/local/bin/mediamtx），Config 在找不到 .exe 时按 PATH 解析。
+# 运行依赖随镜像内置（见 rtdeps 阶段）：MediaMTX Linux 二进制与 ONNX Runtime
+# （`libonnxruntime.so`，版本必须满足 ort 的 `api-24`）。模型权重与用户数据不入镜像：
+# 模型通过控制面上传/注册，数据由 volume 挂载。
+
+# ---------- 运行依赖（MediaMTX + ONNX Runtime） ----------
+# 只用 debian slim 作为下载器，产物在最终阶段按需复制，运行镜像不保留构建工具。
+FROM debian:bookworm-slim AS rtdeps
+
+ARG MEDIAMTX_VERSION=1.18.1
+ARG ONNXRUNTIME_VERSION=1.32.0
+# 气隙/国内网络可传入镜像 URL（完整下载地址）；留空使用 GitHub Releases。
+ARG MEDIAMTX_URL=""
+ARG ONNXRUNTIME_URL=""
+ARG TARGETARCH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "$TARGETARCH" in \
+         amd64) MTX_ARCH=amd64; ORT_ARCH=x64 ;; \
+         arm64) MTX_ARCH=arm64; ORT_ARCH=aarch64 ;; \
+         *) echo "不支持的架构: $TARGETARCH"; exit 1 ;; \
+       esac \
+    && MTX_URL="${MEDIAMTX_URL:-https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/mediamtx_v${MEDIAMTX_VERSION}_linux_${MTX_ARCH}.tar.gz}" \
+    && ORT_URL="${ONNXRUNTIME_URL:-https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}.tgz}" \
+    && mkdir -p /out/lib \
+    && curl -fsSL "$MTX_URL" | tar -xz -C /out mediamtx \
+    && curl -fsSL "$ORT_URL" | tar -xz -C /tmp \
+    && cp -a /tmp/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.so* /out/lib/
 
 # ---------- 构建阶段 ----------
 FROM rust:1.92-bookworm AS builder
@@ -42,6 +68,9 @@ RUN groupadd --gid 10001 fireguard \
     && useradd --uid 10001 --gid fireguard --create-home --shell /usr/sbin/nologin fireguard
 
 COPY --from=builder /src/rust/target/release/fg-platformd /usr/local/bin/fg-platformd
+# 内置运行依赖：MediaMTX 走 PATH；ONNX Runtime 放资源目录 lib/（启动时自动探测）。
+COPY --from=rtdeps /out/mediamtx /usr/local/bin/mediamtx
+COPY --from=rtdeps /out/lib /app/lib
 # 构建上下文为仓库根；前端必须已构建（frontend/dist/index.html 存在）。
 COPY frontend/dist /app/frontend/dist
 
@@ -50,7 +79,8 @@ ENV FIREGUARD_PROFILE=platform-control \
     FIREGUARD_RESOURCE_DIR=/app \
     FIREGUARD_HOST=0.0.0.0 \
     FIREGUARD_PORT=8000 \
-    FIREGUARD_LOG=info,fg_platformd=info
+    FIREGUARD_LOG=info,fg_platformd=info \
+    ONNXRUNTIME_LIB=/app/lib/libonnxruntime.so
 
 RUN mkdir -p /data && chown -R fireguard:fireguard /data /app
 

@@ -70,10 +70,11 @@ NVIDIA device plugin。只调度到 GPU 节点时取消 `workers.inference.nodeS
 4. **HPA 默认关闭**：容量结论必须来自 M0 基准，不能用外推值直接开自动扩缩。
 5. **Secret 不落明文**：Chart 只引用既有 Secret；`secrets.create` 仅用于本地演示。
 6. 镜像不含模型权重与用户数据；模型需通过控制面上传或挂载共享存储。
-7. 镜像不含 MediaMTX 的 Linux 二进制；需要内置流媒体网关时，应由运维构建
-   带 `mediamtx`（PATH 上可执行）的派生镜像，或复用外部实例。
-8. 镜像不含 onnxruntime 动态库；inference worker 需通过挂载/派生镜像提供
-   `libonnxruntime.so`，否则 readiness 会报告依赖缺失。
+7. 镜像已内置 MediaMTX 与 ONNX Runtime（见 `deploy/Dockerfile` 的 `rtdeps` 阶段）；
+   worker 的 `/health/ready` 还要求 `FIREGUARD_DISPATCH_MODE=worker` 且分发 secret
+   与 control 一致，否则会保持 NotReady。
+8. 镜像构建需要访问 GitHub Releases 下载运行依赖；气隙环境需先在内部镜像仓库缓存，
+   或用 `--build-arg MEDIAMTX_VERSION/ONNXRUNTIME_VERSION` 固定版本后离线分发。
 
 ## 参考
 
