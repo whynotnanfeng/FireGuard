@@ -24,7 +24,8 @@ use fg_store::repo::{
 };
 use tempfile::TempDir;
 
-const NOW: &str = "2026-01-01 08:00:00";
+/// 全部业务时间列都使用 UTC epoch 毫秒。
+const NOW_MS: i64 = 1_767_225_600_000;
 
 // ------------------------------------------------------------ 公共场景道具
 
@@ -212,7 +213,7 @@ struct DetectionSeed {
     id: String,
     class_name: String,
     confidence: f32,
-    detected_at: String,
+    detected_at: i64,
     abs_ms: i64,
     media_pts_ms: i64,
 }
@@ -222,7 +223,7 @@ fn detection(id: &str, class_name: &str, confidence: f32, media_pts_ms: i64) -> 
         id: id.to_string(),
         class_name: class_name.to_string(),
         confidence,
-        detected_at: NOW.to_string(),
+        detected_at: NOW_MS,
         abs_ms: 1_700_000_000_000 + media_pts_ms,
         media_pts_ms,
     }
@@ -310,7 +311,7 @@ impl FormExtras for SqliteExtras {
                 "{}",
                 "[]",
                 0,
-                NOW,
+                NOW_MS,
             )
             .await
             .map_err(|err| err.to_string())
@@ -337,7 +338,7 @@ impl FormExtras for SqliteExtras {
                 class_name: seed.class_name.clone(),
                 confidence: seed.confidence,
                 bbox_json: "[]".to_string(),
-                detected_at: seed.detected_at.clone(),
+                detected_at: seed.detected_at,
                 abs_ms: seed.abs_ms,
                 media_pts_ms: seed.media_pts_ms,
                 model_id: "m1".to_string(),
@@ -390,7 +391,10 @@ async fn sqlite_form() -> (TempDir, SqliteTaskRepository, SqliteExtras) {
     // SQLite 有外键约束：任务/模型必须先有属主用户。
     let users = UserRepository::new(pool.clone());
     for (id, name) in [("u1", "alice"), ("u2", "bob")] {
-        users.insert(id, name, "hash", NOW).await.expect("创建用户");
+        users
+            .insert(id, name, "hash", NOW_MS)
+            .await
+            .expect("创建用户");
     }
     let models = ModelRepository::new(pool.clone());
     for id in ["m1", "m2"] {
@@ -404,7 +408,7 @@ async fn sqlite_form() -> (TempDir, SqliteTaskRepository, SqliteExtras) {
                 description: "",
                 label_config: None,
                 class_names: "[\"fire\"]",
-                created_at: NOW,
+                created_at: NOW_MS,
             })
             .await
             .expect("创建模型");
@@ -533,7 +537,7 @@ async fn run_backend_scenario(database: fg_store::Database, tag: &str) -> Vec<St
     let task_id = format!("t-{tag}");
 
     UserRepository::from_database(database.clone())
-        .insert(&user_id, &format!("user-{tag}"), "hash", NOW)
+        .insert(&user_id, &format!("user-{tag}"), "hash", NOW_MS)
         .await
         .expect("创建用户");
     ModelRepository::from_database(database.clone())
@@ -546,7 +550,7 @@ async fn run_backend_scenario(database: fg_store::Database, tag: &str) -> Vec<St
             description: "",
             label_config: None,
             class_names: "[\"fire\"]",
-            created_at: NOW,
+            created_at: NOW_MS,
         })
         .await
         .expect("创建模型");
@@ -565,7 +569,7 @@ async fn run_backend_scenario(database: fg_store::Database, tag: &str) -> Vec<St
             use_gpu: 0,
             org_id: "",
             tenant_id: "",
-            created_at: NOW,
+            created_at: NOW_MS,
         })
         .await
         .expect("创建任务");
@@ -587,7 +591,7 @@ async fn run_backend_scenario(database: fg_store::Database, tag: &str) -> Vec<St
             "{}",
             "[]",
             0,
-            NOW,
+            NOW_MS,
         )
         .await
         .expect("绑定模型");
@@ -597,11 +601,11 @@ async fn run_backend_scenario(database: fg_store::Database, tag: &str) -> Vec<St
     ));
 
     tasks
-        .begin_stream_session(&task_id, NOW, NOW)
+        .begin_stream_session(&task_id, NOW_MS, NOW_MS)
         .await
         .expect("开始会话");
     tasks
-        .mark_stream_running(&task_id, NOW, NOW)
+        .mark_stream_running(&task_id, NOW_MS, NOW_MS)
         .await
         .expect("标记运行");
     let running = tasks
@@ -621,7 +625,7 @@ async fn run_backend_scenario(database: fg_store::Database, tag: &str) -> Vec<St
         class_name: "fire".to_string(),
         confidence: 0.9,
         bbox_json: "[1,2,3,4]".to_string(),
-        detected_at: NOW.to_string(),
+        detected_at: NOW_MS,
         abs_ms: 1_700_000_000_000 + pts,
         media_pts_ms: pts,
         model_id: model_id.clone(),

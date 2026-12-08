@@ -25,7 +25,7 @@ use fg_contracts::ports::repository::{
     Entity, EntityKind, ListFilter, Repository, RepositoryError, RepositoryTransaction,
     ViewerContext,
 };
-use fg_domain::time::{fmt_db, now_beijing, now_epoch_ms};
+use fg_domain::time::now_epoch_ms;
 
 use crate::DbPool;
 
@@ -125,15 +125,15 @@ impl Repository<TaskEntity> for SqliteTaskRepository {
     }
 
     async fn insert(&self, entity: &TaskEntity) -> Result<(), RepositoryError> {
-        let now = fmt_db(now_beijing());
+        let now = now_epoch_ms();
         sqlx::query(INSERT_TASK_SQL)
             .bind(&entity.id)
             .bind(&entity.user_id)
             .bind(&entity.name)
             .bind(&entity.task_type)
             .bind(&entity.status)
-            .bind(&now)
-            .bind(&now)
+            .bind(now)
+            .bind(now)
             .execute(&self.pool)
             .await
             .map_err(backend_error)?;
@@ -145,7 +145,7 @@ impl Repository<TaskEntity> for SqliteTaskRepository {
             .bind(&entity.name)
             .bind(&entity.status)
             .bind(&entity.task_type)
-            .bind(fmt_db(now_beijing()))
+            .bind(now_epoch_ms())
             .bind(&entity.id)
             .execute(&self.pool)
             .await
@@ -261,7 +261,7 @@ impl RepositoryTransaction<TaskEntity> for SqliteTaskTransaction {
             return Err(RepositoryError::Conflict("事务已结束".to_string()));
         }
         let ops = std::mem::take(&mut self.ops);
-        let now = fmt_db(now_beijing());
+        let now = now_epoch_ms();
         let mut tx = self.pool.begin().await.map_err(backend_error)?;
         for op in ops {
             match op {
@@ -272,8 +272,8 @@ impl RepositoryTransaction<TaskEntity> for SqliteTaskTransaction {
                         .bind(&entity.name)
                         .bind(&entity.task_type)
                         .bind(&entity.status)
-                        .bind(&now)
-                        .bind(&now)
+                        .bind(now)
+                        .bind(now)
                         .execute(&mut *tx)
                         .await
                         .map_err(backend_error)?;

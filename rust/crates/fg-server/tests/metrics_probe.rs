@@ -92,7 +92,7 @@ async fn new_state() -> (TempDir, AppState) {
 
 async fn seed_user(state: &AppState, id: &str, username: &str) -> String {
     fg_store::repo::UserRepository::from_database(state.pool.clone())
-        .insert(id, username, "not-a-real-hash", "2026-01-01 00:00:00")
+        .insert(id, username, "not-a-real-hash", 1_767_225_600_000)
         .await
         .expect("写入用户");
     create_token(id, username, &state.cfg.secret_key, 60).expect("签发测试 token")

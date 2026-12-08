@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_db, now_beijing};
+use fg_domain::time::now_epoch_ms;
 use fg_store::models::ModelRow;
 
 use super::{task_models_json, task_to_json};
@@ -304,7 +304,7 @@ pub async fn create(
     );
 
     let task_id = Uuid::new_v4().to_string();
-    let now = now_beijing();
+    let now_ms = now_epoch_ms();
     let input_types_json = serde_json::to_string(&types_list).unwrap_or_else(|_| "[]".into());
     let description = fields.get("description").cloned().unwrap_or_default();
     let detection_config_json =
@@ -318,7 +318,6 @@ pub async fn create(
     } else {
         0
     };
-    let now_db = fmt_db(now);
     repo.insert_task(&fg_store::repo::NewTask {
         id: &task_id,
         user_id: &user.id,
@@ -332,7 +331,7 @@ pub async fn create(
         // 任务继承创建者组织，作为数据范围过滤依据；单租户预留字段留空。
         org_id: &user.org_id,
         tenant_id: "",
-        created_at: &now_db,
+        created_at: now_ms,
     })
     .await?;
 
@@ -346,7 +345,7 @@ pub async fn create(
             &serde_json::to_string(&binding.per_class).unwrap_or_else(|_| "{}".into()),
             &serde_json::to_string(&binding.enabled).unwrap_or_else(|_| "[]".into()),
             idx as i64,
-            &now_db,
+            now_ms,
         )
         .await?;
     }
@@ -434,9 +433,8 @@ pub async fn create(
         }
     }
 
-    let now = now_beijing();
-    repo.update_source(&task_id, &source_path, &fmt_db(now))
-        .await?;
+    let now = now_epoch_ms();
+    repo.update_source(&task_id, &source_path, now).await?;
 
     let row = repo
         .find(&task_id)

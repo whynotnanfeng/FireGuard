@@ -176,7 +176,7 @@ impl Drop for EnvVarGuard {
 
 async fn seed_user(state: &AppState, id: &str, username: &str) {
     fg_store::repo::UserRepository::from_database(state.pool.clone())
-        .insert(id, username, "not-a-real-hash", "2026-01-01 00:00:00")
+        .insert(id, username, "not-a-real-hash", 1_767_225_600_000)
         .await
         .expect("写入用户");
 }
@@ -192,7 +192,7 @@ async fn seed_model(state: &AppState, id: &str, user_id: &str) {
             description: "",
             label_config: None,
             class_names: "[\"fire\"]",
-            created_at: "2026-01-01 00:00:00",
+            created_at: 1_767_225_600_000,
         })
         .await
         .expect("写入模型");
@@ -212,7 +212,7 @@ async fn seed_task(state: &AppState, id: &str, user_id: &str, model_id: &str) {
         use_gpu: 0,
         org_id: "",
         tenant_id: "",
-        created_at: "2026-01-01 00:00:00",
+        created_at: 1_767_225_600_000,
     })
     .await
     .expect("写入任务");
@@ -225,7 +225,7 @@ async fn seed_task(state: &AppState, id: &str, user_id: &str, model_id: &str) {
         "{}",
         "[]",
         0,
-        "2026-01-01 00:00:00",
+        1_767_225_600_000,
     )
     .await
     .expect("写入任务主模型");
@@ -878,7 +878,7 @@ async fn task_api_derives_model_id_from_primary_binding() {
             "{}",
             "[]",
             1,
-            "2026-01-01 00:00:00",
+            1_767_225_600_000,
         )
         .await
         .expect("写入第二模型");
@@ -914,7 +914,7 @@ async fn task_api_derives_model_id_from_primary_binding() {
             use_gpu: 0,
             org_id: "",
             tenant_id: "",
-            created_at: "2026-01-01 00:00:00",
+            created_at: 1_767_225_600_000,
         })
         .await
         .expect("写入无模型任务");

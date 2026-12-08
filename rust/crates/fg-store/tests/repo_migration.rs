@@ -16,7 +16,7 @@ use fg_store::db::{init_pool, reconcile_stale_tasks};
 use fg_store::migrate::{current_status, LATEST_VERSION};
 use fg_store::repo::{ModelRepository, NewModel, NewTask, TaskRepository, UserRepository};
 
-const NOW: &str = "2026-01-01 08:00:00";
+const NOW: i64 = 1_767_225_600_000;
 
 fn temp_db_path() -> (TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("创建临时目录");
@@ -105,7 +105,7 @@ async fn reconcile_stale_tasks_requeues_paused_and_fails_crashed() {
         .await
         .expect("写入 paused 状态");
     sqlx::query(
-        "UPDATE tasks SET status = 'running', session_start_time = '2026-12-01 00:00:00' \
+        "UPDATE tasks SET status = 'running', session_start_time = 1796054400000 \
          WHERE id = 'crashed-task'",
     )
     .execute(&pool)

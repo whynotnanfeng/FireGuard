@@ -37,7 +37,7 @@ use crate::auth::{create_token_with_access, normalised_role_codes, org_id_of};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::auth::{auth_cookie, is_secure_request};
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_db, now_beijing};
+use fg_domain::time::now_epoch_ms;
 use fg_store::repo::UserRepository;
 
 /// state 有效期：只覆盖一次浏览器往返，过期即作废。
@@ -488,8 +488,7 @@ async fn provision_user(state: &AppState, username: &str) -> ApiResult<fg_store:
         .map_err(|_| ApiError::internal("oidc_provision_failed"))?
         .map_err(|_| ApiError::internal("oidc_provision_failed"))?;
     let repo = UserRepository::from_database(state.pool.clone());
-    repo.insert(&id, username, &hash, &fmt_db(now_beijing()))
-        .await?;
+    repo.insert(&id, username, &hash, now_epoch_ms()).await?;
     // 外部账号按最小权限落地：viewer + 空组织，管理员后续分配。
     repo.update_access(&id, "", "viewer").await?;
     repo.find_by_id(&id)

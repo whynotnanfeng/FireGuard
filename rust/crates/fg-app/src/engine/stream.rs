@@ -18,7 +18,7 @@ use crate::plans::{build_plans, version_changed, RunPlans, RunProvenance};
 use crate::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, SnapshotTarget};
 use fg_contracts::events::Severity;
 use fg_domain::candidate::AlignmentConfig;
-use fg_domain::time::{epoch_ms_to_beijing_naive, now_epoch_ms};
+use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_domain::Detection;
 use fg_infer::alignment::frames_within_skew;
 use fg_infer::breaker::BreakerState;
@@ -893,9 +893,7 @@ impl StreamSession {
         if detections.is_empty() {
             return;
         }
-        let record_time = epoch_ms_to_beijing_naive(abs_ms);
-        let detected_at = fg_domain::time::fmt_db(record_time);
-        let iso = fg_domain::time::fmt_iso(record_time);
+        let iso = ms_to_iso(abs_ms);
         let mut records = Vec::with_capacity(detections.len());
         let mut rows = Vec::with_capacity(detections.len());
         for d in detections {
@@ -921,7 +919,7 @@ impl StreamSession {
                 class_name: detection.class_name.clone(),
                 confidence: detection.confidence,
                 bbox_json: serde_json::to_string(&detection.bbox).unwrap_or_else(|_| "[]".into()),
-                detected_at: detected_at.clone(),
+                detected_at: abs_ms,
                 abs_ms,
                 media_pts_ms,
                 model_id: prov.model_id.clone(),
@@ -943,12 +941,8 @@ impl StreamSession {
             TrackEvent::Enter(t) => ("enter", t),
             TrackEvent::Leave(t) => ("leave", t),
         };
-        let entered_at = epoch_ms_to_beijing_naive(track.entered_at_ms);
-        let left_at = if kind == "leave" {
-            Some(epoch_ms_to_beijing_naive(now_ms))
-        } else {
-            None
-        };
+        let entered_at_ms = track.entered_at_ms;
+        let left_at_ms = if kind == "leave" { Some(now_ms) } else { None };
         let duration = if kind == "leave" {
             (now_ms - track.entered_at_ms).max(0)
         } else {
@@ -964,8 +958,8 @@ impl StreamSession {
             "class_name": track.class_name,
             "confidence": track.max_confidence,
             "box": track.bbox.to_vec(),
-            "entered_at": fg_domain::time::fmt_iso(entered_at),
-            "left_at": left_at.map(fg_domain::time::fmt_iso),
+            "entered_at": ms_to_iso(entered_at_ms),
+            "left_at": left_at_ms.map(ms_to_iso),
             "duration_ms": duration,
             "max_confidence": track.max_confidence,
             "avg_confidence": track.avg_confidence(),
@@ -986,8 +980,8 @@ impl StreamSession {
                 confidence: track.max_confidence as f64,
                 bbox_json: serde_json::to_string(&track.bbox.to_vec())
                     .unwrap_or_else(|_| "[]".into()),
-                entered_at: fg_domain::time::fmt_db(entered_at),
-                left_at: left_at.map(fg_domain::time::fmt_db),
+                entered_at: entered_at_ms,
+                left_at: left_at_ms,
                 duration_ms: duration,
                 avg_confidence: track.avg_confidence() as f64,
                 update_count: track.updates as i64,
@@ -1003,7 +997,6 @@ impl StreamSession {
     /// 周期把活跃目标的累计统计写回同一行，避免右侧列表一直停留在 Enter 时的快照。
     fn emit_track_stats(&self, prov: &RunProvenance, tracker: &Tracker, now_ms: i64) {
         for track in tracker.snapshot() {
-            let entered_at = epoch_ms_to_beijing_naive(track.entered_at_ms);
             self.engine
                 .enqueue_records(RecordJob::Track(Box::new(TrackInsert {
                     task_id: self.task_id.clone(),
@@ -1014,7 +1007,7 @@ impl StreamSession {
                     confidence: track.max_confidence as f64,
                     bbox_json: serde_json::to_string(&track.bbox.to_vec())
                         .unwrap_or_else(|_| "[]".into()),
-                    entered_at: fg_domain::time::fmt_db(entered_at),
+                    entered_at: track.entered_at_ms,
                     left_at: None,
                     duration_ms: (now_ms - track.entered_at_ms).max(0),
                     avg_confidence: track.avg_confidence() as f64,

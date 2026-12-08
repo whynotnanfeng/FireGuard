@@ -29,6 +29,9 @@
 //! - **故障重调度**（[`Scheduler::failover`]）：心跳超过 `heartbeat_timeout_ms` 的
 //!   worker 置 `Unhealthy`，其任务按优先级从高到低重新分配；没有容量进入 Pending，
 //!   下一次 `failover` 会继续重试（新 worker 上线后自动恢复）。
+//! - **重派发去重**：每条决策带单调递增 `seq`；调用方用 [`Scheduler::reassignments_since`]
+//!   只取游标之后新产生的重分配，避免同一决策被派发两次。派发失败用
+//!   [`Scheduler::requeue`] 把任务放回 Pending，下一轮巡检自动重试。
 //! - **优雅排水**：`drain` 置 `Draining` 后不再接新任务；已有任务等 `release` 自然
 //!   结束，超过 `drain_grace_ms` 仍未结束时由 `failover` 强制 `Unhealthy` 并迁移。
 //! - **配额**：按 `tenant` 统计**正在运行**的任务数（Pending 不计），
@@ -39,7 +42,7 @@
 //! - 抢占（高优先级任务驱逐低优先级任务）——需要单独的开关与审计，当前不做；
 //! - GPU 型号感知的 MIG 实例、MPS 进程组与显存超售策略（M4-02）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use parking_lot::RwLock;
@@ -173,6 +176,8 @@ pub struct Assignment {
     pub score: i64,
     /// 打分明细（亲和/槽位/显存/标签），只用于人读与日志。
     pub reason: String,
+    /// 触发这次分配的完整约束；重派发时直接复用，无需回查任务表。
+    pub requirement: TaskRequirement,
 }
 
 /// 调度器配置。
@@ -223,7 +228,11 @@ impl std::error::Error for ScheduleError {}
 /// 故障重调度的单任务结论。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailoverDecision {
+    /// 单调递增序号；调用方以它为游标做去重（见 [`Scheduler::reassignments_since`]）。
+    pub seq: u64,
     pub task_id: String,
+    /// 该任务的完整约束，重派发时用于决定角色与目标，不必回查任务表。
+    pub requirement: TaskRequirement,
     /// 失败前的归属；从未分配过（本来就在 Pending）为 `None`。
     pub previous_worker: Option<WorkerId>,
     pub outcome: FailoverOutcome,
@@ -276,6 +285,10 @@ struct Inner {
     workers: BTreeMap<WorkerId, WorkerEntry>,
     tasks: BTreeMap<String, TaskSlot>,
     pending: BTreeMap<String, PendingTask>,
+    /// 决策序号，从 1 开始单调递增。
+    next_seq: u64,
+    /// 最近的重分配决策（环形保留），供 `reassignments_since` 去重查询。
+    reassignments: VecDeque<FailoverDecision>,
 }
 
 // ---------- 打分常量 ----------
@@ -290,6 +303,8 @@ const SLOT_HEADROOM_WEIGHT: i64 = 10;
 const VRAM_HEADROOM_STEP_MB: u64 = 256;
 /// 显存分上限，避免大显存 worker 靠显存一项压过亲和。
 const VRAM_HEADROOM_CAP: i64 = 100;
+/// 重分配决策历史保留条数；超出后丢弃最旧的，避免长期运行无限增长。
+const REASSIGNMENT_HISTORY_CAP: usize = 4_096;
 
 // ---------- 调度器 ----------
 
@@ -444,6 +459,52 @@ impl Scheduler {
             .collect()
     }
 
+    /// 任务当前的调度需求：运行中取运行表，排队中取 Pending，未登记为 `None`。
+    pub fn requirement_for(&self, task_id: &str) -> Option<TaskRequirement> {
+        let inner = self.inner.read();
+        if let Some(slot) = inner.tasks.get(task_id) {
+            return Some(slot.requirement.clone());
+        }
+        inner
+            .pending
+            .get(task_id)
+            .map(|task| task.requirement.clone())
+    }
+
+    /// 派发失败回退：摘下运行归属并放回 Pending，等下一轮 `failover` 重新分配。
+    ///
+    /// 只改调度侧状态，不改数据库任务状态；调用方负责把失败原因写审计。
+    pub fn requeue(&self, requirement: TaskRequirement, previous_worker: Option<WorkerId>) {
+        let mut inner = self.inner.write();
+        inner.tasks.remove(&requirement.task_id);
+        inner.pending.insert(
+            requirement.task_id.clone(),
+            PendingTask {
+                requirement,
+                previous_worker,
+            },
+        );
+    }
+
+    /// 最近一次决策序号；调用方以此为初始去重游标。
+    pub fn decision_seq(&self) -> u64 {
+        self.inner.read().next_seq
+    }
+
+    /// 返回序号大于 `after_seq` 的“已重新分配”决策（不含 Pending 重试）。
+    ///
+    /// 调用方保存上次处理到的最大 `seq`，只派发本方法返回的新集合，即可保证
+    /// 同一决策不会被重复派发。
+    pub fn reassignments_since(&self, after_seq: u64) -> Vec<FailoverDecision> {
+        self.inner
+            .read()
+            .reassignments
+            .iter()
+            .filter(|decision| decision.seq > after_seq)
+            .cloned()
+            .collect()
+    }
+
     /// 故障巡检：标记失联 / 排水超期的 worker，并重调度它们的任务。
     ///
     /// 返回本次处理过的每个任务的结论（含仍在 Pending 的重试结果），按优先级从高到低
@@ -487,17 +548,27 @@ impl Scheduler {
         let mut decisions = Vec::with_capacity(displaced.len());
         for task in displaced {
             let task_id = task.requirement.task_id.clone();
+            let requirement = task.requirement.clone();
+            let previous_worker = task.previous_worker.clone();
+            let seq = inner.bump_seq();
             match inner.place(&self.config, &task.requirement, now_ms) {
-                Ok(assignment) => decisions.push(FailoverDecision {
-                    task_id,
-                    previous_worker: task.previous_worker,
-                    outcome: FailoverOutcome::Reassigned(assignment),
-                }),
+                Ok(assignment) => {
+                    let decision = FailoverDecision {
+                        seq,
+                        task_id,
+                        requirement,
+                        previous_worker,
+                        outcome: FailoverOutcome::Reassigned(assignment),
+                    };
+                    inner.record_reassignment(decision.clone());
+                    decisions.push(decision);
+                }
                 Err(err) => {
-                    let previous_worker = task.previous_worker.clone();
                     inner.park(task);
                     decisions.push(FailoverDecision {
+                        seq,
                         task_id,
+                        requirement,
                         previous_worker,
                         outcome: FailoverOutcome::Pending {
                             reason: err.to_string(),
@@ -558,6 +629,7 @@ impl Inner {
             worker_id,
             score,
             reason,
+            requirement: requirement.clone(),
         };
         self.tasks.insert(
             requirement.task_id.clone(),
@@ -600,6 +672,18 @@ impl Inner {
             }
         }
         out
+    }
+
+    fn bump_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    fn record_reassignment(&mut self, decision: FailoverDecision) {
+        if self.reassignments.len() >= REASSIGNMENT_HISTORY_CAP {
+            self.reassignments.pop_front();
+        }
+        self.reassignments.push_back(decision);
     }
 
     /// 把任务放进 Pending 队列，等待下一次 `failover` 重试。
@@ -1234,5 +1318,104 @@ mod tests {
         assert!(requirement.preferred_labels.is_empty());
         assert_eq!(requirement.kind, TaskKind::Stream);
         assert_eq!(requirement.priority, 3);
+    }
+
+    #[test]
+    fn failover_decision_carries_requirement_and_monotonic_seq() {
+        let scheduler = Scheduler::default();
+        scheduler.register(worker("w-dead", cpu_caps(2, 2)));
+        scheduler.register(worker("w-live", cpu_caps(2, 2)));
+        scheduler.assign(&stream_task("t1"), T0).unwrap();
+
+        scheduler.heartbeat(&worker_id("w-live"), 100_000).unwrap();
+        let decisions = scheduler.failover(100_000);
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].requirement.task_id, "t1");
+        assert_eq!(decisions[0].requirement.kind, TaskKind::Stream);
+        assert!(decisions[0].seq > 0);
+
+        // 节点下线触发第二次重分配，序号必须继续递增，供调用方去重。
+        scheduler.register(worker("w-live2", cpu_caps(2, 2)));
+        scheduler.heartbeat(&worker_id("w-live2"), 300_000).unwrap();
+        scheduler.unregister(&worker_id("w-live"));
+        let again = scheduler.failover(300_000);
+        assert_eq!(again.len(), 1);
+        assert!(again[0].seq > decisions[0].seq);
+    }
+
+    #[test]
+    fn reassignments_since_excludes_already_seen_decisions() {
+        let scheduler = Scheduler::default();
+        scheduler.register(worker("w-dead", cpu_caps(2, 2)));
+        scheduler.register(worker("w-live", cpu_caps(2, 2)));
+        scheduler.assign(&stream_task("t1"), T0).unwrap();
+        scheduler.heartbeat(&worker_id("w-live"), 100_000).unwrap();
+
+        let cursor = scheduler.decision_seq();
+        let decisions = scheduler.failover(100_000);
+        assert_eq!(decisions.len(), 1);
+
+        let fresh = scheduler.reassignments_since(cursor);
+        assert_eq!(fresh.len(), 1, "游标之后的重分配应只返回一次");
+        assert_eq!(fresh[0].task_id, "t1");
+
+        // 用返回的最大序号作为新游标，再次查询应为空（同一决策不重复派发）。
+        let next_cursor = fresh.iter().map(|decision| decision.seq).max().unwrap();
+        assert!(
+            scheduler.reassignments_since(next_cursor).is_empty(),
+            "同一决策不能被重复处理"
+        );
+    }
+
+    #[test]
+    fn reassignments_since_skips_pending_retries() {
+        let scheduler = Scheduler::default();
+        scheduler.register(worker("w1", cpu_caps(1, 1)));
+        scheduler.assign(&stream_task("t1"), T0).unwrap();
+
+        let cursor = scheduler.decision_seq();
+        let decisions = scheduler.failover(100_000);
+        assert!(matches!(
+            decisions[0].outcome,
+            FailoverOutcome::Pending { .. }
+        ));
+        // Pending 只表达“暂无容量”，不是重分配，不能出现在去重集合里。
+        assert!(scheduler.reassignments_since(cursor).is_empty());
+    }
+
+    #[test]
+    fn requeue_parks_task_and_next_failover_retries() {
+        let scheduler = Scheduler::default();
+        scheduler.register(worker("w1", cpu_caps(2, 2)));
+        let requirement = stream_task("t1");
+        scheduler.assign(&requirement, T0).unwrap();
+
+        // 模拟派发失败：摘下分配，回到 Pending。
+        scheduler.requeue(requirement.clone(), Some(worker_id("w1")));
+        assert!(scheduler.assignments().is_empty());
+        assert_eq!(scheduler.pending_tasks().len(), 1);
+        assert_eq!(
+            scheduler.requirement_for("t1"),
+            Some(requirement),
+            "Pending 任务也应能取到需求"
+        );
+
+        // 下一轮巡检按新序号重新分配并返回 Reassigned。
+        scheduler.heartbeat(&worker_id("w1"), 200_000).unwrap();
+        let decisions = scheduler.failover(200_000);
+        assert_eq!(decisions.len(), 1);
+        assert!(matches!(
+            decisions[0].outcome,
+            FailoverOutcome::Reassigned(_)
+        ));
+        assert_eq!(decisions[0].previous_worker, Some(worker_id("w1")));
+        assert!(scheduler.pending_tasks().is_empty());
+    }
+
+    #[test]
+    fn requirement_for_is_none_for_unregistered_tasks() {
+        let scheduler = Scheduler::default();
+        assert!(scheduler.requirement_for("ghost").is_none());
+        assert_eq!(scheduler.decision_seq(), 0);
     }
 }

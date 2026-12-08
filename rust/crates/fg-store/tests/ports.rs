@@ -18,7 +18,7 @@ use fg_store::ports::{LocalBlobStore, SqliteModelCatalog, SqliteTaskRepository, 
 use fg_store::repo::UserRepository;
 use tempfile::TempDir;
 
-const NOW: &str = "2026-01-01 08:00:00";
+const NOW: i64 = 1_767_225_600_000;
 
 async fn temp_pool() -> (TempDir, fg_store::DbPool) {
     let dir = tempfile::tempdir().expect("创建临时目录");

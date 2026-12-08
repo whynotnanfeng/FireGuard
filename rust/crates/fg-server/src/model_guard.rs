@@ -7,15 +7,18 @@
 //! - 扩展名必须是 `.onnx`，文件非空；
 //! - 拒绝可执行/脚本/HTML 魔数；
 //! - 大小上限由 `MODEL_MAX_BYTES` 控制（默认 2GB）；
-//! - 扫描 ONNX `external_data` protobuf 键，命中即拒绝外部数据引用。
+//! - 结构化扫描（[`crate::onnx_scan`]）：外部数据引用、算子白名单、
+//!   节点/子图深度/权重声明上限；字节级 `external_data` 扫描保留作兜底。
 //!
-//! 算子白名单与签名验证属于模型供应链（M1-06）：[`ModelLimits::require_attestation`]
+//! 签名验证属于模型供应链（M1-06）：[`ModelLimits::require_attestation`]
 //! 是预留开关，默认关闭；接入证书/签名校验后在这里要求模型附带可信来源证明。
 
 use std::fmt;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+
+use crate::onnx_scan::{self, OnnxSummary, OpPolicy, ScanError, ScanLimits};
 
 /// 默认单模型大小上限：2GB。超大文件既拖慢加载，也常是打包/伪装异常的征兆。
 pub const DEFAULT_MODEL_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -72,6 +75,11 @@ pub enum ModelReject {
     Executable(&'static str),
     TooLarge { size: u64, limit: u64 },
     ExternalData,
+    Malformed(String),
+    UnsupportedOps { ops: Vec<String>, total: usize },
+    TooManyNodes { limit: usize },
+    TooDeep { limit: usize },
+    InitializerTooLarge { bytes: u64, limit: u64 },
     ReadFailed(String),
 }
 
@@ -89,6 +97,30 @@ impl ModelReject {
             Self::ExternalData => {
                 "模型引用了外部数据（external_data），可能读取任意本地文件，已拒绝".to_string()
             }
+            Self::Malformed(reason) => format!("模型结构非法或已损坏：{reason}"),
+            Self::UnsupportedOps { ops, total } => {
+                let joined = ops.join(", ");
+                if *total > ops.len() {
+                    format!(
+                        "模型包含未授权算子：{joined} 等共 {total} 个；请在 MODEL_OP_WHITELIST 中显式放行后再上传"
+                    )
+                } else {
+                    format!(
+                        "模型包含未授权算子：{joined}（共 {total} 个）；请在 MODEL_OP_WHITELIST 中显式放行后再上传"
+                    )
+                }
+            }
+            Self::TooManyNodes { limit } => {
+                format!("模型节点数超过上限（{limit}），请精简模型后重试")
+            }
+            Self::TooDeep { limit } => {
+                format!("模型子图嵌套超过上限（{limit} 层），已拒绝加载")
+            }
+            Self::InitializerTooLarge { bytes, limit } => format!(
+                "模型声明的权重数据过大（{:.1}MB，上限 {:.0}MB）",
+                *bytes as f64 / 1_048_576.0,
+                *limit as f64 / 1_048_576.0
+            ),
             Self::ReadFailed(err) => format!("模型文件读取失败: {err}"),
         }
     }
@@ -110,26 +142,54 @@ pub fn validate_model_name(name: &str) -> Result<(), ModelReject> {
     Ok(())
 }
 
-/// 校验内存中的模型字节；供小文件与单元测试使用。
+/// 校验内存中的模型字节；供小文件与单元测试使用。资源上限取环境变量。
 pub fn validate_model_bytes(
     name: &str,
     bytes: &[u8],
     limits: &ModelLimits,
 ) -> Result<(), ModelReject> {
+    let scan_limits = ScanLimits::from_env();
+    let policy = OpPolicy::from_env();
+    validate_model_bytes_with(name, bytes, limits, &scan_limits, &policy)
+}
+
+/// 校验内存中的模型字节，显式传入扫描上限与算子策略。
+pub fn validate_model_bytes_with(
+    name: &str,
+    bytes: &[u8],
+    limits: &ModelLimits,
+    scan_limits: &ScanLimits,
+    policy: &OpPolicy,
+) -> Result<(), ModelReject> {
     validate_model_name(name)?;
     check_size(bytes.len() as u64, limits)?;
     check_magic(bytes)?;
+    // 字节级兜底：即使 protobuf 解析失败，字面量 external_data 也直接拒绝。
     if contains_external_data(bytes) {
         return Err(ModelReject::ExternalData);
     }
-    Ok(())
+    let summary = onnx_scan::scan_onnx_with_limits(bytes, scan_limits).map_err(map_scan_error)?;
+    check_summary(&summary, policy)
 }
 
-/// 校验磁盘上的模型文件：先看大小/魔数，再分块扫描外部数据引用。
+/// 校验磁盘上的模型文件：大小/魔数 → 外部数据字节扫描 → 结构化扫描。
 pub fn validate_model_file(
     path: &Path,
     name: &str,
     limits: &ModelLimits,
+) -> Result<(), ModelReject> {
+    let scan_limits = ScanLimits::from_env();
+    let policy = OpPolicy::from_env();
+    validate_model_file_with(path, name, limits, &scan_limits, &policy)
+}
+
+/// 校验磁盘上的模型文件，显式传入扫描上限与算子策略。
+pub fn validate_model_file_with(
+    path: &Path,
+    name: &str,
+    limits: &ModelLimits,
+    scan_limits: &ScanLimits,
+    policy: &OpPolicy,
 ) -> Result<(), ModelReject> {
     validate_model_name(name)?;
     let meta = std::fs::metadata(path).map_err(|err| ModelReject::ReadFailed(err.to_string()))?;
@@ -147,7 +207,47 @@ pub fn validate_model_file(
 
     file.seek(SeekFrom::Start(0))
         .map_err(|err| ModelReject::ReadFailed(err.to_string()))?;
-    scan_external_data(&mut file)
+    scan_external_data(&mut file)?;
+
+    // 结构化扫描是流式的，不会把 GB 级模型整体读进内存。
+    file.seek(SeekFrom::Start(0))
+        .map_err(|err| ModelReject::ReadFailed(err.to_string()))?;
+    let reader = BufReader::new(file);
+    let summary =
+        onnx_scan::scan_onnx_reader(reader, meta.len(), scan_limits).map_err(map_scan_error)?;
+    check_summary(&summary, policy)
+}
+
+fn map_scan_error(err: ScanError) -> ModelReject {
+    match err {
+        ScanError::NodeLimit { limit } => ModelReject::TooManyNodes { limit },
+        ScanError::DepthLimit { limit } => ModelReject::TooDeep { limit },
+        ScanError::InitializerLimit { bytes, limit } => {
+            ModelReject::InitializerTooLarge { bytes, limit }
+        }
+        other => ModelReject::Malformed(other.message()),
+    }
+}
+
+fn check_summary(summary: &OnnxSummary, policy: &OpPolicy) -> Result<(), ModelReject> {
+    if summary.has_external_data {
+        return Err(ModelReject::ExternalData);
+    }
+    let Some(violation) = policy.violation(&summary.op_types) else {
+        return Ok(());
+    };
+    if !policy.strict() {
+        tracing::warn!(
+            ops = ?violation.ops,
+            total = violation.total,
+            "模型包含白名单外算子，MODEL_OP_STRICT=0 已放行（存在供应链风险）"
+        );
+        return Ok(());
+    }
+    Err(ModelReject::UnsupportedOps {
+        ops: violation.ops,
+        total: violation.total,
+    })
 }
 
 fn check_size(size: u64, limits: &ModelLimits) -> Result<(), ModelReject> {

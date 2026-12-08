@@ -21,7 +21,8 @@ use fg_store::repo::{
 use fg_store::Database;
 use sqlx::PgPool;
 
-const NOW: &str = "2026-01-01 08:00:00";
+/// 全部业务时间列都使用 UTC epoch 毫秒。
+const NOW_MS: i64 = 1_767_225_600_000;
 
 async fn test_database() -> Option<Database> {
     let url = match std::env::var("FIREGUARD_TEST_PG_URL") {
@@ -55,7 +56,7 @@ async fn seed(db: &Database) -> (String, String, String) {
     let model_id = format!("m-{tag}");
     let task_id = format!("t-{tag}");
     UserRepository::from_database(db.clone())
-        .insert(&user_id, &format!("user-{tag}"), "hash", NOW)
+        .insert(&user_id, &format!("user-{tag}"), "hash", NOW_MS)
         .await
         .expect("创建用户");
     ModelRepository::from_database(db.clone())
@@ -68,7 +69,7 @@ async fn seed(db: &Database) -> (String, String, String) {
             description: "",
             label_config: None,
             class_names: "[\"fire\"]",
-            created_at: NOW,
+            created_at: NOW_MS,
         })
         .await
         .expect("创建模型");
@@ -85,7 +86,7 @@ async fn seed(db: &Database) -> (String, String, String) {
             use_gpu: 0,
             org_id: "",
             tenant_id: "",
-            created_at: NOW,
+            created_at: NOW_MS,
         })
         .await
         .expect("创建任务");
@@ -142,7 +143,7 @@ async fn task_lifecycle_roundtrip() {
             "{}",
             "[]",
             0,
-            NOW,
+            NOW_MS,
         )
         .await
         .expect("绑定模型");
@@ -152,11 +153,11 @@ async fn task_lifecycle_roundtrip() {
     );
 
     tasks
-        .begin_stream_session(&task_id, NOW, NOW)
+        .begin_stream_session(&task_id, NOW_MS, NOW_MS)
         .await
         .expect("开始会话");
     tasks
-        .mark_stream_running(&task_id, NOW, NOW)
+        .mark_stream_running(&task_id, NOW_MS, NOW_MS)
         .await
         .expect("标记运行");
     let running = tasks
@@ -191,7 +192,7 @@ async fn task_lifecycle_roundtrip() {
     assert_eq!(rows[0].id, task_id);
     assert_eq!(tasks.count_active().await.expect("活跃任务"), 1);
 
-    tasks.stop_stream(&task_id, NOW).await.expect("停止任务");
+    tasks.stop_stream(&task_id, NOW_MS).await.expect("停止任务");
     assert_eq!(
         tasks
             .find(&task_id)
@@ -222,7 +223,7 @@ async fn record_batch_and_savepoints() {
         class_name: "fire".to_string(),
         confidence: 0.9,
         bbox_json: "[1,2,3,4]".to_string(),
-        detected_at: NOW.to_string(),
+        detected_at: NOW_MS,
         abs_ms: 1_700_000_000_000,
         media_pts_ms: 0,
         model_id: model_id.clone(),
@@ -239,7 +240,7 @@ async fn record_batch_and_savepoints() {
         class_name: "fire".to_string(),
         confidence: 0.8,
         bbox_json: "[1,2,3,4]".to_string(),
-        entered_at: NOW.to_string(),
+        entered_at: NOW_MS,
         left_at: None,
         duration_ms: 0,
         avg_confidence: 0.8,
@@ -307,7 +308,7 @@ async fn record_batch_and_savepoints() {
     assert_eq!(active_targets, 1);
 
     records
-        .save_result(&task_id, "a.json", "[]", NOW)
+        .save_result(&task_id, "a.json", "[]", NOW_MS)
         .await
         .expect("写结果");
     assert!(records
@@ -323,7 +324,7 @@ async fn record_batch_and_savepoints() {
         .is_none());
 
     let deleted = records
-        .purge_task_data_before(&task_id, "2099-01-01 00:00:00")
+        .purge_task_data_before(&task_id, 4_070_908_800_000)
         .await
         .expect("清理记录");
     assert_eq!(deleted, 3, "两条记录 + 一条事件");

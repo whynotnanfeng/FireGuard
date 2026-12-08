@@ -1,6 +1,8 @@
-//! 时间工具：全系统使用北京时间的“无时区”值，与 Python 版本保持一致。
+//! 时间工具。
 //!
-//! SQLite 里存 `YYYY-MM-DD HH:MM:SS.ffffff`；API 输出 ISO8601（带毫秒）。
+//! 存储统一为 UTC epoch 毫秒（`i64`），API 输出统一为带 `+08:00` 与毫秒的
+//! ISO8601（[`ms_to_iso`]）。旧库里的"无偏移北京时间"字符串只在迁移
+//! （[`parse_dt`]）与内部日志中使用，不再作为 API 格式。
 
 use chrono::{Duration, FixedOffset, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -9,20 +11,28 @@ pub fn beijing_offset() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).unwrap()
 }
 
-/// 北京时间（naive），用于数据库写入。
+/// 北京时间（naive），仅用于把旧字符串/日志时间转成展示值。
 pub fn now_beijing() -> NaiveDateTime {
     Utc::now().naive_utc() + Duration::hours(8)
 }
 
+/// 旧库时间列格式（`YYYY-MM-DD HH:MM:SS.ffffff`）。
+///
+/// 迁移元数据（`schema_migrations.applied_at`）仍是 TEXT；业务时间列已改为
+/// INTEGER epoch 毫秒，新代码应优先使用 [`now_epoch_ms`]。
 pub fn fmt_db(dt: NaiveDateTime) -> String {
     dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
+/// 把北京时间的 naive 值格式化为统一 API 格式（带 `+08:00` 与毫秒）。
+///
+/// 保留该函数是为了兼容仍持有 `NaiveDateTime` 的调用方；新代码应直接用
+/// [`ms_to_iso`]。它不再输出"无偏移"的旧格式，因此不会造成两种 ISO 并存。
 pub fn fmt_iso(dt: NaiveDateTime) -> String {
-    dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+    ms_to_iso(naive_to_epoch_ms(dt))
 }
 
-/// 解析数据库中的时间列，兼容空格/`T` 分隔与不带毫秒的旧数据。
+/// 解析旧库时间字符串，兼容空格/`T` 分隔与不带毫秒的旧数据。
 pub fn parse_dt(raw: &str) -> Option<NaiveDateTime> {
     let text = raw.trim();
     if text.is_empty() {
@@ -85,6 +95,33 @@ pub fn epoch_ms_to_beijing_naive(ms: i64) -> NaiveDateTime {
     }
 }
 
+/// 把 API 查询参数里的时间统一解析为 epoch 毫秒。
+///
+/// 支持：
+/// - epoch 毫秒（13 位）或 epoch 秒（10 位，自动 ×1000）；
+/// - RFC3339 / ISO8601（`2026-01-01T00:00:00Z`、`+08:00`）；
+/// - 旧的无偏移北京时间字符串（按 `+08:00` 解释）。
+///
+/// 空串或非法值返回 `None`，由调用方决定是否忽略该过滤条件。
+pub fn parse_epoch_ms(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(value) = text.parse::<i64>() {
+        // 10 位秒与 13 位毫秒都接受；负数按毫秒处理。
+        return Some(if value.abs() < 1_000_000_000_000 {
+            value.saturating_mul(1000)
+        } else {
+            value
+        });
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(dt.timestamp_millis());
+    }
+    parse_dt(text).map(naive_to_epoch_ms)
+}
+
 /// 推理结果的时间锚点。
 ///
 /// `media_pts_ms` 与 `abs_ms` 必须来自同一条媒体时间线：前者是会话内位置，
@@ -128,5 +165,33 @@ mod tests {
             parse_dt("2026-11-10 18:00:00.000000").unwrap(),
         ));
         assert!(iso.ends_with("+08:00"), "unexpected iso: {iso}");
+    }
+
+    #[test]
+    fn parse_epoch_ms_accepts_ms_rfc3339_and_legacy() {
+        // 旧的无偏移北京时间：2026-01-01 08:00:00 +08:00 == 2026-01-01T00:00:00Z
+        assert_eq!(
+            parse_epoch_ms("2026-01-01 08:00:00"),
+            Some(1_767_225_600_000)
+        );
+        assert_eq!(
+            parse_epoch_ms("2026-01-01T00:00:00.000Z"),
+            Some(1_767_225_600_000)
+        );
+        assert_eq!(
+            parse_epoch_ms("2026-01-01T08:00:00.000+08:00"),
+            Some(1_767_225_600_000)
+        );
+        assert_eq!(parse_epoch_ms("1767225600000"), Some(1_767_225_600_000));
+        assert_eq!(parse_epoch_ms("1767225600"), Some(1_767_225_600_000));
+        assert_eq!(parse_epoch_ms(""), None);
+        assert_eq!(parse_epoch_ms("not-a-time"), None);
+    }
+
+    #[test]
+    fn fmt_iso_is_canonical_with_offset() {
+        let dt = parse_dt("2026-11-10 18:00:00").unwrap();
+        assert_eq!(fmt_iso(dt), ms_to_iso(naive_to_epoch_ms(dt)));
+        assert!(fmt_iso(dt).ends_with("+08:00"));
     }
 }

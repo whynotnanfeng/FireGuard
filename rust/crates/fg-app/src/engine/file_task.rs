@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::engine::stream::ModelPlan;
 use crate::engine::{DetectionInsert, Engine, RecordJob};
-use fg_domain::time::{epoch_ms_to_beijing_naive, fmt_db, now_beijing, now_epoch_ms};
+use fg_domain::time::now_epoch_ms;
 use fg_domain::Detection;
 use fg_infer::breaker::BreakerState;
 use fg_infer::fusion::{FusionEngine, ModelDetection};
@@ -65,7 +65,6 @@ fn enqueue_detections(
         return;
     }
     let abs_ms = now_epoch_ms();
-    let detected_at = fmt_db(epoch_ms_to_beijing_naive(abs_ms));
     let rows: Vec<DetectionInsert> = detections
         .iter()
         .map(|detection| DetectionInsert {
@@ -74,7 +73,7 @@ fn enqueue_detections(
             class_name: detection.class_name.clone(),
             confidence: detection.confidence,
             bbox_json: serde_json::to_string(&detection.bbox).unwrap_or_else(|_| "[]".into()),
-            detected_at: detected_at.clone(),
+            detected_at: abs_ms,
             abs_ms,
             media_pts_ms,
             model_id: provenance.model_id.clone(),
@@ -96,11 +95,6 @@ fn fusion_params(engine: &Engine, plans: &[ModelPlan]) -> (f32, f32) {
         .unwrap_or(engine.cfg.default_threshold as f32);
     (iou, threshold)
 }
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const IMAGE_EXTS: [&str; 6] = ["jpg", "jpeg", "png", "bmp", "webp", "tif"];
 const VIDEO_EXTS: [&str; 5] = ["mp4", "avi", "mov", "mkv", "flv"];
@@ -374,20 +368,20 @@ pub async fn run_file_task(
 
     // DB 只存索引（源文件 → sidecar），避免长视频把数十 MB 数组塞进单行。
     let detections_json = serde_json::to_string(&build_detection_index(&entries))?;
-    let now = fmt_db(now_beijing());
+    let now = now_epoch_ms();
 
     fg_store::repo::RecordRepository::from_database(engine.pool.clone())
         .save_result(
             &task_id,
             &result_dir.to_string_lossy(),
             &detections_json,
-            &now,
+            now,
         )
         .await?;
 
     // 写结果与置完成之间可能被停止：用状态守卫判断，0 行说明已被 pause 回退。
     let affected = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
-        .mark_file_completed(&task_id, &now, resolution)
+        .mark_file_completed(&task_id, now, resolution)
         .await?;
 
     if affected == 0 {
@@ -413,11 +407,11 @@ pub async fn run_file_task(
 fn report(engine: &Arc<Engine>, task_id: &str, progress: i64) {
     let pool = engine.pool.clone();
     let task_id = task_id.to_string();
-    let now = fmt_db(now_beijing());
+    let now = now_epoch_ms();
     engine.tokio.spawn(async move {
         // 停止后 pause 已把状态改回 pending，这里不能再把进度写回去。
         let _ = fg_store::repo::TaskRepository::from_database(pool)
-            .update_file_progress(&task_id, progress, &now)
+            .update_file_progress(&task_id, progress, now)
             .await;
     });
 }
@@ -574,7 +568,7 @@ fn process_video(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
-    decoder.creation_flags(CREATE_NO_WINDOW);
+    fg_platform::process::hide_console(&mut decoder);
     let mut decoder = decoder.spawn().context("启动视频解码失败")?;
 
     // 与流任务共用同一套硬件编码器探测结果（nvenc/qsv/amf，失败回退 libx264），
@@ -677,7 +671,7 @@ fn process_video(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
-    encoder.creation_flags(CREATE_NO_WINDOW);
+    fg_platform::process::hide_console(&mut encoder);
     let mut encoder = encoder.spawn().context("启动视频编码失败")?;
 
     let stdout = decoder.stdout.take().context("解码器输出不可用")?;
@@ -870,7 +864,7 @@ fn probe_video(ffprobe: &Path, file: &Path) -> Result<(usize, usize, f64, f64)> 
     ]);
     // 发布版是 GUI 子系统：不加这个标志，探测视频时会闪一个黑窗。
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    fg_platform::process::hide_console(&mut cmd);
     let output = cmd.output().context("ffprobe 执行失败")?;
     let text = String::from_utf8_lossy(&output.stdout);
     let mut width = 1280usize;

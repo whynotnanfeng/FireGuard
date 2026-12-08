@@ -12,7 +12,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::rbac::{DataScope, Principal};
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_iso, ms_to_iso, naive_to_epoch_ms, parse_dt};
+use fg_domain::time::{ms_to_iso, parse_epoch_ms};
 use fg_store::models::{RecordRow, TaskRow};
 use fg_store::repo::{TaskRepository, UserRepository};
 
@@ -64,16 +64,25 @@ fn task_to_json(
         "detection_config": if row.detection_config.trim().is_empty() { Value::Null } else { serde_json::from_str(&row.detection_config).unwrap_or(Value::Null) },
         "has_history": row.has_history != 0,
         "cumulative_running_seconds": row.cumulative_running_seconds,
-        "session_start_time": row.session_start_time.as_deref().and_then(parse_dt).map(fmt_iso),
-        "first_session_start_time": row.first_session_start_time.as_deref().and_then(parse_dt).map(fmt_iso),
+        "session_start_time": row.session_start_time.map(ms_to_iso),
+        "first_session_start_time": row.first_session_start_time.map(ms_to_iso),
         "session_count": row.session_count,
         // 配置版本：热变更每次自增，前端与审计可据此确认引擎已加载最新配置。
         "config_version": row.config_version,
         "resolution_width": row.resolution_width,
         "resolution_height": row.resolution_height,
-        "created_at": row.created_at.as_deref().and_then(parse_dt).map(fmt_iso).unwrap_or_default(),
-        "updated_at": row.updated_at.as_deref().and_then(parse_dt).map(fmt_iso).unwrap_or_default(),
+        "created_at": iso_or_empty(row.created_at),
+        "updated_at": iso_or_empty(row.updated_at),
     })
+}
+
+/// 时间列统一输出带 `+08:00` 的 ISO8601；0 表示无值，输出空串保持旧约定。
+fn iso_or_empty(ms: i64) -> String {
+    if ms > 0 {
+        ms_to_iso(ms)
+    } else {
+        String::new()
+    }
 }
 
 pub(crate) async fn load_task(
@@ -203,8 +212,8 @@ pub async fn list(
         task_type: q.task_type,
         model_id: q.model_id,
         description: q.description,
-        date_from: q.date_from,
-        date_to: q.date_to,
+        date_from: q.date_from.as_deref().and_then(parse_epoch_ms),
+        date_to: q.date_to.as_deref().and_then(parse_epoch_ms),
         org_ids,
     };
     let repo = TaskRepository::from_database(state.pool.clone());
@@ -220,7 +229,7 @@ pub async fn list(
             let (_, rows) = repo.list_tasks(owner, &filter, 0, fetch).await?;
             merged.extend(rows);
         }
-        merged.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        merged.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         merged.dedup_by(|a, b| a.id == b.id);
         let total = merged.len() as i64;
         let page = merged
@@ -285,23 +294,51 @@ pub(crate) fn sanitize_filename(name: &str) -> String {
 }
 
 pub(crate) fn record_abs_ms(r: &RecordRow) -> i64 {
-    if let Some(ms) = r.abs_ms {
-        return ms;
-    }
-    r.detected_at
-        .as_deref()
-        .and_then(parse_dt)
-        .map(naive_to_epoch_ms)
-        .unwrap_or_default()
+    r.abs_ms.filter(|ms| *ms > 0).unwrap_or(r.detected_at)
 }
 
 pub fn record_iso(r: &RecordRow) -> String {
-    if let Some(ms) = r.abs_ms {
-        return ms_to_iso(ms);
+    iso_or_empty(record_abs_ms(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{iso_or_empty, record_iso};
+    use fg_store::models::RecordRow;
+
+    fn record(abs_ms: Option<i64>, detected_at: i64) -> RecordRow {
+        RecordRow {
+            id: "r1".to_string(),
+            class_name: "fire".to_string(),
+            confidence: 0.9,
+            bbox: "[1,2,3,4]".to_string(),
+            detected_at,
+            abs_ms,
+            media_pts_ms: Some(0),
+            model_id: "m1".to_string(),
+            model_version: "3.0.0".to_string(),
+            modality: "rgb".to_string(),
+            backend: "in_process".to_string(),
+            output_kind: "bbox".to_string(),
+        }
     }
-    r.detected_at
-        .as_deref()
-        .and_then(parse_dt)
-        .map(fmt_iso)
-        .unwrap_or_default()
+
+    #[test]
+    fn api_times_are_single_iso_format_with_offset() {
+        // 2026-01-01 08:00:00 +08:00，毫秒固定 3 位。
+        assert_eq!(
+            iso_or_empty(1_767_225_600_000),
+            "2026-01-01T08:00:00.000+08:00"
+        );
+        assert_eq!(iso_or_empty(0), "", "无值保持空串");
+        assert_eq!(
+            record_iso(&record(Some(1_767_225_600_123), 0)),
+            "2026-01-01T08:00:00.123+08:00"
+        );
+        // abs_ms 缺失时回退到 detected_at（旧库升级后的 epoch 毫秒）。
+        assert_eq!(
+            record_iso(&record(None, 1_767_225_600_000)),
+            "2026-01-01T08:00:00.000+08:00"
+        );
+    }
 }

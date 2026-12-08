@@ -159,7 +159,7 @@ async fn rules_and_alerts_api_flow() {
     let router = build_router(state.clone());
 
     fg_store::repo::UserRepository::from_database(state.pool.clone())
-        .insert("u1", "alice", "not-a-real-hash", "2026-01-01 00:00:00")
+        .insert("u1", "alice", "not-a-real-hash", 1_767_225_600_000)
         .await
         .expect("写入用户");
     let token = create_token("u1", "alice", &state.cfg.secret_key, 60).expect("签发 token");

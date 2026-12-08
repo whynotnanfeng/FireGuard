@@ -17,9 +17,7 @@ use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use fg_app::state::{AppState, BlobKind};
-use fg_domain::time::{
-    epoch_ms_to_beijing_naive, fmt_db, fmt_iso, naive_to_epoch_ms, now_beijing, parse_dt,
-};
+use fg_domain::time::{ms_to_iso, now_epoch_ms, parse_epoch_ms};
 use fg_store::models::EventRow;
 use fg_store::repo::{EventQuery, RecordQuery, RecordRepository};
 
@@ -222,10 +220,10 @@ pub async fn detections(
     Query(q): Query<DetectionsQuery>,
 ) -> ApiResult<Json<Value>> {
     load_task(&state, &task_id, &user.id).await?;
-    let start = fmt_db(epoch_ms_to_beijing_naive(q.start_time as i64));
-    let end = fmt_db(epoch_ms_to_beijing_naive(q.end_time as i64));
+    let start = q.start_time as i64;
+    let end = q.end_time as i64;
     let rows = RecordRepository::from_database(state.pool.clone())
-        .records_between(&task_id, &start, &end)
+        .records_between(&task_id, start, end)
         .await?;
 
     let mut grouped: std::collections::BTreeMap<i64, Vec<Value>> =
@@ -274,8 +272,8 @@ pub async fn detection_records(
         .records_page(
             &task_id,
             &RecordQuery {
-                start_time: q.start_time.as_deref(),
-                end_time: q.end_time.as_deref(),
+                start_time: q.start_time.as_deref().and_then(parse_epoch_ms),
+                end_time: q.end_time.as_deref().and_then(parse_epoch_ms),
                 order_asc: q.order.as_deref() == Some("asc"),
                 limit: q.limit.unwrap_or(500).clamp(1, 5000),
                 skip: q.skip.unwrap_or(0).max(0),
@@ -319,11 +317,9 @@ pub struct EventsQuery {
     pub at_time: Option<i64>,
 }
 
-/// 事件接口的 at_time 转成数据库时间字符串；非正数视为未指定。
-fn event_at_time(at_time: Option<i64>) -> Option<String> {
-    at_time
-        .filter(|ms| *ms > 0)
-        .map(|ms| fmt_db(epoch_ms_to_beijing_naive(ms)))
+/// 事件接口的 at_time 已是 UTC 毫秒；非正数视为未指定。
+fn event_at_time(at_time: Option<i64>) -> Option<i64> {
+    at_time.filter(|ms| *ms > 0)
 }
 
 fn event_to_json(e: &EventRow) -> Value {
@@ -334,8 +330,8 @@ fn event_to_json(e: &EventRow) -> Value {
         "class_name": e.class_name,
         "confidence": e.confidence,
         "box": serde_json::from_str::<Value>(&e.bbox).unwrap_or(json!([])),
-        "entered_at": e.entered_at.as_deref().and_then(parse_dt).map(fmt_iso),
-        "left_at": e.left_at.as_deref().and_then(parse_dt).map(fmt_iso),
+        "entered_at": if e.entered_at > 0 { ms_to_iso(e.entered_at) } else { String::new() },
+        "left_at": e.left_at.filter(|ms| *ms > 0).map(ms_to_iso),
         "duration_ms": e.duration_ms,
         "max_confidence": e.max_confidence,
         "avg_confidence": e.avg_confidence,
@@ -363,7 +359,7 @@ pub async fn detection_events(
             &EventQuery {
                 event_type: q.event_type.as_deref(),
                 class_name: q.class_name.as_deref(),
-                at_time: at_time.as_deref(),
+                at_time,
                 order_asc: q.order.as_deref() == Some("asc"),
                 limit: q.limit.unwrap_or(200).clamp(1, 2000),
                 skip: q.skip.unwrap_or(0).max(0),
@@ -392,7 +388,7 @@ pub async fn detection_events_summary(
     load_task(&state, &task_id, &user.id).await?;
     let at_time = event_at_time(q.at_time);
     let (rows, total_targets, active_targets) = RecordRepository::from_database(state.pool.clone())
-        .events_summary(&task_id, at_time.as_deref())
+        .events_summary(&task_id, at_time)
         .await?;
 
     let class_stats: serde_json::Map<String, Value> = rows
@@ -440,17 +436,7 @@ pub async fn videos(
 ) -> ApiResult<Json<Value>> {
     let row = load_task(&state, &task_id, &user.id).await?;
     let dir = state.cfg.video_storage_dir.join(&task_id);
-    let base_ms = row
-        .first_session_start_time
-        .as_deref()
-        .and_then(parse_dt)
-        .map(naive_to_epoch_ms)
-        .or_else(|| {
-            row.session_start_time
-                .as_deref()
-                .and_then(parse_dt)
-                .map(naive_to_epoch_ms)
-        });
+    let base_ms = row.first_session_start_time.or(row.session_start_time);
     let mut out = fg_media::vod::summarize(&dir, "annotated", base_ms);
     // 默认只给摘要；需要明细时再按时间窗口/分页取，避免一次返回数万条。
     let want_segments = q.include_segments.unwrap_or(false)
@@ -534,7 +520,7 @@ pub async fn playback_log(
 ) -> ApiResult<Json<Value>> {
     let path = state.cfg.logs_dir.join("playback.log");
     let entry = json!({
-        "time": fmt_iso(now_beijing()),
+        "time": ms_to_iso(now_epoch_ms()),
         "task_id": task_id,
         "user_id": user.id,
         "event_type": body.get("event_type").cloned().unwrap_or(Value::Null),

@@ -48,6 +48,9 @@ pub fn build_router(state: AppState) -> Router {
     // 告警通知 worker（M5-02）：仅在配置 ALERT_WEBHOOK_URL 时启动；进程内只起一次。
     crate::notify::spawn_notifier(state.clone());
 
+    // 故障巡检 worker（M3-04）：周期 failover；worker 模式自动重派发，进程内只起一次。
+    scheduler::spawn_failover_loop(state.clone());
+
     let api = Router::new()
         .route("/health", get(system::health))
         .route("/health/live", get(metrics::live))

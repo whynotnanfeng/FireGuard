@@ -17,7 +17,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::model_guard::{self, ModelLimits, ModelReject};
 use fg_app::rbac::{DataScope, Principal};
 use fg_app::state::AppState;
-use fg_domain::time::{fmt_db, fmt_iso, now_beijing, parse_dt};
+use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_store::models::ModelRow;
 use fg_store::repo::{ModelRepository, UserRepository};
 
@@ -36,7 +36,11 @@ fn model_load_timeout() -> Duration {
 fn reject_to_api(reject: ModelReject) -> ApiError {
     let status = match reject {
         ModelReject::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-        ModelReject::ExternalData => StatusCode::UNPROCESSABLE_ENTITY,
+        ModelReject::ExternalData
+        | ModelReject::UnsupportedOps { .. }
+        | ModelReject::TooManyNodes { .. }
+        | ModelReject::TooDeep { .. }
+        | ModelReject::InitializerTooLarge { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::BAD_REQUEST,
     };
     ApiError::new(status, reject.message())
@@ -158,7 +162,7 @@ fn model_to_json(m: &ModelRow) -> Value {
         "label_config": m.label_config.as_ref().and_then(|s| serde_json::from_str::<Value>(s).ok()),
         "default_threshold": m.default_threshold,
         "class_names": serde_json::from_str::<Value>(&m.class_names).unwrap_or(json!([])),
-        "created_at": m.created_at.as_deref().and_then(parse_dt).map(fmt_iso).unwrap_or_default(),
+        "created_at": ms_to_iso(m.created_at),
     })
 }
 
@@ -191,7 +195,7 @@ pub async fn list(
             let (_, rows) = repo.list_models(owner, 0, fetch).await?;
             merged.extend(rows);
         }
-        merged.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        merged.sort_by_key(|row| std::cmp::Reverse(row.created_at));
         merged.dedup_by(|a, b| a.id == b.id);
         let total = merged.len() as i64;
         let page = merged
@@ -277,7 +281,7 @@ pub async fn create(
             }
         });
 
-    let created = now_beijing();
+    let created = now_epoch_ms();
     let repo = ModelRepository::from_database(state.pool.clone());
     repo.insert_model(&fg_store::repo::NewModel {
         id: &id,
@@ -288,7 +292,7 @@ pub async fn create(
         description: &fields.get("description").cloned().unwrap_or_default(),
         label_config: label_config.as_deref(),
         class_names: &serde_json::to_string(&class_names).unwrap_or_else(|_| "[]".to_string()),
-        created_at: &fmt_db(created),
+        created_at: created,
     })
     .await?;
 
