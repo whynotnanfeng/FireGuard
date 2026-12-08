@@ -19,6 +19,10 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::bus::NotificationBus;
 use crate::state::BlobBackend;
+use crate::uploader::{
+    build_uploader, record_upload_audit, upload_closed_segments, upload_results, BlobUploader,
+    UploadInclude, UploadOutcome, UploadPolicy, UploadTask,
+};
 use fg_contracts::config::Config;
 use fg_infer::runtime::InferenceRuntime;
 use fg_media::mediamtx::MediaServer;
@@ -40,6 +44,10 @@ pub struct Engine {
     pub bus: Arc<NotificationBus>,
     /// 媒体 URL 生成后端（本地盘 / S3）。本轮只用于读取与 URL 签发。
     pub blob: Arc<BlobBackend>,
+    /// 对象回传上传器；`None` 表示未启用（便携版 / 未配置），行为与之前完全一致。
+    pub uploader: Option<Arc<dyn BlobUploader>>,
+    /// 回传策略（模式、范围、单轮上限）。
+    pub upload_policy: UploadPolicy,
     pub media: Arc<MediaServer>,
     pub runtime: Mutex<InferenceRuntime>,
     pub streams: Mutex<HashMap<String, Arc<StreamSession>>>,
@@ -92,11 +100,19 @@ impl Engine {
         let inference_pool_size = cfg.inference_pool_size;
         // 对象存储后端随内核装配；S3 配置缺失时自动回退本地盘。
         let blob = Arc::new(BlobBackend::from_env(&cfg));
+        // 对象回传按环境变量装配：便携版（本地后端）或未开启时保持 None。
+        let upload_policy = UploadPolicy::from_env();
+        let uploader = build_uploader(&upload_policy, &blob);
+        if uploader.is_none() && upload_policy.is_enabled() {
+            tracing::warn!("[Blob] 回传策略已启用但后端不是 S3/MinIO，回传关闭");
+        }
         Arc::new(Self {
             cfg,
             pool,
             bus,
             blob,
+            uploader,
+            upload_policy,
             media,
             runtime: Mutex::new(InferenceRuntime::new(onnxruntime_dll, inference_pool_size)),
             streams: Mutex::new(HashMap::new()),
@@ -296,6 +312,36 @@ impl Engine {
             let mut last_history_prune = Instant::now() - Duration::from_secs(3600);
             loop {
                 tokio::time::sleep(interval).await;
+
+                // 对象回传与保洁同周期。必须在清理之前执行：保留期外的分片一旦
+                // 被保洁删掉就再也没有机会回传。上传放阻塞线程，失败只告警。
+                if let Some(uploader) = engine.uploader.clone() {
+                    let policy = engine.upload_policy;
+                    let engine_upload = engine.clone();
+                    let round = tokio::task::spawn_blocking(move || {
+                        engine_upload.upload_round(uploader.as_ref(), &policy)
+                    })
+                    .await;
+                    match round {
+                        Ok(outcomes) => {
+                            for UploadOutcome { task, report } in outcomes {
+                                if let Err(err) = record_upload_audit(
+                                    engine.pool.clone(),
+                                    &task.task_id,
+                                    &task.user_id,
+                                    &task.remote_prefix,
+                                    &report,
+                                )
+                                .await
+                                {
+                                    tracing::warn!("[Blob] 写入回传审计失败：{err}");
+                                }
+                            }
+                        }
+                        Err(err) => tracing::warn!("[Blob] 回传线程异常：{err}"),
+                    }
+                }
+
                 let retentions = engine.load_retentions().await;
                 let engine2 = engine.clone();
                 let retentions2 = retentions.clone();
@@ -519,6 +565,108 @@ impl Engine {
             }
         }
         Ok(freed)
+    }
+
+    /// 一轮对象回传：遍历录像与结果目录，回传已关闭分片/结果文件。
+    ///
+    /// 只能从存储保洁的 `spawn_blocking` 线程调用。运行中任务只回传已关闭且
+    /// 未被播放列表引用的历史分片，且绝不删除本地文件；结果目录跳过仍有活跃
+    /// 处理循环的任务。单轮文件数/字节数受策略约束，超出即停止本轮扫描。
+    pub fn upload_round(
+        &self,
+        uploader: &dyn BlobUploader,
+        policy: &UploadPolicy,
+    ) -> Vec<UploadOutcome> {
+        let mut outcomes = Vec::new();
+        if !policy.is_enabled() {
+            return outcomes;
+        }
+
+        let mut files_left = policy.max_files_per_round;
+        let mut bytes_left = policy.max_bytes_per_round;
+        let mut scoped = *policy;
+
+        let running: HashSet<String> = self.streams.lock().keys().cloned().collect();
+        if let Ok(entries) = std::fs::read_dir(&self.cfg.video_storage_dir) {
+            for entry in entries.flatten() {
+                if !entry.path().is_dir() {
+                    continue;
+                }
+                if policy.max_files_per_round > 0 && files_left == 0 {
+                    break;
+                }
+                if policy.max_bytes_per_round > 0 && bytes_left == 0 {
+                    break;
+                }
+                let Some(task_id) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if policy.max_files_per_round > 0 {
+                    scoped.max_files_per_round = files_left;
+                }
+                if policy.max_bytes_per_round > 0 {
+                    scoped.max_bytes_per_round = bytes_left;
+                }
+                let task = UploadTask::segments(&task_id, entry.path(), running.contains(&task_id));
+                let report = upload_closed_segments(uploader, &scoped, &task, &[]);
+                files_left = files_left.saturating_sub(report.uploaded + report.failed);
+                bytes_left = bytes_left.saturating_sub(report.bytes);
+                if report.has_activity() {
+                    outcomes.push(UploadOutcome { task, report });
+                }
+            }
+        }
+
+        if policy.include == UploadInclude::SegmentsAndResults {
+            let active_files: HashSet<String> = self.file_cancels.lock().keys().cloned().collect();
+            if let Ok(users) = std::fs::read_dir(&self.cfg.results_dir) {
+                'users: for user in users.flatten() {
+                    if !user.path().is_dir() {
+                        continue;
+                    }
+                    let Some(user_id) = user.file_name().to_str().map(str::to_string) else {
+                        continue;
+                    };
+                    let Ok(tasks) = std::fs::read_dir(user.path()) else {
+                        continue;
+                    };
+                    for task_dir in tasks.flatten() {
+                        if !task_dir.path().is_dir() {
+                            continue;
+                        }
+                        if policy.max_files_per_round > 0 && files_left == 0 {
+                            break 'users;
+                        }
+                        if policy.max_bytes_per_round > 0 && bytes_left == 0 {
+                            break 'users;
+                        }
+                        let Some(task_id) = task_dir.file_name().to_str().map(str::to_string)
+                        else {
+                            continue;
+                        };
+                        // 仍在执行的图片/视频任务结果不完整，等停止后再回传。
+                        if active_files.contains(&task_id) {
+                            continue;
+                        }
+                        if policy.max_files_per_round > 0 {
+                            scoped.max_files_per_round = files_left;
+                        }
+                        if policy.max_bytes_per_round > 0 {
+                            scoped.max_bytes_per_round = bytes_left;
+                        }
+                        let task = UploadTask::results(&user_id, &task_id, task_dir.path());
+                        let report = upload_results(uploader, &scoped, &task);
+                        files_left = files_left.saturating_sub(report.uploaded + report.failed);
+                        bytes_left = bytes_left.saturating_sub(report.bytes);
+                        if report.has_activity() {
+                            outcomes.push(UploadOutcome { task, report });
+                        }
+                    }
+                }
+            }
+        }
+
+        outcomes
     }
 }
 

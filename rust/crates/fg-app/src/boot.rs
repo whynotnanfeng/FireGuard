@@ -119,6 +119,8 @@ pub struct BootHandles {
     pub media: Arc<MediaServer>,
     /// 内部退出信号（空闲看门狗、运维接口等）；Ctrl+C/SIGTERM 由调用方处理。
     pub shutdown: Arc<Notify>,
+    /// GB28181 SIP 服务（仅在配置了 `GB28181_SIP_ID` 时启动）。
+    pub gb28181: Option<fg_media::gb28181::GbServiceHandle>,
 }
 
 impl BootHandles {
@@ -130,6 +132,9 @@ impl BootHandles {
     /// 停止全部任务与媒体进程。顺序与 fireguardd 保持一致：
     /// 先取消文件任务，再停流任务，最后关闭 MediaMTX。
     pub fn stop(&self) {
+        if let Some(gb) = &self.gb28181 {
+            gb.shutdown();
+        }
         tracing::info!("正在停止所有任务...");
         self.engine.cancel_all_file_tasks();
         self.engine.stop_all_streams();
@@ -219,6 +224,21 @@ pub async fn boot(options: BootOptions) -> Result<BootHandles> {
         );
     }
 
+    // GB28181 是平台侧能力：只有显式配置了本机 SIP ID 才监听 UDP。
+    let gb28181 = match fg_media::gb28181::GbServiceConfig::from_env() {
+        Some(gb_cfg) => match fg_media::gb28181::spawn(gb_cfg).await {
+            Ok(handle) => {
+                tracing::info!("[GB28181] SIP 服务已启动: {}", handle.local_addr);
+                Some(handle)
+            }
+            Err(err) => {
+                tracing::warn!("[GB28181] SIP 服务启动失败（不影响其余功能）: {err}");
+                None
+            }
+        },
+        None => None,
+    };
+
     tracing::info!(
         "内核装配完成（{:.0}ms，DB schema 已迁移）",
         started_at.elapsed().as_millis()
@@ -228,6 +248,7 @@ pub async fn boot(options: BootOptions) -> Result<BootHandles> {
         cfg,
         state,
         engine,
+        gb28181,
         media,
         shutdown: Arc::new(Notify::new()),
     })

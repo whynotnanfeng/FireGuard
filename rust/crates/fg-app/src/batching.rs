@@ -12,9 +12,12 @@
 //!
 //! # 实现边界（重要）
 //!
-//! - 这里只有**逻辑实现**：真正的推理由注入的 [`BatchRunner`] 完成。
-//!   生产接线点是「把 `Detector::detect` 包装成同步 runner，并在线程池 / `spawn_blocking`
-//!   中执行」，本模块不直接依赖 ONNX Runtime。
+//! - 真正的推理由 [`BatchRunner`] 完成。生产接线见 [`batch_service`]：把模型池里的
+//!   `Arc<Detector>` 包装成 `DetectorBatchRunner`，在独立 `fg-batcher` 线程中逐帧调用
+//!   `Detector::detect_checked`。**没有实现真实 batch tensor**，批量收益来自跨流调度
+//!   与线程摊销；GPU 批维度的吞吐需要后续把预处理后的张量拼批后再执行。
+//! - 检测线程通过 [`BatchService::infer_one`] 阻塞等待结果；该入口不得在 async 运行时
+//!   线程上调用（会阻塞 Tokio worker）。
 //! - [`BatchRunner::run`] 是同步接口，方便单测；worker 在独立 OS 线程中调用它，
 //!   因此不会占用 Tokio 运行时线程。真实 ORT 调用方仍需自行处理长耗时（见
 //!   `fg-infer` 的会话池与 Rayon 线程池）。
@@ -23,13 +26,16 @@
 //! - 未实现：CUDA Stream 级并发、跨进程显存核算、动态重平衡、真实 GPU OOM 回调。
 //!   这些都需要目标硬件（M0 的 C 档）到位后补齐。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use fg_domain::Detection;
+use fg_infer::detector::Detector;
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
@@ -86,30 +92,48 @@ impl Clock for ManualClock {
 
 /// 一帧输入的张量描述。
 ///
-/// 只保留批处理调度需要的元信息与原始字节；如何解释字节由 [`BatchRunner`] 决定
-/// （可对照 `fg_contracts::ports::inference_runtime::FrameInput`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 帧字节用 `Arc<Vec<u8>>` 共享：同一帧会被同一任务的多个模型请求复用，
+/// 跨流合并时也按请求传递，避免每个模型各拷一份整帧。
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchPayload {
     pub width: u32,
     pub height: u32,
     pub channels: u32,
-    pub bytes: Vec<u8>,
+    /// 原始帧字节（BGR24）。
+    pub bytes: Arc<Vec<u8>>,
+    /// 双光 IR 帧；仅 RGBIR 模型使用。
+    pub ir: Option<IrPayload>,
+    /// 置信度阈值（来自模型计划）。
+    pub conf: f32,
+    /// 类别名映射（来自模型计划）。
+    pub label_mapping: Arc<HashMap<String, String>>,
+}
+
+/// 双光 IR 帧描述；与 RGB 帧共享同一批处理生命周期。
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrPayload {
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Arc<Vec<u8>>,
 }
 
 impl BatchPayload {
-    /// 构造一帧描述。
+    /// 构造一帧描述（默认无 IR、阈值 0、空类别映射）。
     pub fn new(width: u32, height: u32, channels: u32, bytes: Vec<u8>) -> Self {
         Self {
             width,
             height,
             channels,
-            bytes,
+            bytes: Arc::new(bytes),
+            ir: None,
+            conf: 0.0,
+            label_mapping: Arc::new(HashMap::new()),
         }
     }
 }
 
 /// 进入批处理的一次推理请求。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchRequest {
     /// 请求 id（同一流内唯一，用于把结果投递回对应等待者）。
     pub id: String,
@@ -1013,6 +1037,384 @@ impl GpuBudget {
     }
 }
 
+// ---------- 进程级批服务（M4-01 运行时接线） ----------
+//
+// 生命周期：进程级 `OnceLock`，首次调用 [`batch_service`] 时按环境变量创建，
+// 之后一直存活到进程退出（不参与热更；改配置需重启）。每个 `(模型, gpu)` 键
+// 对应一个 `fg-batcher` 工作线程，跨流共享同一批队列。
+//
+// 关闭（`ENABLE_DYNAMIC_BATCHING` 未开启）时 [`batch_service`] 返回 `None`，
+// 检测循环完全走原直调路径，行为与未接线前一致。
+
+/// 模型缓存键：与 `fg_infer::runtime::InferenceRuntime` 的 `path|gpu=` 键一致。
+pub type ModelKey = (PathBuf, bool);
+
+/// 一次批处理调用失败；两种情况都应回退到直调 Detector。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchCallError {
+    /// 服务不可用（关闭 / 队列满 / 预算拒绝 / 未注入 runner）。
+    Unavailable(String),
+    /// 本请求推理失败或结果无法解析。
+    Inference(String),
+}
+
+impl fmt::Display for BatchCallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(message) => write!(f, "批服务不可用：{message}"),
+            Self::Inference(message) => write!(f, "批处理推理失败：{message}"),
+        }
+    }
+}
+
+impl std::error::Error for BatchCallError {}
+
+/// 流侧推理路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InferencePath {
+    /// 走进程级批服务。
+    DynamicBatch,
+    /// 直调 Detector（与未接线前一致）。
+    Direct,
+}
+
+/// 根据批服务是否可用决定推理路径；关闭时恒为 [`InferencePath::Direct`]。
+pub fn inference_path(service: Option<&BatchService>) -> InferencePath {
+    if service.is_some() {
+        InferencePath::DynamicBatch
+    } else {
+        InferencePath::Direct
+    }
+}
+
+/// 批服务运行统计。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchServiceStats {
+    /// 已注册（有批处理器）的模型数。
+    pub models: usize,
+    /// 批服务调用失败后回退直调的次数。
+    pub fallbacks: u64,
+    /// 因 GPU 预算被拒绝建批处理器的次数。
+    pub budget_rejections: u64,
+}
+
+/// 把共享 `Detector` 包装成同步 [`BatchRunner`]。
+///
+/// 当前逐帧调用 `detect_checked`（没有真实 batch tensor）；批量收益来自
+/// 跨流调度与线程摊销，不是 GPU 批维度的吞吐提升。
+struct DetectorBatchRunner {
+    detector: Arc<Detector>,
+}
+
+impl DetectorBatchRunner {
+    fn run_one(&self, request: &BatchRequest) -> Result<BatchOutput, BatchError> {
+        let payload = &request.payload;
+        let ir = payload.ir.as_ref().map(|ir| {
+            (
+                ir.bytes.as_slice(),
+                usize::try_from(ir.width).unwrap_or(0),
+                usize::try_from(ir.height).unwrap_or(0),
+            )
+        });
+        let detections = self
+            .detector
+            .detect_checked(
+                payload.bytes.as_slice(),
+                usize::try_from(payload.width).unwrap_or(0),
+                usize::try_from(payload.height).unwrap_or(0),
+                ir,
+                payload.conf,
+                payload.label_mapping.as_ref(),
+            )
+            .map_err(|err| BatchError::Runner(format!("{err:#}")))?;
+        let bytes = serde_json::to_vec(&detections)
+            .map_err(|err| BatchError::Runner(format!("序列化检测结果失败: {err}")))?;
+        Ok(BatchOutput {
+            id: request.id.clone(),
+            stream_id: request.stream_id.clone(),
+            payload: bytes,
+            degraded: false,
+        })
+    }
+}
+
+impl BatchRunner for DetectorBatchRunner {
+    fn run(&self, batch: &[BatchRequest]) -> Vec<Result<BatchOutput, BatchError>> {
+        batch.iter().map(|request| self.run_one(request)).collect()
+    }
+}
+
+struct ModelBatcher {
+    batcher: DynamicBatcher,
+}
+
+/// 进程级跨流批服务：按模型分组的批处理器 + GPU 预算准入。
+pub struct BatchService {
+    config: BatchConfig,
+    gpu_budget: Option<Arc<GpuBudget>>,
+    /// 测试注入的 runner：存在时所有键共用它，不加载 ONNX。
+    test_runner: Option<Arc<dyn BatchRunner>>,
+    batchers: Mutex<HashMap<ModelKey, Arc<ModelBatcher>>>,
+    next_session_id: AtomicU64,
+    fallbacks: AtomicU64,
+    budget_rejections: AtomicU64,
+}
+
+impl BatchService {
+    /// 用显式配置创建（`gpu_budget` 为 `None` 时不做显存准入）。
+    pub fn new(config: BatchConfig, gpu_budget: Option<Arc<GpuBudget>>) -> Self {
+        Self {
+            config,
+            gpu_budget,
+            test_runner: None,
+            batchers: Mutex::new(HashMap::new()),
+            next_session_id: AtomicU64::new(1),
+            fallbacks: AtomicU64::new(0),
+            budget_rejections: AtomicU64::new(0),
+        }
+    }
+
+    /// 按环境变量创建；`ENABLE_DYNAMIC_BATCHING` 未开启时返回 `None`。
+    ///
+    /// 默认值（4 / 8ms / 120ms）是保守占位，必须由 M0 延迟-吞吐曲线标定。
+    pub fn from_env() -> Option<Self> {
+        if !dynamic_batching_enabled(std::env::var("ENABLE_DYNAMIC_BATCHING").ok().as_deref()) {
+            return None;
+        }
+        let config = BatchConfig {
+            max_batch: env_usize("BATCH_MAX_SIZE", 4),
+            wait_window_ms: env_u64("BATCH_WAIT_MS", 8),
+            latency_budget_ms: env_u64("BATCH_LATENCY_BUDGET_MS", 120),
+            queue_capacity: env_usize("BATCH_QUEUE_CAPACITY", 64),
+            // 默认不降级：队列满时显式报错，由流侧回退直调，避免无界 spawn。
+            allow_degrade: env_flag("BATCH_ALLOW_DEGRADE", false),
+        };
+        let budget = gpu_budget_from_env().map(|cfg| Arc::new(GpuBudget::new(cfg)));
+        Some(Self::new(config, budget))
+    }
+
+    /// 测试构造：注入 runner，不加载真实 ONNX。
+    #[doc(hidden)]
+    pub fn with_runner_for_test(config: BatchConfig, runner: Arc<dyn BatchRunner>) -> Self {
+        let mut service = Self::new(config, None);
+        service.test_runner = Some(runner);
+        service
+    }
+
+    /// 测试构造：注入 runner + GPU 预算。
+    #[doc(hidden)]
+    pub fn with_runner_and_budget_for_test(
+        config: BatchConfig,
+        runner: Arc<dyn BatchRunner>,
+        budget: GpuBudget,
+    ) -> Self {
+        let mut service = Self::new(config, Some(Arc::new(budget)));
+        service.test_runner = Some(runner);
+        service
+    }
+
+    /// 当前统计快照。
+    pub fn stats(&self) -> BatchServiceStats {
+        BatchServiceStats {
+            models: self.batchers.lock().len(),
+            fallbacks: self.fallbacks.load(Ordering::Relaxed),
+            budget_rejections: self.budget_rejections.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 记录一次回退直调，返回累计次数（调用方可用于限频日志）。
+    pub fn record_fallback(&self) -> u64 {
+        self.fallbacks.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// 生产入口：提交一帧并阻塞等待检测结果。
+    ///
+    /// `detector` 必须是**从 `fg_infer` 模型池取出的共享实例**（同一个
+    /// `path|gpu=` 键），首次见到该模型时用于创建批处理器，不会重复加载。
+    /// 只能在专用 OS 线程调用，不得在 async 运行时线程上阻塞等待。
+    ///
+    /// # Errors
+    /// - [`BatchCallError::Unavailable`]：队列满 / 预算拒绝 / 已关闭，应回退直调。
+    /// - [`BatchCallError::Inference`]：本帧推理失败或结果无法解析。
+    pub fn infer_one(
+        &self,
+        key: ModelKey,
+        detector: Arc<Detector>,
+        stream_id: &str,
+        payload: BatchPayload,
+        priority: u8,
+    ) -> Result<Vec<Detection>, BatchCallError> {
+        let batcher = self.batcher_for(key, Some(detector))?;
+        let output = submit_and_wait(&batcher.batcher, stream_id, payload, priority)?;
+        serde_json::from_slice(&output.payload)
+            .map_err(|err| BatchCallError::Inference(format!("解析检测结果失败: {err}")))
+    }
+
+    /// 测试入口：走注入的 runner，返回原始 [`BatchOutput`]（不解析检测结果）。
+    #[doc(hidden)]
+    pub fn infer_raw_with_runner(
+        &self,
+        key: ModelKey,
+        stream_id: &str,
+        payload: BatchPayload,
+        priority: u8,
+    ) -> Result<BatchOutput, BatchCallError> {
+        let batcher = self.batcher_for(key, None)?;
+        submit_and_wait(&batcher.batcher, stream_id, payload, priority)
+    }
+
+    fn batcher_for(
+        &self,
+        key: ModelKey,
+        detector: Option<Arc<Detector>>,
+    ) -> Result<Arc<ModelBatcher>, BatchCallError> {
+        let mut batchers = self.batchers.lock();
+        if let Some(existing) = batchers.get(&key) {
+            return Ok(Arc::clone(existing));
+        }
+
+        let runner: Arc<dyn BatchRunner> = if let Some(test_runner) = &self.test_runner {
+            Arc::clone(test_runner)
+        } else if let Some(detector) = detector {
+            Arc::new(DetectorBatchRunner { detector })
+        } else {
+            return Err(BatchCallError::Unavailable(
+                "未提供模型 detector，无法建立批处理器".into(),
+            ));
+        };
+
+        // 准入放在建线程之前：拒绝时一个请求都不入队，流侧回退直调。
+        if let Some(budget) = &self.gpu_budget {
+            let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+            let decision = budget.admission(SessionRequest::new(session_id));
+            if !decision.is_admitted() {
+                self.budget_rejections.fetch_add(1, Ordering::Relaxed);
+                return Err(BatchCallError::Unavailable(format!(
+                    "GPU 预算拒绝模型 {}（{decision:?}）",
+                    key.0.display()
+                )));
+            }
+        }
+
+        let batcher = Arc::new(ModelBatcher {
+            batcher: DynamicBatcher::new(self.config, runner),
+        });
+        batchers.insert(key, Arc::clone(&batcher));
+        Ok(batcher)
+    }
+}
+
+/// 进程级批服务；未启用动态批处理时返回 `None`。
+pub fn batch_service() -> Option<&'static BatchService> {
+    static SERVICE: OnceLock<Option<BatchService>> = OnceLock::new();
+    SERVICE.get_or_init(BatchService::from_env).as_ref()
+}
+
+/// 走批服务；失败时回退 `direct` 并计数（绝不静默丢帧）。
+///
+/// 返回 `(结果, 批服务错误)`；错误非空说明本次走了直调回退。
+pub fn batch_or_direct<T>(
+    service: Option<&BatchService>,
+    batch: impl FnOnce(&BatchService) -> Result<T, BatchCallError>,
+    direct: impl FnOnce() -> T,
+) -> (T, Option<BatchCallError>) {
+    match service {
+        None => (direct(), None),
+        Some(service) => match batch(service) {
+            Ok(value) => (value, None),
+            Err(err) => {
+                service.record_fallback();
+                (direct(), Some(err))
+            }
+        },
+    }
+}
+
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+fn submit_and_wait(
+    batcher: &DynamicBatcher,
+    stream_id: &str,
+    payload: BatchPayload,
+    priority: u8,
+) -> Result<BatchOutput, BatchCallError> {
+    let now = SystemClock.now_ms();
+    let sequence = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let id = format!("{stream_id}:{now}:{sequence}");
+    let request = BatchRequest::new(id, stream_id, payload, now).with_priority(priority);
+    let receiver = batcher.submit(request).map_err(map_submit_error)?;
+    match receiver.blocking_recv() {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(err)) => Err(map_submit_error(err)),
+        Err(_) => Err(BatchCallError::Unavailable("批处理结果通道已关闭".into())),
+    }
+}
+
+fn map_submit_error(err: BatchError) -> BatchCallError {
+    match err {
+        BatchError::QueueFull { .. } | BatchError::Shutdown => {
+            BatchCallError::Unavailable(err.to_string())
+        }
+        BatchError::MissingResult(_) | BatchError::Runner(_) => {
+            BatchCallError::Inference(err.to_string())
+        }
+    }
+}
+
+/// 开关解析：`1/true/yes/on` 或任意非 0 整数视为开启，其余（含未设置）关闭。
+pub fn dynamic_batching_enabled(raw: Option<&str>) -> bool {
+    let Some(raw) = raw else {
+        return false;
+    };
+    let raw = raw.trim().to_ascii_lowercase();
+    if matches!(raw.as_str(), "1" | "true" | "yes" | "on") {
+        return true;
+    }
+    raw.parse::<i64>().map(|value| value != 0).unwrap_or(false)
+}
+
+fn env_flag(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(raw) => dynamic_batching_enabled(Some(&raw)),
+        Err(_) => default,
+    }
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(default)
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
+/// `GPU_VRAM_BUDGET_MB` / `GPU_MAX_SESSIONS` 至少设置一个才启用显存准入。
+fn gpu_budget_from_env() -> Option<GpuSharingConfig> {
+    let vram = std::env::var("GPU_VRAM_BUDGET_MB")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+    let sessions = std::env::var("GPU_MAX_SESSIONS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok());
+    if vram.is_none() && sessions.is_none() {
+        return None;
+    }
+    let defaults = GpuSharingConfig::default();
+    Some(GpuSharingConfig {
+        // 不调用厂商 API：是否真的启用 MPS/MIG 由部署侧决定，这里只做逻辑准入。
+        mode: GpuSharingMode::None,
+        vram_budget_mb: vram.unwrap_or(defaults.vram_budget_mb),
+        max_concurrent_sessions: sessions.unwrap_or(defaults.max_concurrent_sessions),
+        per_session_vram_mb: env_u64("GPU_SESSION_VRAM_MB", defaults.per_session_vram_mb),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,7 +1429,7 @@ mod tests {
                 Ok(BatchOutput {
                     id: request.id.clone(),
                     stream_id: request.stream_id.clone(),
-                    payload: request.payload.bytes.clone(),
+                    payload: request.payload.bytes.as_ref().clone(),
                     degraded: false,
                 })
             })
