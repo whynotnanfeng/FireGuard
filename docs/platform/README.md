@@ -19,6 +19,17 @@
 | **M（一期承诺）** | 50–500 | K8s + Helm：控制面多副本 + worker 独立扩缩 + GPU 感知调度 + 动态批处理 + PG 主从 + MinIO 分层 |
 | L | 500+ | Operator、Kafka、多集群、级联、跨机房容灾（后续） |
 
+## 部署
+
+部署入口见 [deploy.md](./deploy.md)：
+
+- **S 档（≤50 路）**：docker compose，一条命令起控制面 + worker + PostgreSQL/Redis/MinIO；
+  可用 `scripts/smoke_deploy.ps1` 做构建、就绪与 worker 注册的冒烟验证。
+- **M 档（50–500 路）**：Kubernetes + Helm，见 [deploy/helm/README.md](../../deploy/helm/README.md)。
+- **边缘节点**：systemd 或容器，见 [deploy/systemd/README.md](../../deploy/systemd/README.md)。
+
+镜像已内置 MediaMTX 与 ONNX Runtime；模型权重由控制面上传，不入镜像。
+
 ## 分层与单元
 
 | 层 | 单元 | 扩缩依据 |

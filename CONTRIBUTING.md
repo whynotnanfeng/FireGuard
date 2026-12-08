@@ -69,9 +69,24 @@ powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 [-KeepData]
 - **Comments are written in English** and explain *why* (concurrency and timing, protocol quirks, hardware limits, magic-number rationale, state-machine synchronisation). Do not restate what the code does.
 - No version tags or decorative separators in comments.
 - **Never swallow errors** with `let _ =` on fallible operations. Errors must propagate or be counted and surfaced.
+  Exception: best-effort cleanup and process teardown (removing temp files, `kill()`/`wait()` on child processes)
+  may discard the result; data writes must never be silently ignored.
 - No new `unwrap()` / `expect()` outside tests.
-- All SQL lives in `fg-store`. Other crates must go through repositories.
+- All SQL lives in `fg-store` (SQLite/generic repositories) and `fg-infra/src/postgres.rs`
+  (PostgreSQL adapter). Other crates must go through repositories; `rust/check-deps.ps1`
+  (and `check-deps.sh`) fail the build when `sqlx::` or SQL literals appear elsewhere.
 - Frontend: no new `any`. Types are generated from the backend schema.
+
+## API contract
+
+`docs/api/openapi.json` is **generated**, never hand-edited:
+
+```bash
+cargo run -p fg-server --example gen_openapi
+```
+
+The `openapi_schema` test fails when the committed document drifts from the routes, so
+regenerate and commit it together with any API change.
 
 ## Branch model
 

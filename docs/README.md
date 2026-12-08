@@ -20,7 +20,8 @@ docs/
 │   ├── README.md                    定位、场景、交付、profile、能力边界
 │   └── quickstart.md                部署与启动（v3.0.0 现状，待按双版本重写）
 ├── platform/                        中心 / 平台版
-│   └── README.md                    定位、场景、规模分档、分层单元、边缘↔中心
+│   ├── README.md                    定位、场景、部署导航、规模分档、分层单元
+│   └── deploy.md                    部署步骤（compose / Helm / systemd 选型与检查）
 ├── reference/                       跨版本共用参考
 │   ├── api.md                       API（v3.0.0 现状，契约化后重写）
 │   ├── database.md                  SQLite schema（迁移 PostgreSQL 后重写）
@@ -36,6 +37,7 @@ docs/
 | 文档 | 状态 |
 |---|---|
 | `portable/README.md`、`platform/README.md` | 按双版本设计编写 |
+| `platform/deploy.md` | 中心版部署入口（compose / Helm / systemd 选型与就绪检查） |
 | `reference/onnx-export.md`、`reference/test-cases.md`、`simulator.md` | 长期有效 |
 | `reference/test-scenarios-migration.md` | 原 Python 测试场景清单，作为 Rust 测试迁移依据 |
 | `portable/quickstart.md`、`reference/api.md`、`reference/database.md`、`reference/frontend.md` | **描述 v3.0.0 单进程现状**，随双版本改造重写 |

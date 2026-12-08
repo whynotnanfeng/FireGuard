@@ -174,9 +174,11 @@ cargo test -p fg-infra --features postgres,redis-streams,object-store
 
 - 本 crate 不依赖 `axum` / `tower` / `ort` / `fg-app` / `fg-server`；
   默认构建不引入 `sqlx` / `redis` / `aws-sdk-s3`。
-- SQL 只允许出现在本 crate（它扮演中心版持久化实现），不得下沉到业务层。
-- `check-deps.ps1` 尚未加入 `fg-infra` 规则；建议主控补充：禁止依赖 `axum`、`fg-app`、
-  `fg-server`、`fg-infer`，并允许 `sqlx` / `redis` / `aws-sdk-s3`。
+- SQL 只允许出现在两个持久化适配层：`fg-store`（SQLite/通用仓储）与
+  `fg-infra/src/postgres.rs`（PostgreSQL 适配器）；`check-deps` 的 G1 规则扫描
+  其余 crate 与两个 bin，出现 `sqlx::` 或 SQL 字面量即失败。
+- `check-deps` 已覆盖 `fg-infra`：禁止依赖 `axum`、`fg-app`、`fg-server`、
+  `fg-infer`、`fg-media`，允许 `sqlx` / `redis` / `aws-sdk-s3`。
 
 ## 5. 未实现 / 待评估
 
