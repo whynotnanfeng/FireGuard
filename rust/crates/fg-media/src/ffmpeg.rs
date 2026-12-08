@@ -526,6 +526,8 @@ struct LatestQueue {
     cv: Condvar,
     capacity: usize,
     closed: Mutex<bool>,
+    /// 因编码跟不上而丢弃的帧数：有界队列的背压指标，便于定位“画面卡顿但进程正常”。
+    dropped: std::sync::atomic::AtomicU64,
 }
 
 impl LatestQueue {
@@ -535,6 +537,7 @@ impl LatestQueue {
             cv: Condvar::new(),
             capacity: capacity.max(1),
             closed: Mutex::new(false),
+            dropped: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -543,9 +546,15 @@ impl LatestQueue {
         let mut q = self.inner.lock();
         while q.len() >= self.capacity {
             q.pop_front();
+            self.dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         q.push_back(frame);
         self.cv.notify_one();
+    }
+
+    fn dropped_frames(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 带超时的取帧：编码器看门狗需要在没有新帧时也能发现子进程退出。
@@ -742,6 +751,11 @@ impl AnnotatedHlsWriter {
 
     pub fn push_frame(&self, frame: Vec<u8>) {
         self.queue.push(frame);
+    }
+
+    /// 编码队列累计丢帧数（队列满时丢最旧帧）。
+    pub fn dropped_frames(&self) -> u64 {
+        self.queue.dropped_frames()
     }
 
     /// 编码器进程当前是否存活（正在退避等待重启或已放弃时为 false）。
@@ -1280,6 +1294,28 @@ mod tests {
             bitrate: "1M".to_string(),
             resume: false,
         }
+    }
+
+    #[test]
+    fn latest_queue_drops_oldest_and_counts_backpressure() {
+        let queue = LatestQueue::new(2);
+        queue.push(vec![1]);
+        queue.push(vec![2]);
+        queue.push(vec![3]);
+        assert_eq!(queue.dropped_frames(), 1, "队列满时必须丢弃最旧帧");
+
+        match queue.pop_timeout(Duration::from_millis(1)) {
+            QueuePop::Frame(frame) => assert_eq!(frame, vec![2]),
+            _ => panic!("队列里应有帧"),
+        }
+        match queue.pop_timeout(Duration::from_millis(1)) {
+            QueuePop::Frame(frame) => assert_eq!(frame, vec![3]),
+            _ => panic!("队列里应有帧"),
+        }
+        assert!(matches!(
+            queue.pop_timeout(Duration::from_millis(1)),
+            QueuePop::Timeout
+        ));
     }
 
     #[test]
