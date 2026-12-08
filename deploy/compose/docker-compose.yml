@@ -1,8 +1,11 @@
 # FireGuard S 档部署（≤50 路）
 #
-# ⚠️ 目标态清单：M1-05 的 PG / Redis / MinIO 适配器尚未接入 control 启动装配。
-# 当前 control 仍使用 SQLite（/data）与本地磁盘；下面声明的 postgres/redis/minio
-# 服务是为后续切换准备的，不影响现有启动。
+# 控制面装配由 `fg_app::boot` 按环境变量选择后端：
+# - `FIREGUARD_DATABASE_URL` → PostgreSQL（否则数据目录内的 SQLite）；
+# - `FIREGUARD_BUS_BACKEND=redis` + `FIREGUARD_REDIS_URL` → Redis Streams；
+# - `FIREGUARD_BLOB_BACKEND=s3` + `FIREGUARD_S3_*` → MinIO/S3 对象存储。
+# 下面三个服务（postgres/redis/minio）为 control 与 worker 提供共享后端；
+# 未设置对应变量时自动回退 SQLite/进程内总线/本地磁盘（便携语义）。
 #
 # 用法（在 deploy/compose 目录）：
 #   docker compose up -d --build
@@ -79,13 +82,15 @@ services:
       FIREGUARD_HOST: 0.0.0.0
       FIREGUARD_PORT: "8000"
       FIREGUARD_LOG: info,fg_platformd=info
-      # 以下三项为 M1-05 预留：当前 control 不读取，仍用 SQLite/本地盘。
-      DATABASE_URL: postgresql://fireguard:${POSTGRES_PASSWORD:-fireguard-change-me}@postgres:5432/fireguard
-      REDIS_URL: redis://redis:6379/0
-      S3_ENDPOINT: http://minio:9000
-      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-fireguard}
-      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-fireguard-change-me}
-      S3_BUCKET: fireguard
+      # 中心版共享后端（fg_app::boot 按这些变量装配）。
+      FIREGUARD_DATABASE_URL: postgresql://fireguard:${POSTGRES_PASSWORD:-fireguard-change-me}@postgres:5432/fireguard
+      FIREGUARD_BUS_BACKEND: redis
+      FIREGUARD_REDIS_URL: redis://redis:6379/0
+      FIREGUARD_BLOB_BACKEND: s3
+      FIREGUARD_S3_ENDPOINT: http://minio:9000
+      FIREGUARD_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-fireguard}
+      FIREGUARD_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-fireguard-change-me}
+      FIREGUARD_S3_BUCKET: fireguard
     volumes:
       - fireguard-data:/data
       # MediaMTX 需要 Linux 二进制并放在 PATH（Config 找不到 .exe 时按 PATH 解析）。
@@ -122,13 +127,22 @@ services:
       FIREGUARD_DATA_DIR: /data
       FIREGUARD_RESOURCE_DIR: /app
       FIREGUARD_LOG: info,fg_platformd=info
+      # worker 与 control 必须共享同一数据库与会话归属；媒体/结果经对象存储交换。
+      FIREGUARD_DATABASE_URL: postgresql://fireguard:${POSTGRES_PASSWORD:-fireguard-change-me}@postgres:5432/fireguard
+      FIREGUARD_BUS_BACKEND: redis
+      FIREGUARD_REDIS_URL: redis://redis:6379/0
+      FIREGUARD_BLOB_BACKEND: s3
+      FIREGUARD_S3_ENDPOINT: http://minio:9000
+      FIREGUARD_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-fireguard}
+      FIREGUARD_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-fireguard-change-me}
+      FIREGUARD_S3_BUCKET: fireguard
     volumes:
       - worker-media-data:/data
     depends_on:
       fireguard-control:
         condition: service_healthy
     healthcheck:
-      # 调度协议未接入前 /health/ready 恒为 503，这里只探活进程。
+      # 就绪检查会验证数据库/对象存储等共享依赖，不再固定 503。
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health/live"]
       interval: 15s
       timeout: 5s
@@ -145,6 +159,14 @@ services:
       FIREGUARD_DATA_DIR: /data
       FIREGUARD_RESOURCE_DIR: /app
       FIREGUARD_LOG: info,fg_platformd=info
+      FIREGUARD_DATABASE_URL: postgresql://fireguard:${POSTGRES_PASSWORD:-fireguard-change-me}@postgres:5432/fireguard
+      FIREGUARD_BUS_BACKEND: redis
+      FIREGUARD_REDIS_URL: redis://redis:6379/0
+      FIREGUARD_BLOB_BACKEND: s3
+      FIREGUARD_S3_ENDPOINT: http://minio:9000
+      FIREGUARD_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-fireguard}
+      FIREGUARD_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-fireguard-change-me}
+      FIREGUARD_S3_BUCKET: fireguard
       # 模型权重由 control 下发/共享卷提供；镜像本身不含权重。
     volumes:
       - worker-inference-data:/data

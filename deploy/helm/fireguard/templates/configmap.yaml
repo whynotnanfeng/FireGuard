@@ -12,8 +12,9 @@ data:
   FIREGUARD_HOST: "{{ .Values.config.host }}"
   FIREGUARD_PORT: "{{ .Values.control.port }}"
   FIREGUARD_IDLE_TIMEOUT: "{{ .Values.config.idleTimeoutSecs }}"
-  # M1-05 之前的占位项（当前 control 不读取，仍用 SQLite/本地盘）。
-  FIREGUARD_STORAGE_BACKEND: "local"
+  # 中心版后端选择；连接串与凭据由 Secret 提供（FIREGUARD_DATABASE_URL 等）。
+  FIREGUARD_BUS_BACKEND: "{{ .Values.config.busBackend }}"
+  FIREGUARD_BLOB_BACKEND: "{{ .Values.config.blobBackend }}"
   # {{- range $key, $value := .Values.config.extraEnv }}
   "{{ $key }}": "{{ $value }}"
   # {{- end }}

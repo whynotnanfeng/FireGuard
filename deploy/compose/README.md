@@ -5,16 +5,15 @@
 
 ## 当前状态（务必先读）
 
-> **目标态清单，不是端到端可用的成品。** M1-05 的 PG / Redis / MinIO 适配器
-> 尚未接入 `fg_app::boot`：
+> **可用于单机 S 档验证。** control 与 worker 通过 `FIREGUARD_*` 环境变量装配共享后端：
 >
-> - control 仍使用 **SQLite**（`FIREGUARD_DATA_DIR=/data` 下的 `fire_detection.db`）
->   与本地磁盘（HLS/结果目录），不读取 `DATABASE_URL` / `REDIS_URL` / `S3_*`；
-> - `postgres` / `redis` / `minio` 三个服务只是为切换预留，当前不参与业务；
-> - worker 是 M1-03 骨架：能启动、暴露健康端点，但**不接任务**
->   （日志打印 `dispatcher not configured`，`/health/ready` 返回 503）。
-
-M1-05 完成后，替换 `boot` 的仓储/总线/对象存储实现即可沿用本清单，不需要改编排结构。
+> - `FIREGUARD_DATABASE_URL`：PostgreSQL（本文件已指向 `postgres` 服务）；
+> - `FIREGUARD_BUS_BACKEND=redis` + `FIREGUARD_REDIS_URL`：Redis Streams 跨进程事件；
+> - `FIREGUARD_BLOB_BACKEND=s3` + `FIREGUARD_S3_*`：MinIO 对象存储；
+> - 未设置这些变量时自动回退 SQLite / 进程内总线 / 本地磁盘（便携语义）。
+>
+> worker 已接入任务分发与健康就绪检查（依赖数据库/对象存储），不再固定返回 503。
+> 镜像仍**不含** MediaMTX 二进制、模型权重与 ONNX Runtime 动态库，需按下文挂载。
 
 ## 一键启动
 
@@ -43,9 +42,9 @@ curl -fsS http://127.0.0.1:8000/api/health/ready
 | fireguard-control | 8554 / 8888 / 8889 / 9997 | MediaMTX RTSP / HLS / WebRTC / API |
 | fireguard-media-worker | 8081（仅容器网络） | 媒体 worker 健康端点 |
 | fireguard-inference-worker | 8082（仅容器网络） | 推理 worker 健康端点 |
-| postgres | 5432（仅容器网络） | M1-05 预留 |
-| redis | 6379（仅容器网络） | M1-05 预留 |
-| minio | 9000 / 9001 | 对象存储 API / 控制台（M1-05 预留） |
+| postgres | 5432（仅容器网络） | control/worker 共享业务库 |
+| redis | 6379（仅容器网络） | 跨进程事件总线（Redis Streams） |
+| minio | 9000 / 9001 | 对象存储 API / 控制台 |
 
 MediaMTX 的 Linux 二进制不在镜像内。需要时把 Linux 版 `mediamtx` 挂载到容器
 `/usr/local/bin/mediamtx`（在 PATH 上，且可执行）；也可让 control 复用宿主机上
@@ -64,9 +63,9 @@ MediaMTX 的 Linux 二进制不在镜像内。需要时把 Linux 版 `mediamtx` 
 
 ## 已知限制
 
-1. **单机单实例**：control 无多副本、无共享会话；worker 横向扩展依赖调度协议（未实现）。
-2. **状态仍在本机**：SQLite + 本地 HLS；control 容器重建必须保留 `fireguard-data` 卷。
-3. **worker readiness 恒 503**：编排系统不应把 worker 加入负载均衡，直到 M1-01 完成。
+1. **调度器状态在进程内**：control 多副本时各自维护分配表，暂不支持多 control 共享调度状态；S 档保持单 control。
+2. **媒体仍落本地卷**：HLS/结果目录在 `/data`，对象存储用于回传副本；control 容器重建必须保留 `fireguard-data` 卷。
+3. **worker 需显式共享数据库**：遗漏 `FIREGUARD_DATABASE_URL` 会让 worker 回退到自己的 SQLite，任务状态与控制面不一致。
 4. **无 TLS/反向代理**：生产部署应在前面加 Nginx/Traefik，并只暴露 443。
 5. **密钥管理**：`POSTGRES_PASSWORD` / `MINIO_ROOT_PASSWORD` 默认值是占位符，
    必须在 `.env` 或编排平台的 secret 中覆盖；不要提交真实凭据。
