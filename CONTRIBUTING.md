@@ -64,6 +64,39 @@ Run this whenever you touch fusion, tracking or the media pipeline:
 powershell -ExecutionPolicy Bypass -File scripts\test_rgbir_case.ps1 [-KeepData]
 ```
 
+### Integration tests (real PostgreSQL / Redis / S3 / FFmpeg)
+
+Tests marked `#[ignore]` need real services; CI runs them, locally they are skipped by default.
+Start the services (or point the variables at your own), then run:
+
+```bash
+docker run -d --name fg-pg -e POSTGRES_DB=fireguard -e POSTGRES_USER=fireguard \
+  -e POSTGRES_PASSWORD=fireguard -p 5432:5432 postgres:16
+docker run -d --name fg-redis -p 6379:6379 redis:7
+docker run -d --name fg-minio -p 9000:9000 \
+  -e MINIO_ROOT_USER=fireguard -e MINIO_ROOT_PASSWORD=fireguard123 \
+  minio/minio:latest server /data
+
+export FIREGUARD_TEST_PG_URL=postgresql://fireguard:fireguard@127.0.0.1:5432/fireguard
+export FIREGUARD_TEST_REDIS_URL=redis://127.0.0.1:6379/0
+export FIREGUARD_TEST_S3_ENDPOINT=http://127.0.0.1:9000
+export FIREGUARD_TEST_S3_ACCESS_KEY=fireguard
+export FIREGUARD_TEST_S3_SECRET_KEY=fireguard123
+export FIREGUARD_TEST_S3_BUCKET=fireguard
+
+cd rust
+cargo test -p fg-store --features postgres --test postgres -- --ignored
+cargo test -p fg-store --features postgres --test cross_form -- --ignored
+cargo test -p fg-app --features postgres --test database_target -- --ignored
+cargo test -p fg-infra --features postgres,redis-streams,object-store -- --ignored
+
+# FFmpeg capture tests need a short source clip
+ffmpeg -f lavfi -i testsrc=size=320x240:rate=10 -t 2 -c:v libx264 -pix_fmt yuv420p /tmp/fireguard-fire1.avi
+FIREGUARD_TEST_VIDEO=/tmp/fireguard-fire1.avi cargo test -p fg-media --test ffmpeg_capture -- --ignored
+```
+
+On Windows use `$env:NAME="..."` instead of `export`, and `%TEMP%` instead of `/tmp`.
+
 ## Coding conventions
 
 - **Comments are written in English** and explain *why* (concurrency and timing, protocol quirks, hardware limits, magic-number rationale, state-machine synchronisation). Do not restate what the code does.

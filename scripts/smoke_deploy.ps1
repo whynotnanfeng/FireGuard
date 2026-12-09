@@ -17,6 +17,8 @@ param(
     [string]$ComposeFile = "",
     # 可选覆盖文件（本地用 S3 替代品/Mock 时传入；CI 使用真实 MinIO 时留空）
     [string]$ComposeOverride = "",
+    # 单个就绪探测阶段（control / media-worker / inference-worker 各自）的最长等待秒数，
+    # 不是整个脚本上限；脚本总时长由调用方的 job 级 timeout 控制。
     [int]$TimeoutSec = 300,
     # 复用已有镜像，不重新构建
     [switch]$SkipBuild,
