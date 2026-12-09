@@ -164,8 +164,9 @@ fg-platformd — FireGuard 中心版 role 进程
 
 说明：
   control 角色启动完整内核与 Web 控制面；
-  worker 角色当前仅暴露 /health/live、/health/ready、/role，
-  调度协议（M1-01 端口注入）未接入，日志会明确打印 dispatcher not configured。
+  worker 角色提供 /health/live、/health/ready、/role，并在
+  FIREGUARD_DISPATCH_MODE=worker 且配置 FIREGUARD_DISPATCH_SECRET 后
+  接受 control 的 HMAC 签名任务派发（内部端点 /internal/tasks/*）。
 ";
 
 #[cfg(test)]
