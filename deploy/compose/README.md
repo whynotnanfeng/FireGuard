@@ -15,6 +15,12 @@
 > worker 已接入任务分发与健康就绪检查（角色依赖 + 分发配置），`/health/ready` 为 200
 > 才算可用。镜像**已内置** MediaMTX Linux 二进制与 ONNX Runtime（`libonnxruntime.so`，
 > 见 `deploy/Dockerfile` 的 `rtdeps` 阶段）；模型权重仍不入镜像，由控制面上传。
+>
+> **ONNX Runtime 固定 1.31.0**：与 `ort 2.0.0-rc.15` 的官方版本映射一致
+> （2.0 ships with ONNX Runtime 1.31），不要单独升级 `ONNXRUNTIME_VERSION`。
+> 2026-12-09 已用镜像内 `/app/lib/libonnxruntime.so.1.31.0` 验证：
+> `OrtGetApi(24)` 可用 → 加载 ONNX 模型 → `OrtRun` 输出 `[1,5,8400]`（真实推理通过）；
+> compose 三角色 `/health/ready` 均 200、worker 注册成功（`scripts/smoke_deploy.ps1` PASS）。
 
 ## 一键启动
 
@@ -95,8 +101,9 @@ MediaMTX 与 ONNX Runtime 已随镜像内置：`mediamtx` 安装到 `/usr/local/
    `FIREGUARD_DISPATCH_SECRET` 与 control 一致（compose 已通过锚点注入，默认值是占位符，
    生产必须覆盖）。
 8. 镜像构建阶段需要访问 GitHub Releases 下载 MediaMTX 与 ONNX Runtime
-   （`MEDIAMTX_VERSION` / `ONNXRUNTIME_VERSION` 构建参数可覆盖版本）；气隙环境需先
-   在内部镜像仓库缓存这两层，或改用挂载方式提供二进制。
+   （`MEDIAMTX_VERSION` / `ONNXRUNTIME_VERSION` 构建参数可覆盖版本，气隙环境可用
+   `MEDIAMTX_URL` / `ONNXRUNTIME_URL` 指向内部镜像）；ONNX Runtime 版本必须与
+   `ort` 的官方映射一致（当前 1.31.0），升级前必须重跑真实推理验证。
 
 ## 参考
 

@@ -15,7 +15,8 @@
 FROM debian:bookworm-slim AS rtdeps
 
 ARG MEDIAMTX_VERSION=1.18.1
-ARG ONNXRUNTIME_VERSION=1.32.0
+# 与 ort 2.0 的官方映射对齐（2.0 ships with ONNX Runtime 1.31）；改版本必须重跑推理验证。
+ARG ONNXRUNTIME_VERSION=1.31.0
 # 气隙/国内网络可传入镜像 URL（完整下载地址）；留空使用 GitHub Releases。
 ARG MEDIAMTX_URL=""
 ARG ONNXRUNTIME_URL=""
