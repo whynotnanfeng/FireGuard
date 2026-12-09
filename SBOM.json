@@ -3,9 +3,9 @@
     "dataLicense":  "CC0-1.0",
     "SPDXID":  "SPDXRef-DOCUMENT",
     "name":  "FireGuard-SBOM",
-    "documentNamespace":  "https://fireguard.local/spdx/938bba3a-6348-4349-aba5-bff22d5ec939",
+    "documentNamespace":  "https://fireguard.local/spdx/bc4e7140-58ee-4953-8450-69b9714f4985",
     "creationInfo":  {
-                         "created":  "2026-12-07T04:30:22Z",
+                         "created":  "2026-12-09T03:39:10Z",
                          "creators":  [
                                           "Tool: tools/license-scan/scan.ps1"
                                       ]
@@ -1727,9 +1727,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-allocator-api2-0.2.21",
+                         "SPDXID":  "SPDXRef-Package-rust-allocator-api2-0.2.22",
                          "name":  "allocator-api2",
-                         "versionInfo":  "0.2.21",
+                         "versionInfo":  "0.2.22",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -1738,9 +1738,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-android-system-properties-0.1.6",
+                         "SPDXID":  "SPDXRef-Package-rust-android-system-properties-0.1.7",
                          "name":  "android_system_properties",
-                         "versionInfo":  "0.1.6",
+                         "versionInfo":  "0.1.7",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -1749,9 +1749,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-anyhow-1.0.104",
+                         "SPDXID":  "SPDXRef-Package-rust-anyhow-1.0.105",
                          "name":  "anyhow",
-                         "versionInfo":  "1.0.104",
+                         "versionInfo":  "1.0.105",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -1771,9 +1771,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-async-compression-0.4.52",
+                         "SPDXID":  "SPDXRef-Package-rust-arc-swap-1.9.5",
+                         "name":  "arc-swap",
+                         "versionInfo":  "1.9.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-async-compression-0.4.54",
                          "name":  "async-compression",
-                         "versionInfo":  "0.4.52",
+                         "versionInfo":  "0.4.54",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -1826,6 +1837,204 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-credential-types-1.2.14",
+                         "name":  "aws-credential-types",
+                         "versionInfo":  "1.2.14",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-runtime-1.7.5",
+                         "name":  "aws-runtime",
+                         "versionInfo":  "1.7.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-sdk-s3-1.137.0",
+                         "name":  "aws-sdk-s3",
+                         "versionInfo":  "1.137.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-sigv4-1.4.5",
+                         "name":  "aws-sigv4",
+                         "versionInfo":  "1.4.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-async-1.2.14",
+                         "name":  "aws-smithy-async",
+                         "versionInfo":  "1.2.14",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-checksums-0.64.8",
+                         "name":  "aws-smithy-checksums",
+                         "versionInfo":  "0.64.8",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-eventstream-0.60.21",
+                         "name":  "aws-smithy-eventstream",
+                         "versionInfo":  "0.60.21",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-http-0.63.6",
+                         "name":  "aws-smithy-http",
+                         "versionInfo":  "0.63.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-http-client-1.1.13",
+                         "name":  "aws-smithy-http-client",
+                         "versionInfo":  "1.1.13",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-json-0.62.7",
+                         "name":  "aws-smithy-json",
+                         "versionInfo":  "0.62.7",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-observability-0.2.6",
+                         "name":  "aws-smithy-observability",
+                         "versionInfo":  "0.2.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-runtime-1.11.3",
+                         "name":  "aws-smithy-runtime",
+                         "versionInfo":  "1.11.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-runtime-api-1.12.3",
+                         "name":  "aws-smithy-runtime-api",
+                         "versionInfo":  "1.12.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-runtime-api-macros-1.0.0",
+                         "name":  "aws-smithy-runtime-api-macros",
+                         "versionInfo":  "1.0.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-schema-0.1.0",
+                         "name":  "aws-smithy-schema",
+                         "versionInfo":  "0.1.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-types-1.5.0",
+                         "name":  "aws-smithy-types",
+                         "versionInfo":  "1.5.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-smithy-xml-0.60.15",
+                         "name":  "aws-smithy-xml",
+                         "versionInfo":  "0.60.15",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-aws-types-1.3.16",
+                         "name":  "aws-types",
+                         "versionInfo":  "1.3.16",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0",
+                         "licenseDeclared":  "Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-axum-0.8.9",
                          "name":  "axum",
                          "versionInfo":  "0.8.9",
@@ -1870,6 +2079,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-base64ct-1.8.3",
+                         "name":  "base64ct",
+                         "versionInfo":  "1.8.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-base64-simd-0.8.0",
+                         "name":  "base64-simd",
+                         "versionInfo":  "0.8.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-bcrypt-0.17.1",
                          "name":  "bcrypt",
                          "versionInfo":  "0.17.1",
@@ -1903,6 +2134,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-block-buffer-0.12.2",
+                         "name":  "block-buffer",
+                         "versionInfo":  "0.12.2",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-blowfish-0.9.1",
                          "name":  "blowfish",
                          "versionInfo":  "0.9.1",
@@ -1914,9 +2156,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-bumpalo-3.20.3",
+                         "SPDXID":  "SPDXRef-Package-rust-bumpalo-3.20.4",
                          "name":  "bumpalo",
-                         "versionInfo":  "3.20.3",
+                         "versionInfo":  "3.20.4",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -1936,9 +2178,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-byteorder-1.5.0",
+                         "SPDXID":  "SPDXRef-Package-rust-byteorder-1.5.1",
                          "name":  "byteorder",
-                         "versionInfo":  "1.5.0",
+                         "versionInfo":  "1.5.1",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Unlicense OR MIT",
@@ -1958,13 +2200,24 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-bytes-1.12.1",
+                         "SPDXID":  "SPDXRef-Package-rust-bytes-1.12.2",
                          "name":  "bytes",
-                         "versionInfo":  "1.12.1",
+                         "versionInfo":  "1.12.2",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
                          "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-bytes-utils-0.1.4",
+                         "name":  "bytes-utils",
+                         "versionInfo":  "0.1.4",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0/MIT",
+                         "licenseDeclared":  "Apache-2.0/MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2013,9 +2266,31 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-compression-codecs-0.4.47",
+                         "SPDXID":  "SPDXRef-Package-rust-cmov-0.5.4",
+                         "name":  "cmov",
+                         "versionInfo":  "0.5.4",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-combine-4.6.9",
+                         "name":  "combine",
+                         "versionInfo":  "4.6.9",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-compression-codecs-0.4.49",
                          "name":  "compression-codecs",
-                         "versionInfo":  "0.4.47",
+                         "versionInfo":  "0.4.49",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2031,6 +2306,28 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-const-oid-0.10.3",
+                         "name":  "const-oid",
+                         "versionInfo":  "0.10.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-const-oid-0.9.6",
+                         "name":  "const-oid",
+                         "versionInfo":  "0.9.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2079,6 +2376,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-cpufeatures-0.3.1",
+                         "name":  "cpufeatures",
+                         "versionInfo":  "0.3.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-crc-3.4.0",
                          "name":  "crc",
                          "versionInfo":  "3.4.0",
@@ -2090,9 +2398,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-crc32fast-1.5.5",
+                         "SPDXID":  "SPDXRef-Package-rust-crc32fast-1.5.6",
                          "name":  "crc32fast",
-                         "versionInfo":  "1.5.5",
+                         "versionInfo":  "1.5.6",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2104,6 +2412,17 @@
                          "SPDXID":  "SPDXRef-Package-rust-crc-catalog-2.5.0",
                          "name":  "crc-catalog",
                          "versionInfo":  "2.5.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-crc-fast-1.10.0",
+                         "name":  "crc-fast",
+                         "versionInfo":  "1.10.0",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2178,6 +2497,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-crypto-common-0.2.2",
+                         "name":  "crypto-common",
+                         "versionInfo":  "0.2.2",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-ctutils-0.4.9",
+                         "name":  "ctutils",
+                         "versionInfo":  "0.4.9",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-data-encoding-2.11.1",
                          "name":  "data-encoding",
                          "versionInfo":  "2.11.1",
@@ -2185,6 +2526,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
                          "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-der-0.7.10",
+                         "name":  "der",
+                         "versionInfo":  "0.7.10",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2222,6 +2574,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-digest-0.11.3",
+                         "name":  "digest",
+                         "versionInfo":  "0.11.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-displaydoc-0.2.7",
                          "name":  "displaydoc",
                          "versionInfo":  "0.2.7",
@@ -2240,6 +2603,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
                          "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-dyn-clone-1.0.20",
+                         "name":  "dyn-clone",
+                         "versionInfo":  "1.0.20",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2277,9 +2651,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-errno-0.3.14",
+                         "SPDXID":  "SPDXRef-Package-rust-errno-0.3.15",
                          "name":  "errno",
-                         "versionInfo":  "0.3.14",
+                         "versionInfo":  "0.3.15",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-etcetera-0.8.0",
+                         "name":  "etcetera",
+                         "versionInfo":  "0.8.0",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2321,9 +2706,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-find-msvc-tools-0.1.15",
+                         "SPDXID":  "SPDXRef-Package-rust-find-msvc-tools-0.1.17",
                          "name":  "find-msvc-tools",
-                         "versionInfo":  "0.1.15",
+                         "versionInfo":  "0.1.17",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2376,6 +2761,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-foldhash-0.2.0",
+                         "name":  "foldhash",
+                         "versionInfo":  "0.2.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Zlib",
+                         "licenseDeclared":  "Zlib",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-foreign-types-0.3.2",
                          "name":  "foreign-types",
                          "versionInfo":  "0.3.2",
@@ -2398,9 +2794,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-form-urlencoded-1.2.2",
+                         "SPDXID":  "SPDXRef-Package-rust-form-urlencoded-1.2.3",
                          "name":  "form_urlencoded",
-                         "versionInfo":  "1.2.2",
+                         "versionInfo":  "1.2.3",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2541,9 +2937,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-getrandom-0.4.3",
+                         "SPDXID":  "SPDXRef-Package-rust-getrandom-0.4.4",
                          "name":  "getrandom",
-                         "versionInfo":  "0.4.3",
+                         "versionInfo":  "0.4.4",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2552,9 +2948,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-h2-0.4.20",
+                         "SPDXID":  "SPDXRef-Package-rust-h2-0.3.27",
                          "name":  "h2",
-                         "versionInfo":  "0.4.20",
+                         "versionInfo":  "0.3.27",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-h2-0.4.21",
+                         "name":  "h2",
+                         "versionInfo":  "0.4.21",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
@@ -2574,9 +2981,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-hashbrown-0.17.1",
+                         "SPDXID":  "SPDXRef-Package-rust-hashbrown-0.16.1",
                          "name":  "hashbrown",
-                         "versionInfo":  "0.17.1",
+                         "versionInfo":  "0.16.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-hashbrown-0.17.2",
+                         "name":  "hashbrown",
+                         "versionInfo":  "0.17.2",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2618,6 +3036,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-hkdf-0.12.4",
+                         "name":  "hkdf",
+                         "versionInfo":  "0.12.4",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-hmac-0.12.1",
                          "name":  "hmac",
                          "versionInfo":  "0.12.1",
@@ -2629,9 +3058,42 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-http-1.5.0",
+                         "SPDXID":  "SPDXRef-Package-rust-hmac-0.13.0",
+                         "name":  "hmac",
+                         "versionInfo":  "0.13.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-home-0.5.12",
+                         "name":  "home",
+                         "versionInfo":  "0.5.12",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-http-0.2.12",
                          "name":  "http",
-                         "versionInfo":  "1.5.0",
+                         "versionInfo":  "0.2.12",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-http-1.6.0",
+                         "name":  "http",
+                         "versionInfo":  "1.6.0",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2647,6 +3109,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-http-body-0.4.6",
+                         "name":  "http-body",
+                         "versionInfo":  "0.4.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2695,13 +3168,46 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-hyper-1.12.0",
+                         "SPDXID":  "SPDXRef-Package-rust-hybrid-array-0.4.15",
+                         "name":  "hybrid-array",
+                         "versionInfo":  "0.4.15",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-hyper-0.14.32",
                          "name":  "hyper",
-                         "versionInfo":  "1.12.0",
+                         "versionInfo":  "0.14.32",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
                          "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-hyper-1.13.1",
+                         "name":  "hyper",
+                         "versionInfo":  "1.13.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-hyper-rustls-0.24.2",
+                         "name":  "hyper-rustls",
+                         "versionInfo":  "0.24.2",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR ISC OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR ISC OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2871,9 +3377,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-image-webp-0.2.4",
+                         "SPDXID":  "SPDXRef-Package-rust-image-webp-0.2.5",
                          "name":  "image-webp",
-                         "versionInfo":  "0.2.4",
+                         "versionInfo":  "0.2.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2904,9 +3410,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-ipnet-2.12.2",
+                         "SPDXID":  "SPDXRef-Package-rust-ipnet-2.12.3",
                          "name":  "ipnet",
-                         "versionInfo":  "2.12.2",
+                         "versionInfo":  "2.12.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-itertools-0.13.0",
+                         "name":  "itertools",
+                         "versionInfo":  "0.13.0",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -2922,6 +3439,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-jsonwebtoken-9.3.1",
+                         "name":  "jsonwebtoken",
+                         "versionInfo":  "9.3.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -2959,13 +3487,35 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-libloading-0.9.0",
+                         "SPDXID":  "SPDXRef-Package-rust-libloading-0.9.1",
                          "name":  "libloading",
-                         "versionInfo":  "0.9.0",
+                         "versionInfo":  "0.9.1",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "ISC",
                          "licenseDeclared":  "ISC",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-libm-0.2.16",
+                         "name":  "libm",
+                         "versionInfo":  "0.2.16",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-libredox-0.1.25",
+                         "name":  "libredox",
+                         "versionInfo":  "0.1.25",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -3025,6 +3575,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-lru-0.16.4",
+                         "name":  "lru",
+                         "versionInfo":  "0.16.4",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-matchers-0.2.0",
                          "name":  "matchers",
                          "versionInfo":  "0.2.0",
@@ -3058,9 +3619,31 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-memchr-2.8.3",
+                         "SPDXID":  "SPDXRef-Package-rust-md-5-0.10.6",
+                         "name":  "md-5",
+                         "versionInfo":  "0.10.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-md-5-0.11.0",
+                         "name":  "md-5",
+                         "versionInfo":  "0.11.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-memchr-2.8.4",
                          "name":  "memchr",
-                         "versionInfo":  "2.8.3",
+                         "versionInfo":  "2.8.4",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Unlicense OR MIT",
@@ -3113,9 +3696,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-mio-1.2.4",
+                         "SPDXID":  "SPDXRef-Package-rust-mio-1.2.5",
                          "name":  "mio",
-                         "versionInfo":  "1.2.4",
+                         "versionInfo":  "1.2.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
@@ -3190,6 +3773,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-num-bigint-0.4.8",
+                         "name":  "num-bigint",
+                         "versionInfo":  "0.4.8",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-num-bigint-dig-0.8.6",
+                         "name":  "num-bigint-dig",
+                         "versionInfo":  "0.8.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT/Apache-2.0",
+                         "licenseDeclared":  "MIT/Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-num-complex-0.4.6",
                          "name":  "num-complex",
                          "versionInfo":  "0.4.6",
@@ -3215,6 +3820,17 @@
                          "SPDXID":  "SPDXRef-Package-rust-num-integer-0.1.47",
                          "name":  "num-integer",
                          "versionInfo":  "0.1.47",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-num-iter-0.1.46",
+                         "name":  "num-iter",
+                         "versionInfo":  "0.1.46",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3311,6 +3927,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-outref-0.5.2",
+                         "name":  "outref",
+                         "versionInfo":  "0.5.2",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-parking-2.2.1",
                          "name":  "parking",
                          "versionInfo":  "2.2.1",
@@ -3344,6 +3971,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-pem-3.0.6",
+                         "name":  "pem",
+                         "versionInfo":  "3.0.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-pem-rfc7468-0.7.0",
+                         "name":  "pem-rfc7468",
+                         "versionInfo":  "0.7.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-percent-encoding-2.3.2",
                          "name":  "percent-encoding",
                          "versionInfo":  "2.3.2",
@@ -3355,9 +4004,42 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-pin-project-lite-0.2.17",
+                         "SPDXID":  "SPDXRef-Package-rust-pin-project-lite-0.2.19",
                          "name":  "pin-project-lite",
-                         "versionInfo":  "0.2.17",
+                         "versionInfo":  "0.2.19",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-pin-utils-0.1.1",
+                         "name":  "pin-utils",
+                         "versionInfo":  "0.1.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-pkcs1-0.7.5",
+                         "name":  "pkcs1",
+                         "versionInfo":  "0.7.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-pkcs8-0.10.2",
+                         "name":  "pkcs8",
+                         "versionInfo":  "0.10.2",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Apache-2.0 OR MIT",
@@ -3373,6 +4055,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-plain-0.2.3",
+                         "name":  "plain",
+                         "versionInfo":  "0.2.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT/Apache-2.0",
+                         "licenseDeclared":  "MIT/Apache-2.0",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -3586,9 +4279,31 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-redis-0.27.6",
+                         "name":  "redis",
+                         "versionInfo":  "0.27.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "BSD-3-Clause",
+                         "licenseDeclared":  "BSD-3-Clause",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-redox-syscall-0.5.18",
                          "name":  "redox_syscall",
                          "versionInfo":  "0.5.18",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-redox-syscall-0.9.5",
+                         "name":  "redox_syscall",
+                         "versionInfo":  "0.9.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
@@ -3608,9 +4323,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-r-efi-6.0.0",
+                         "SPDXID":  "SPDXRef-Package-rust-r-efi-7.2.0",
                          "name":  "r-efi",
-                         "versionInfo":  "6.0.0",
+                         "versionInfo":  "7.2.0",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
@@ -3619,9 +4334,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-regex-automata-0.4.18",
+                         "SPDXID":  "SPDXRef-Package-rust-regex-automata-0.4.19",
                          "name":  "regex-automata",
-                         "versionInfo":  "0.4.18",
+                         "versionInfo":  "0.4.19",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3630,9 +4345,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-regex-syntax-0.8.11",
+                         "SPDXID":  "SPDXRef-Package-rust-regex-lite-0.1.9",
+                         "name":  "regex-lite",
+                         "versionInfo":  "0.1.9",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-regex-syntax-0.8.12",
                          "name":  "regex-syntax",
-                         "versionInfo":  "0.8.11",
+                         "versionInfo":  "0.8.12",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3663,6 +4389,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-rsa-0.9.10",
+                         "name":  "rsa",
+                         "versionInfo":  "0.9.10",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-rustc-version-0.4.1",
+                         "name":  "rustc_version",
+                         "versionInfo":  "0.4.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-rustix-1.1.6",
                          "name":  "rustix",
                          "versionInfo":  "1.1.6",
@@ -3674,9 +4422,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-rustls-0.23.46",
+                         "SPDXID":  "SPDXRef-Package-rust-rustls-0.21.12",
                          "name":  "rustls",
-                         "versionInfo":  "0.23.46",
+                         "versionInfo":  "0.21.12",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Apache-2.0 OR ISC OR MIT",
@@ -3685,9 +4433,31 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-rustls-pki-types-1.15.1",
+                         "SPDXID":  "SPDXRef-Package-rust-rustls-0.23.48",
+                         "name":  "rustls",
+                         "versionInfo":  "0.23.48",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR ISC OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR ISC OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-rustls-native-certs-0.8.5",
+                         "name":  "rustls-native-certs",
+                         "versionInfo":  "0.8.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR ISC OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR ISC OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-rustls-pki-types-1.16.0",
                          "name":  "rustls-pki-types",
-                         "versionInfo":  "1.15.1",
+                         "versionInfo":  "1.16.0",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3696,9 +4466,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-rustls-webpki-0.103.16",
+                         "SPDXID":  "SPDXRef-Package-rust-rustls-webpki-0.101.7",
                          "name":  "rustls-webpki",
-                         "versionInfo":  "0.103.16",
+                         "versionInfo":  "0.101.7",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "ISC",
+                         "licenseDeclared":  "ISC",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-rustls-webpki-0.103.17",
+                         "name":  "rustls-webpki",
+                         "versionInfo":  "0.103.17",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "ISC",
@@ -3740,6 +4521,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-schemars-0.8.22",
+                         "name":  "schemars",
+                         "versionInfo":  "0.8.22",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-schemars-derive-0.8.22",
+                         "name":  "schemars_derive",
+                         "versionInfo":  "0.8.22",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-scopeguard-1.2.0",
                          "name":  "scopeguard",
                          "versionInfo":  "1.2.0",
@@ -3747,6 +4550,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-sct-0.7.1",
+                         "name":  "sct",
+                         "versionInfo":  "0.7.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR ISC OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR ISC OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -3765,6 +4579,17 @@
                          "SPDXID":  "SPDXRef-Package-rust-security-framework-sys-2.17.0",
                          "name":  "security-framework-sys",
                          "versionInfo":  "2.17.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-semver-1.0.28",
+                         "name":  "semver",
+                         "versionInfo":  "1.0.28",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3806,9 +4631,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-serde-json-1.0.154",
+                         "SPDXID":  "SPDXRef-Package-rust-serde-derive-internals-0.29.1",
+                         "name":  "serde_derive_internals",
+                         "versionInfo":  "0.29.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-serde-json-1.0.157",
                          "name":  "serde_json",
-                         "versionInfo":  "1.0.154",
+                         "versionInfo":  "1.0.157",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3850,9 +4686,42 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-sha1-0.11.0",
+                         "name":  "sha1",
+                         "versionInfo":  "0.11.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-sha1-smol-1.0.1",
+                         "name":  "sha1_smol",
+                         "versionInfo":  "1.0.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "BSD-3-Clause",
+                         "licenseDeclared":  "BSD-3-Clause",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-sha2-0.10.9",
                          "name":  "sha2",
                          "versionInfo":  "0.10.9",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-sha2-0.11.3",
+                         "name":  "sha2",
+                         "versionInfo":  "0.11.3",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3883,13 +4752,24 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-signal-hook-registry-1.4.8",
+                         "SPDXID":  "SPDXRef-Package-rust-signal-hook-registry-1.4.9",
                          "name":  "signal-hook-registry",
-                         "versionInfo":  "1.4.8",
+                         "versionInfo":  "1.4.9",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-signature-2.2.0",
+                         "name":  "signature",
+                         "versionInfo":  "2.2.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -3916,6 +4796,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-simple-asn1-0.6.4",
+                         "name":  "simple_asn1",
+                         "versionInfo":  "0.6.4",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "ISC",
+                         "licenseDeclared":  "ISC",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-slab-0.4.12",
                          "name":  "slab",
                          "versionInfo":  "0.4.12",
@@ -3927,9 +4818,20 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-smallvec-1.16.5",
+                         "SPDXID":  "SPDXRef-Package-rust-smallvec-1.16.6",
                          "name":  "smallvec",
-                         "versionInfo":  "1.16.5",
+                         "versionInfo":  "1.16.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-socket2-0.5.10",
+                         "name":  "socket2",
+                         "versionInfo":  "0.5.10",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -3949,6 +4851,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-spin-0.10.1",
+                         "name":  "spin",
+                         "versionInfo":  "0.10.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-spin-0.9.9",
                          "name":  "spin",
                          "versionInfo":  "0.9.9",
@@ -3956,6 +4869,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
                          "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-spki-0.7.3",
+                         "name":  "spki",
+                         "versionInfo":  "0.7.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -4004,6 +4928,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-sqlx-mysql-0.8.6",
+                         "name":  "sqlx-mysql",
+                         "versionInfo":  "0.8.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-sqlx-postgres-0.8.6",
+                         "name":  "sqlx-postgres",
+                         "versionInfo":  "0.8.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-sqlx-sqlite-0.8.6",
                          "name":  "sqlx-sqlite",
                          "versionInfo":  "0.8.6",
@@ -4022,6 +4968,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
                          "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-stringprep-0.1.5",
+                         "name":  "stringprep",
+                         "versionInfo":  "0.1.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT/Apache-2.0",
+                         "licenseDeclared":  "MIT/Apache-2.0",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -4070,9 +5027,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-sync-wrapper-1.0.2",
+                         "SPDXID":  "SPDXRef-Package-rust-sync-wrapper-1.0.3",
                          "name":  "sync_wrapper",
-                         "versionInfo":  "1.0.2",
+                         "versionInfo":  "1.0.3",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Apache-2.0",
@@ -4180,6 +5137,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-tinyvec-1.13.3",
+                         "name":  "tinyvec",
+                         "versionInfo":  "1.13.3",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Zlib OR Apache-2.0 OR MIT",
+                         "licenseDeclared":  "Zlib OR Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-tokio-1.54.1",
                          "name":  "tokio",
                          "versionInfo":  "1.54.1",
@@ -4209,6 +5177,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT",
                          "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-tokio-rustls-0.24.1",
+                         "name":  "tokio-rustls",
+                         "versionInfo":  "0.24.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT/Apache-2.0",
+                         "licenseDeclared":  "MIT/Apache-2.0",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -4356,6 +5335,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-tracing-serde-0.2.0",
+                         "name":  "tracing-serde",
+                         "versionInfo":  "0.2.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-tracing-subscriber-0.3.23",
                          "name":  "tracing-subscriber",
                          "versionInfo":  "0.3.23",
@@ -4411,9 +5401,42 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-unicode-bidi-0.3.18",
+                         "name":  "unicode-bidi",
+                         "versionInfo":  "0.3.18",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-unicode-ident-1.0.27",
                          "name":  "unicode-ident",
                          "versionInfo":  "1.0.27",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "(MIT OR Apache-2.0) AND Unicode-3.0",
+                         "licenseDeclared":  "(MIT OR Apache-2.0) AND Unicode-3.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-unicode-normalization-0.1.26",
+                         "name":  "unicode-normalization",
+                         "versionInfo":  "0.1.26",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "(MIT OR Apache-2.0) AND Unicode-3.0",
+                         "licenseDeclared":  "(MIT OR Apache-2.0) AND Unicode-3.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-unicode-properties-0.1.5",
+                         "name":  "unicode-properties",
+                         "versionInfo":  "0.1.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "(MIT OR Apache-2.0) AND Unicode-3.0",
@@ -4433,9 +5456,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-url-2.5.8",
+                         "SPDXID":  "SPDXRef-Package-rust-url-2.5.9",
                          "name":  "url",
-                         "versionInfo":  "2.5.8",
+                         "versionInfo":  "2.5.9",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -4466,9 +5489,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-uuid-1.29.2",
+                         "SPDXID":  "SPDXRef-Package-rust-uuid-1.29.3",
                          "name":  "uuid",
-                         "versionInfo":  "1.29.2",
+                         "versionInfo":  "1.29.3",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Apache-2.0 OR MIT",
@@ -4510,6 +5533,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-vsimd-0.8.0",
+                         "name":  "vsimd",
+                         "versionInfo":  "0.8.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT",
+                         "licenseDeclared":  "MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-want-0.3.2",
                          "name":  "want",
                          "versionInfo":  "0.3.2",
@@ -4539,6 +5573,17 @@
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
                          "licenseDeclared":  "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-wasite-0.1.0",
+                         "name":  "wasite",
+                         "versionInfo":  "0.1.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR BSL-1.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR BSL-1.0 OR MIT",
                          "supplier":  "NOASSERTION",
                          "ecosystem":  "rust"
                      },
@@ -4609,6 +5654,28 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-whoami-1.6.1",
+                         "name":  "whoami",
+                         "versionInfo":  "1.6.1",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "Apache-2.0 OR BSL-1.0 OR MIT",
+                         "licenseDeclared":  "Apache-2.0 OR BSL-1.0 OR MIT",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-aarch64-gnullvm-0.48.5",
+                         "name":  "windows_aarch64_gnullvm",
+                         "versionInfo":  "0.48.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-windows-aarch64-gnullvm-0.52.6",
                          "name":  "windows_aarch64_gnullvm",
                          "versionInfo":  "0.52.6",
@@ -4620,9 +5687,31 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-aarch64-msvc-0.48.5",
+                         "name":  "windows_aarch64_msvc",
+                         "versionInfo":  "0.48.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-windows-aarch64-msvc-0.52.6",
                          "name":  "windows_aarch64_msvc",
                          "versionInfo":  "0.52.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-i686-gnu-0.48.5",
+                         "name":  "windows_i686_gnu",
+                         "versionInfo":  "0.48.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -4653,9 +5742,31 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-i686-msvc-0.48.5",
+                         "name":  "windows_i686_msvc",
+                         "versionInfo":  "0.48.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-windows-i686-msvc-0.52.6",
                          "name":  "windows_i686_msvc",
                          "versionInfo":  "0.52.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-x86-64-gnu-0.48.5",
+                         "name":  "windows_x86_64_gnu",
+                         "versionInfo":  "0.48.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -4675,9 +5786,31 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-x86-64-gnullvm-0.48.5",
+                         "name":  "windows_x86_64_gnullvm",
+                         "versionInfo":  "0.48.5",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-windows-x86-64-gnullvm-0.52.6",
                          "name":  "windows_x86_64_gnullvm",
                          "versionInfo":  "0.52.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-x86-64-msvc-0.48.5",
+                         "name":  "windows_x86_64_msvc",
+                         "versionInfo":  "0.48.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -4763,6 +5896,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-sys-0.48.0",
+                         "name":  "windows-sys",
+                         "versionInfo":  "0.48.0",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-windows-sys-0.52.0",
                          "name":  "windows-sys",
                          "versionInfo":  "0.52.0",
@@ -4777,6 +5921,17 @@
                          "SPDXID":  "SPDXRef-Package-rust-windows-sys-0.61.2",
                          "name":  "windows-sys",
                          "versionInfo":  "0.61.2",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT OR Apache-2.0",
+                         "licenseDeclared":  "MIT OR Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
+                         "SPDXID":  "SPDXRef-Package-rust-windows-targets-0.48.5",
+                         "name":  "windows-targets",
+                         "versionInfo":  "0.48.5",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0",
@@ -4818,6 +5973,17 @@
                          "ecosystem":  "rust"
                      },
                      {
+                         "SPDXID":  "SPDXRef-Package-rust-xmlparser-0.13.6",
+                         "name":  "xmlparser",
+                         "versionInfo":  "0.13.6",
+                         "downloadLocation":  "NOASSERTION",
+                         "filesAnalyzed":  false,
+                         "licenseConcluded":  "MIT/Apache-2.0",
+                         "licenseDeclared":  "MIT/Apache-2.0",
+                         "supplier":  "NOASSERTION",
+                         "ecosystem":  "rust"
+                     },
+                     {
                          "SPDXID":  "SPDXRef-Package-rust-yoke-0.8.4",
                          "name":  "yoke",
                          "versionInfo":  "0.8.4",
@@ -4840,9 +6006,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-zerocopy-0.8.63",
+                         "SPDXID":  "SPDXRef-Package-rust-zerocopy-0.8.66",
                          "name":  "zerocopy",
-                         "versionInfo":  "0.8.63",
+                         "versionInfo":  "0.8.66",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "BSD-2-Clause OR Apache-2.0 OR MIT",
@@ -4851,9 +6017,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-zerocopy-derive-0.8.63",
+                         "SPDXID":  "SPDXRef-Package-rust-zerocopy-derive-0.8.66",
                          "name":  "zerocopy-derive",
-                         "versionInfo":  "0.8.63",
+                         "versionInfo":  "0.8.66",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "BSD-2-Clause OR Apache-2.0 OR MIT",
@@ -4884,9 +6050,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-zeroize-1.9.1",
+                         "SPDXID":  "SPDXRef-Package-rust-zeroize-1.9.2",
                          "name":  "zeroize",
-                         "versionInfo":  "1.9.1",
+                         "versionInfo":  "1.9.2",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Apache-2.0 OR MIT",
@@ -4939,9 +6105,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-zlib-rs-0.6.8",
+                         "SPDXID":  "SPDXRef-Package-rust-zlib-rs-0.6.9",
                          "name":  "zlib-rs",
-                         "versionInfo":  "0.6.8",
+                         "versionInfo":  "0.6.9",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "Zlib",
@@ -4972,9 +6138,9 @@
                          "ecosystem":  "rust"
                      },
                      {
-                         "SPDXID":  "SPDXRef-Package-rust-zune-core-0.5.3",
+                         "SPDXID":  "SPDXRef-Package-rust-zune-core-0.5.4",
                          "name":  "zune-core",
-                         "versionInfo":  "0.5.3",
+                         "versionInfo":  "0.5.4",
                          "downloadLocation":  "NOASSERTION",
                          "filesAnalyzed":  false,
                          "licenseConcluded":  "MIT OR Apache-2.0 OR Zlib",
@@ -5778,17 +6944,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-allocator-api2-0.2.21"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-allocator-api2-0.2.22"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-android-system-properties-0.1.6"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-android-system-properties-0.1.7"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-anyhow-1.0.104"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-anyhow-1.0.105"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5798,7 +6964,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-async-compression-0.4.52"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-arc-swap-1.9.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-async-compression-0.4.54"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5823,6 +6994,96 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-credential-types-1.2.14"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-runtime-1.7.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-sdk-s3-1.137.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-sigv4-1.4.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-async-1.2.14"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-checksums-0.64.8"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-eventstream-0.60.21"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-http-0.63.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-http-client-1.1.13"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-json-0.62.7"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-observability-0.2.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-runtime-1.11.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-runtime-api-1.12.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-runtime-api-macros-1.0.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-schema-0.1.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-types-1.5.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-smithy-xml-0.60.15"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-aws-types-1.3.16"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-axum-0.8.9"
                           },
                           {
@@ -5843,6 +7104,16 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-base64ct-1.8.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-base64-simd-0.8.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-bcrypt-0.17.1"
                           },
                           {
@@ -5858,12 +7129,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-block-buffer-0.12.2"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-blowfish-0.9.1"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-bumpalo-3.20.3"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-bumpalo-3.20.4"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5873,7 +7149,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-byteorder-1.5.0"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-byteorder-1.5.1"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5883,7 +7159,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-bytes-1.12.1"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-bytes-1.12.2"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-bytes-utils-0.1.4"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5908,12 +7189,32 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-compression-codecs-0.4.47"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-cmov-0.5.4"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-combine-4.6.9"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-compression-codecs-0.4.49"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-compression-core-0.4.34"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-const-oid-0.10.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-const-oid-0.9.6"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5938,17 +7239,27 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-cpufeatures-0.3.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-crc-3.4.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-crc32fast-1.5.5"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-crc32fast-1.5.6"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-crc-catalog-2.5.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-crc-fast-1.10.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -5983,7 +7294,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-crypto-common-0.2.2"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-ctutils-0.4.9"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-data-encoding-2.11.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-der-0.7.10"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6003,12 +7329,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-digest-0.11.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-displaydoc-0.2.7"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-dotenvy-0.15.7"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-dyn-clone-1.0.20"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6028,7 +7364,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-errno-0.3.14"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-errno-0.3.15"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-etcetera-0.8.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6048,7 +7389,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-find-msvc-tools-0.1.15"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-find-msvc-tools-0.1.17"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6073,6 +7414,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-foldhash-0.2.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-foreign-types-0.3.2"
                           },
                           {
@@ -6083,7 +7429,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-form-urlencoded-1.2.2"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-form-urlencoded-1.2.3"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6148,12 +7494,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-getrandom-0.4.3"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-getrandom-0.4.4"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-h2-0.4.20"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-h2-0.3.27"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-h2-0.4.21"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6163,7 +7514,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-hashbrown-0.17.1"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hashbrown-0.16.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hashbrown-0.17.2"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6183,17 +7539,42 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hkdf-0.12.4"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-hmac-0.12.1"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-http-1.5.0"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hmac-0.13.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-home-0.5.12"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-http-0.2.12"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-http-1.6.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-httparse-1.10.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-http-body-0.4.6"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6218,7 +7599,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-hyper-1.12.0"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hybrid-array-0.4.15"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hyper-0.14.32"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hyper-1.13.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-hyper-rustls-0.24.2"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6298,7 +7694,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-image-webp-0.2.4"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-image-webp-0.2.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6313,12 +7709,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-ipnet-2.12.2"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-ipnet-2.12.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-itertools-0.13.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-itoa-1.0.19"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-jsonwebtoken-9.3.1"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6338,7 +7744,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-libloading-0.9.0"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-libloading-0.9.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-libm-0.2.16"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-libredox-0.1.25"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6368,6 +7784,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-lru-0.16.4"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-matchers-0.2.0"
                           },
                           {
@@ -6383,7 +7804,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-memchr-2.8.3"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-md-5-0.10.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-md-5-0.11.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-memchr-2.8.4"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6408,7 +7839,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-mio-1.2.4"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-mio-1.2.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6443,6 +7874,16 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-num-bigint-0.4.8"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-num-bigint-dig-0.8.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-num-complex-0.4.6"
                           },
                           {
@@ -6454,6 +7895,11 @@
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-num-integer-0.1.47"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-num-iter-0.1.46"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6498,6 +7944,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-outref-0.5.2"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-parking-2.2.1"
                           },
                           {
@@ -6513,17 +7964,47 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-pem-3.0.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-pem-rfc7468-0.7.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-percent-encoding-2.3.2"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-pin-project-lite-0.2.17"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-pin-project-lite-0.2.19"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-pin-utils-0.1.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-pkcs1-0.7.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-pkcs8-0.10.2"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-pkg-config-0.3.34"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-plain-0.2.3"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6623,7 +8104,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-redis-0.27.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-redox-syscall-0.5.18"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-redox-syscall-0.9.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6633,17 +8124,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-r-efi-6.0.0"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-r-efi-7.2.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-regex-automata-0.4.18"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-regex-automata-0.4.19"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-regex-syntax-0.8.11"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-regex-lite-0.1.9"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-regex-syntax-0.8.12"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6658,22 +8154,47 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rsa-0.9.10"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustc-version-0.4.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-rustix-1.1.6"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-0.23.46"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-0.21.12"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-pki-types-1.15.1"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-0.23.48"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-webpki-0.103.16"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-native-certs-0.8.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-pki-types-1.16.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-webpki-0.101.7"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-rustls-webpki-0.103.17"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6693,7 +8214,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-schemars-0.8.22"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-schemars-derive-0.8.22"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-scopeguard-1.2.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sct-0.7.1"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6704,6 +8240,11 @@
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-security-framework-sys-2.17.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-semver-1.0.28"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6723,7 +8264,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-serde-json-1.0.154"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-serde-derive-internals-0.29.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-serde-json-1.0.157"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6743,7 +8289,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sha1-0.11.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sha1-smol-1.0.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-sha2-0.10.9"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sha2-0.11.3"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6758,7 +8319,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-signal-hook-registry-1.4.8"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-signal-hook-registry-1.4.9"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-signature-2.2.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6773,12 +8339,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-simple-asn1-0.6.4"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-slab-0.4.12"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-smallvec-1.16.5"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-smallvec-1.16.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-socket2-0.5.10"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6788,7 +8364,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-spin-0.10.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-spin-0.9.9"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-spki-0.7.3"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6813,12 +8399,27 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sqlx-mysql-0.8.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sqlx-postgres-0.8.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-sqlx-sqlite-0.8.6"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-stable-deref-trait-1.2.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-stringprep-0.1.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6843,7 +8444,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-sync-wrapper-1.0.2"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-sync-wrapper-1.0.3"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6893,6 +8494,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-tinyvec-1.13.3"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-tokio-1.54.1"
                           },
                           {
@@ -6904,6 +8510,11 @@
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-tokio-native-tls-0.3.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-tokio-rustls-0.24.1"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -6973,6 +8584,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-tracing-serde-0.2.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-tracing-subscriber-0.3.23"
                           },
                           {
@@ -6998,7 +8614,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-unicode-bidi-0.3.18"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-unicode-ident-1.0.27"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-unicode-normalization-0.1.26"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-unicode-properties-0.1.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7008,7 +8639,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-url-2.5.8"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-url-2.5.9"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7023,7 +8654,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-uuid-1.29.2"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-uuid-1.29.3"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7043,6 +8674,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-vsimd-0.8.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-want-0.3.2"
                           },
                           {
@@ -7054,6 +8690,11 @@
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-wasip2-1.0.4-wasi-0.2.12"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-wasite-0.1.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7088,12 +8729,32 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-whoami-1.6.1"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-aarch64-gnullvm-0.48.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-windows-aarch64-gnullvm-0.52.6"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-aarch64-msvc-0.48.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-windows-aarch64-msvc-0.52.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-i686-gnu-0.48.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7108,7 +8769,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-i686-msvc-0.48.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-windows-i686-msvc-0.52.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-x86-64-gnu-0.48.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7118,7 +8789,17 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-x86-64-gnullvm-0.48.5"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-windows-x86-64-gnullvm-0.52.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-x86-64-msvc-0.48.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7158,12 +8839,22 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-sys-0.48.0"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-windows-sys-0.52.0"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-windows-sys-0.61.2"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-windows-targets-0.48.5"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7183,6 +8874,11 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-xmlparser-0.13.6"
+                          },
+                          {
+                              "spdxElementId":  "SPDXRef-Package-fireguard",
+                              "relationshipType":  "DEPENDS_ON",
                               "relatedSpdxElement":  "SPDXRef-Package-rust-yoke-0.8.4"
                           },
                           {
@@ -7193,12 +8889,12 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-zerocopy-0.8.63"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-zerocopy-0.8.66"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-zerocopy-derive-0.8.63"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-zerocopy-derive-0.8.66"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7213,7 +8909,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-zeroize-1.9.1"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-zeroize-1.9.2"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7238,7 +8934,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-zlib-rs-0.6.8"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-zlib-rs-0.6.9"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
@@ -7253,7 +8949,7 @@
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",
                               "relationshipType":  "DEPENDS_ON",
-                              "relatedSpdxElement":  "SPDXRef-Package-rust-zune-core-0.5.3"
+                              "relatedSpdxElement":  "SPDXRef-Package-rust-zune-core-0.5.4"
                           },
                           {
                               "spdxElementId":  "SPDXRef-Package-fireguard",

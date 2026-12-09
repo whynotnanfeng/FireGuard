@@ -63,17 +63,21 @@ function Read-FrontendPackages([string]$lockPath) {
     $result = New-Object System.Collections.Generic.List[object]
 
     if ($PSVersionTable.PSEdition -eq "Core") {
-        # PowerShell 7 / Linux CI：ConvertFrom-Json 可直接解析 package-lock。
-        $lock = Get-Content $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($prop in $lock.packages.PSObject.Properties) {
-            if ($prop.Name -eq "") { continue }  # 根包
-            $meta = $prop.Value
-            if (-not $meta.version) { continue }  # 目录型条目（如 link）
-            $license = if ($meta.license) { [string]$meta.license } else { "NOASSERTION" }
+        # package-lock 的 packages 含空字符串键（根包），ConvertFrom-Json 默认拒绝，
+        # 必须用 -AsHashtable（PowerShell 6+ 支持）。
+        $lock = Get-Content $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+        $packages = $lock["packages"]
+        if ($null -eq $packages) { Fail "package-lock.json 缺少 packages 字段（需要 lockfileVersion 3）。" }
+        foreach ($entry in $packages.GetEnumerator()) {
+            $key = [string]$entry.Key
+            if ($key -eq "") { continue }  # 根包
+            $meta = $entry.Value
+            if (-not $meta["version"]) { continue }  # 目录型条目（如 link）
+            $license = if ($meta["license"]) { [string]$meta["license"] } else { "NOASSERTION" }
             $result.Add([pscustomobject]@{
                 Ecosystem = "npm"
-                Name      = ($prop.Name -replace '^.*node_modules/', '')
-                Version   = [string]$meta.version
+                Name      = ($key -replace '^.*node_modules/', '')
+                Version   = [string]$meta["version"]
                 License   = $license
             })
         }
