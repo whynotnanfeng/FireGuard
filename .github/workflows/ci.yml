@@ -192,6 +192,14 @@ jobs:
       - name: build control/worker image
         run: docker build -f deploy/Dockerfile -t fireguard:ci .
 
+      # 镜像能构建 ≠ 服务能起来：起完整 compose（含真实 PostgreSQL/Redis/MinIO），
+      # 轮询三角色 /health/ready 并注册 worker，失败保留现场日志。
+      - name: deploy smoke (compose up + readiness)
+        env:
+          FIREGUARD_VERSION: ci
+        run: pwsh -NoProfile -File scripts/smoke_deploy.ps1 -SkipBuild -TimeoutSec 300
+        timeout-minutes: 20
+
       - name: build edge image
         run: docker build -f deploy/Dockerfile.edge -t fireguard-edge:ci .
 
