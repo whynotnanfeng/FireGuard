@@ -192,6 +192,32 @@ jobs:
       - name: build control/worker image
         run: docker build -f deploy/Dockerfile -t fireguard:ci .
 
+      # ONNXRUNTIME_VERSION 变更必须被真实推理拦住：用镜像内 /app/lib 的
+      # libonnxruntime 加载极小模型并跑一次 OrtRun。探针在 bookworm 内编译，
+      # 避免 runner 的 glibc 版本高于运行镜像。
+      - name: verify bundled ONNX Runtime (real inference)
+        run: |
+          ORT_VERSION=$(sed -n 's/^ARG ONNXRUNTIME_VERSION=//p' deploy/Dockerfile | head -n1)
+          echo "ONNXRUNTIME_VERSION=$ORT_VERSION"
+          docker run --rm \
+            -v "$PWD/deploy/ort-probe:/src:ro" \
+            -v /tmp:/out \
+            -w /src \
+            -e ORT_VERSION="$ORT_VERSION" \
+            rust:1.92-bookworm sh -c '
+              set -e
+              curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" -o /tmp/ort.tgz
+              tar -xzf /tmp/ort.tgz -C /tmp
+              gcc -O2 -I"/tmp/onnxruntime-linux-x64-${ORT_VERSION}/include" \
+                ort_probe.c -o /out/ort_probe \
+                -L"/tmp/onnxruntime-linux-x64-${ORT_VERSION}/lib" -lonnxruntime
+            '
+          docker run --rm \
+            -v /tmp/ort_probe:/probe/ort_probe:ro \
+            -v "$PWD/deploy/ort-probe/tiny.onnx:/probe/tiny.onnx:ro" \
+            --entrypoint /bin/sh fireguard:ci \
+            -c "LD_LIBRARY_PATH=/app/lib /probe/ort_probe /probe/tiny.onnx"
+
       # 镜像能构建 ≠ 服务能起来：起完整 compose（含真实 PostgreSQL/Redis/MinIO），
       # 轮询三角色 /health/ready 并注册 worker，失败保留现场日志。
       - name: deploy smoke (compose up + readiness)
@@ -202,6 +228,15 @@ jobs:
 
       - name: build edge image
         run: docker build -f deploy/Dockerfile.edge -t fireguard-edge:ci .
+
+      # 边缘镜像独立声明 ONNXRUNTIME_VERSION，同样用真实推理拦截版本漂移。
+      - name: verify edge image ONNX Runtime (real inference)
+        run: |
+          docker run --rm \
+            -v /tmp/ort_probe:/probe/ort_probe:ro \
+            -v "$PWD/deploy/ort-probe/tiny.onnx:/probe/tiny.onnx:ro" \
+            --entrypoint /bin/sh fireguard-edge:ci \
+            -c "LD_LIBRARY_PATH=/app/lib /probe/ort_probe /probe/tiny.onnx"
 
   frontend:
     name: frontend

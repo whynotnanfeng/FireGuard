@@ -21,6 +21,8 @@
 > 2026-12-09 已用镜像内 `/app/lib/libonnxruntime.so.1.31.0` 验证：
 > `OrtGetApi(24)` 可用 → 加载 ONNX 模型 → `OrtRun` 输出 `[1,5,8400]`（真实推理通过）；
 > compose 三角色 `/health/ready` 均 200、worker 注册成功（`scripts/smoke_deploy.ps1` PASS）。
+> CI 的 `container` job 会用 `deploy/ort-probe/` 的探针与极小模型重跑真实推理，
+> 版本漂移会直接失败。
 
 ## 一键启动
 
