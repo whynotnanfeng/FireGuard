@@ -59,7 +59,9 @@ services:
       - fireguard
 
   minio:
-    image: minio/minio:latest
+    # 上游已下架 minio/minio 社区镜像（2025-09 Docker Hub / 2025-10 Quay）。
+    # pgsty/minio 是社区维护的 drop-in 分支：环境变量、server 命令与 /data 格式不变。
+    image: pgsty/minio:latest
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:

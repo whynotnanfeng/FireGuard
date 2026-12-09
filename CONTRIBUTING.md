@@ -75,7 +75,7 @@ docker run -d --name fg-pg -e POSTGRES_DB=fireguard -e POSTGRES_USER=fireguard \
 docker run -d --name fg-redis -p 6379:6379 redis:7
 docker run -d --name fg-minio -p 9000:9000 \
   -e MINIO_ROOT_USER=fireguard -e MINIO_ROOT_PASSWORD=fireguard123 \
-  minio/minio:latest server /data
+  pgsty/minio:latest server /data
 
 export FIREGUARD_TEST_PG_URL=postgresql://fireguard:fireguard@127.0.0.1:5432/fireguard
 export FIREGUARD_TEST_REDIS_URL=redis://127.0.0.1:6379/0
