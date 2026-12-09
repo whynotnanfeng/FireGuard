@@ -13,8 +13,9 @@
 - Linux x86_64 / arm64（容器镜像按 `TARGETARCH` 选择 MediaMTX 与 ONNX Runtime）
 - Docker 24+ 与 Docker Compose v2（S 档）；Kubernetes 1.28+ 与 Helm 3（M 档）
 - 至少 8 核 / 16 GB 内存 / 100 GB 磁盘起步（S 档单机，非容量承诺）
-- 构建镜像的机器能访问 GitHub Releases（下载 MediaMTX 与 ONNX Runtime，构建参数可固定版本；
-  气隙环境可用 `MEDIAMTX_URL` / `ONNXRUNTIME_URL` 指向内部镜像）
+- 构建镜像的机器能访问 GitHub Releases 与 crates.io（构建参数可固定依赖版本；
+  气隙/国内网络可用 `MEDIAMTX_URL` / `ONNXRUNTIME_URL` 与
+  `CARGO_REGISTRY_MIRROR=sparse+https://rsproxy.cn/index/` 指向内部镜像）
 - ONNX Runtime 固定 **1.31.0**（与 `ort 2.0` 官方版本映射一致），不要单独升级构建参数
 - 模型权重（`.onnx`）由管理员在控制面上传，不打进镜像
 

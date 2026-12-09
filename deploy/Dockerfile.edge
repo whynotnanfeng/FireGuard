@@ -42,6 +42,14 @@ RUN apt-get update \
 # ---------- 构建阶段 ----------
 FROM rust:1.92-bookworm AS builder
 
+# 国内/气隙网络可传入 crates.io 镜像（如 sparse+https://rsproxy.cn/index/）；
+# 留空使用官方 crates.io。仅影响构建阶段，不进入运行镜像。
+ARG CARGO_REGISTRY_MIRROR=""
+RUN if [ -n "$CARGO_REGISTRY_MIRROR" ]; then \
+        printf '[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n' \
+            "$CARGO_REGISTRY_MIRROR" > "${CARGO_HOME:-/usr/local/cargo}/config.toml"; \
+    fi
+
 WORKDIR /src
 
 COPY rust/Cargo.toml rust/Cargo.lock ./rust/
