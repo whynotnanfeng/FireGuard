@@ -125,7 +125,7 @@ cargo test -p fg-infra --features redis-streams -- --ignored redis_event_bus_rou
 docker run --rm -p 9000:9000 -p 9001:9001 `
   -e MINIO_ROOT_USER=minioadmin `
   -e MINIO_ROOT_PASSWORD=minioadmin `
-  --name fg-minio minio/minio server /data --console-address ":9001"
+  --name fg-minio pgsty/minio server /data --console-address ":9001"
 ```
 
 MinIO 控制台在 <http://127.0.0.1:9001>，用上面的账号创建桶。

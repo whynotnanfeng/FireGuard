@@ -121,7 +121,8 @@ jobs:
         with:
           workspaces: rust
 
-      # MinIO 官方镜像默认 CMD 不是 server，GitHub services 不支持覆盖 command，
+      # 上游已下架 minio/minio 社区镜像，改用社区维护的 drop-in 分支 pgsty/minio。
+      # 官方镜像默认 CMD 不是 server，GitHub services 不支持覆盖 command，
       # 因此这里用 docker run 起一个与 service container 等价的本机实例。
       - name: start MinIO
         working-directory: .
@@ -130,7 +131,7 @@ jobs:
             -p 9000:9000 \
             -e MINIO_ROOT_USER=fireguard \
             -e MINIO_ROOT_PASSWORD=fireguard123 \
-            minio/minio:latest server /data
+            pgsty/minio:latest server /data
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:9000/minio/health/live > /dev/null; then
               exit 0
