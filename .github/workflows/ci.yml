@@ -159,6 +159,10 @@ jobs:
           FIREGUARD_TEST_S3_BUCKET: fireguard
         run: cargo test -p fg-infra --features postgres,redis-streams,object-store -- --ignored
 
+      # ubuntu-latest 已不再预装 ffmpeg；实盘采集用例需要 CLI。
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: real FFmpeg tests
         env:
           FIREGUARD_TEST_VIDEO: /tmp/fireguard-fire1.avi
