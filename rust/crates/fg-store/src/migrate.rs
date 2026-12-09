@@ -1719,6 +1719,27 @@ END $$;
 /// v1..=LATEST_VERSION 的版本行补齐；已有库重复执行只做幂等 `CREATE/ALTER`。
 #[cfg(feature = "postgres")]
 pub async fn run_migrations_pg(pool: &sqlx::PgPool) -> Result<SchemaStatus> {
+    // 多进程/多测试并发启动时，CREATE TABLE IF NOT EXISTS 仍可能在系统目录层冲突
+    // （pg_type_typname_nsp_index）。用事务级 advisory lock 串行化整个迁移；
+    // 锁随事务提交/回滚释放，连接异常断开时也会自动释放。
+    let mut lock_tx = pool.begin().await.context("开启迁移锁事务失败")?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(PG_MIGRATION_LOCK_KEY)
+        .execute(&mut *lock_tx)
+        .await
+        .context("获取 PostgreSQL 迁移 advisory lock 失败")?;
+
+    let result = run_migrations_pg_locked(pool).await;
+    lock_tx.commit().await.context("提交迁移锁事务失败")?;
+    result
+}
+
+/// 迁移串行化用的 advisory lock key（与审计链 key 不重叠）。
+#[cfg(feature = "postgres")]
+const PG_MIGRATION_LOCK_KEY: i64 = 0x4647_4D49_4752_0001;
+
+#[cfg(feature = "postgres")]
+async fn run_migrations_pg_locked(pool: &sqlx::PgPool) -> Result<SchemaStatus> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version BIGINT PRIMARY KEY,
