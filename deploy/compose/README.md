@@ -104,6 +104,8 @@ MediaMTX 与 ONNX Runtime 已随镜像内置：`mediamtx` 安装到 `/usr/local/
    （`MEDIAMTX_VERSION` / `ONNXRUNTIME_VERSION` 构建参数可覆盖版本，气隙环境可用
    `MEDIAMTX_URL` / `ONNXRUNTIME_URL` 指向内部镜像）；ONNX Runtime 版本必须与
    `ort` 的官方映射一致（当前 1.31.0），升级前必须重跑真实推理验证。
+   构建阶段还需访问 crates.io，国内/气隙网络可传
+   `CARGO_REGISTRY_MIRROR=sparse+https://rsproxy.cn/index/` 加速依赖下载。
 
 ## 参考
 
