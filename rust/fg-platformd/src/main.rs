@@ -1,8 +1,8 @@
 //! 中心版 role 二进制（M1-03）。
 //!
 //! - `control`：完整内核 + Web 控制面（复用 `fg_app::boot`）；
-//! - `media-worker` / `inference-worker` / `fusion-worker`：能力探测 + 健康端点骨架，
-//!   调度协议未接入（见 `worker.rs` 的完成度说明）。
+//! - `media-worker` / `inference-worker` / `fusion-worker`：能力探测 + 健康端点，
+//!   配置分发后接受 control 的 HMAC 签名任务派发（见 `worker.rs`）。
 
 mod cli;
 mod control;
