@@ -4,6 +4,8 @@ All notable changes to the FireGuard project will be documented in this file.
 
 ## [Unreleased] - 2026-11-20 "目录规整"
 
+- 修复便携版配合本机模拟器时 RTSP/RTMP 源被“保留网段”校验拒绝（400）：媒体源允许
+  loopback（`rtsp://127.0.0.1:...`），HTTP(S) 的 loopback 仍被 SSRF 防护拒绝。
 - 四版统一到 `E:\FireGuard\`：本版为 `fireguard-dev`，另有 `fireguard-gitlab`、`fireguard-github`、`fireguard-ruanzhu`。
 - 数据库 `fire_detection.db` 中 6 条模型/任务/结果绝对路径随目录迁移更新，完整性校验通过。
 - `ruanzhu` 存档版恢复 24 项软著材料（来自 dev 历史 `1980b39`），并完成前端 UI 汉化。

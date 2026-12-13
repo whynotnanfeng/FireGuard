@@ -6,7 +6,10 @@
 //!
 //! 策略与实现取舍：
 //! - 私网（RFC1918 / IPv6 ULA）默认放行：摄像头本来就在内网，不能一刀切禁用。
-//! - loopback / link-local / unspecified / multicast / 保留段一律拒绝。
+//! - HTTP(S) 的 loopback、以及 link-local / unspecified / multicast / 保留段一律拒绝。
+//! - RTSP/RTMP 媒体源可按策略放行 loopback（[`OutboundPolicy::allow_loopback_media`]）：
+//!   桌面/边缘场景的模拟器与本地转流常驻 `127.0.0.1`，而 RTSP/RTMP 无法用于
+//!   任意本地 Web 探测，风险远低于放行 HTTP(S) loopback。
 //! - URL 带 userinfo（`http://user:pass@host/`）拒绝：凭据应走独立参数，
 //!   否则既容易泄漏到日志，也会让"目标主机"与"认证主体"混淆。
 //! - 域名做一次 DNS 解析并校验所有解析结果，拒绝解析到保留地址的域名。
@@ -35,6 +38,8 @@ pub struct OutboundPolicy {
     pub allowed_hosts: Option<Vec<String>>,
     /// 是否允许 RFC1918 / IPv6 ULA 等私网地址。摄像头场景必须为 true。
     pub allow_private_networks: bool,
+    /// 是否允许 RTSP/RTMP 媒体源使用 loopback（HTTP/HTTPS 始终拒绝 loopback）。
+    pub allow_loopback_media: bool,
     /// 是否对域名做 DNS 解析并校验解析结果。见模块文档的覆盖范围说明。
     pub check_dns: bool,
 }
@@ -48,6 +53,7 @@ impl Default for OutboundPolicy {
             allow_rtmp: false,
             allowed_hosts: None,
             allow_private_networks: true,
+            allow_loopback_media: false,
             check_dns: true,
         }
     }
@@ -59,11 +65,12 @@ impl OutboundPolicy {
         Self::default()
     }
 
-    /// 媒体源出站：在 http/https 之外允许 rtsp/rtmp。
+    /// 媒体源出站：在 http/https 之外允许 rtsp/rtmp，并放行 RTSP/RTMP 的 loopback。
     pub fn media() -> Self {
         Self {
             allow_rtsp: true,
             allow_rtmp: true,
+            allow_loopback_media: true,
             ..Self::default()
         }
     }
@@ -118,6 +125,7 @@ pub fn validate_outbound_url(raw: &str, policy: &OutboundPolicy) -> Result<Url, 
         return Err(OutboundError::UserInfoNotAllowed);
     }
 
+    let is_media_scheme = scheme == "rtsp" || scheme == "rtmp";
     let host = url.host_str().ok_or(OutboundError::MissingHost)?;
     if let Some(list) = &policy.allowed_hosts {
         if !list.iter().any(|item| item.eq_ignore_ascii_case(host)) {
@@ -128,7 +136,7 @@ pub fn validate_outbound_url(raw: &str, policy: &OutboundPolicy) -> Result<Url, 
     // IPv6 字面量在 host_str 里带方括号，去掉后再解析。
     let bare_host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        check_ip(ip, policy)?;
+        check_ip(ip, policy, is_media_scheme)?;
     } else if policy.check_dns {
         let port = url.port().unwrap_or(match scheme.as_str() {
             "https" => 443,
@@ -142,7 +150,7 @@ pub fn validate_outbound_url(raw: &str, policy: &OutboundPolicy) -> Result<Url, 
         let mut resolved_any = false;
         for addr in addrs {
             resolved_any = true;
-            check_ip(addr.ip(), policy)?;
+            check_ip(addr.ip(), policy, is_media_scheme)?;
         }
         if !resolved_any {
             return Err(OutboundError::DnsResolutionFailed("无解析结果".to_string()));
@@ -152,12 +160,20 @@ pub fn validate_outbound_url(raw: &str, policy: &OutboundPolicy) -> Result<Url, 
     Ok(url)
 }
 
-fn check_ip(ip: IpAddr, policy: &OutboundPolicy) -> Result<(), OutboundError> {
+fn check_ip(
+    ip: IpAddr,
+    policy: &OutboundPolicy,
+    is_media_scheme: bool,
+) -> Result<(), OutboundError> {
     // IPv4-mapped IPv6（::ffff:127.0.0.1）按内层 IPv4 判断，否则会绕过 loopback 检查。
     if let IpAddr::V6(v6) = ip {
         if let Some(v4) = v6.to_ipv4_mapped() {
-            return check_ip(IpAddr::V4(v4), policy);
+            return check_ip(IpAddr::V4(v4), policy, is_media_scheme);
         }
+    }
+    // 只对 RTSP/RTMP 放行 loopback：HTTP(S) 仍禁止，避免任务源被用于本地 Web 探测。
+    if is_media_scheme && policy.allow_loopback_media && ip.is_loopback() {
+        return Ok(());
     }
     if is_blocked(ip, policy.allow_private_networks) {
         Err(OutboundError::BlockedAddress(ip))
@@ -288,6 +304,27 @@ mod tests {
         )
         .expect("RTSP 媒体源应放行");
         assert_eq!(rtsp.port(), Some(554));
+    }
+
+    #[test]
+    fn media_policy_allows_loopback_rtsp_but_not_http() {
+        let policy = OutboundPolicy::media();
+        // 本机模拟器 / 本地转流：RTSP 与 RTMP 放行 loopback（含 localhost 与 IPv6）。
+        assert!(validate_outbound_url("rtsp://127.0.0.1:8555/cam_1", &policy).is_ok());
+        assert!(validate_outbound_url("rtmp://127.0.0.1:1935/live/test", &policy).is_ok());
+        assert!(validate_outbound_url("rtsp://localhost:8555/cam_1", &policy).is_ok());
+        assert!(validate_outbound_url("rtsp://[::1]:8555/cam_1", &policy).is_ok());
+
+        // HTTP(S) 即使使用媒体策略也不得访问 loopback，避免任务源被用于本地 Web 探测。
+        assert_eq!(
+            validate_outbound_url("http://127.0.0.1:9997/config", &policy),
+            Err(OutboundError::BlockedAddress("127.0.0.1".parse().unwrap()))
+        );
+        // link-local / 云元数据地址仍然拒绝。
+        assert!(matches!(
+            validate_outbound_url("rtsp://169.254.169.254/live", &policy),
+            Err(OutboundError::BlockedAddress(_))
+        ));
     }
 
     #[test]

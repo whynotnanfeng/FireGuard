@@ -96,7 +96,8 @@ fn reject_rgbir_for_file_task(task_type: &str, supported: &[String]) -> ApiResul
     Ok(())
 }
 
-/// 任务源地址的 SSRF 校验：内网摄像机放行，loopback/link-local/元数据地址拒绝。
+/// 任务源地址的 SSRF 校验：内网摄像机与本地 RTSP/RTMP 模拟器放行；
+/// HTTP(S) 的 loopback、link-local / 元数据地址拒绝。
 /// DNS 解析放在阻塞线程池，避免拖住 async worker。
 async fn validate_media_source(raw: &str) -> Result<(), String> {
     let url = raw.to_string();
@@ -495,7 +496,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_loopback_and_metadata_media_sources() {
+    async fn allows_local_rtsp_but_rejects_http_loopback_and_metadata() {
         // 内网摄像机地址必须放行。
         assert!(
             validate_media_source("rtsp://192.168.1.64:554/Streaming/Channels/101")
@@ -505,7 +506,14 @@ mod tests {
         assert!(validate_media_source("http://192.168.1.10/live")
             .await
             .is_ok());
-        // loopback 与云元数据地址必须拒绝。
+        // 本机模拟器 / 本地转流（RTSP/RTMP）必须放行。
+        assert!(validate_media_source("rtsp://127.0.0.1:8555/cam_1")
+            .await
+            .is_ok());
+        assert!(validate_media_source("rtmp://127.0.0.1:1935/live/test")
+            .await
+            .is_ok());
+        // HTTP 的 loopback 与云元数据地址必须拒绝。
         assert!(validate_media_source("http://127.0.0.1/live")
             .await
             .is_err());
