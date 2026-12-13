@@ -280,6 +280,10 @@ docker tag docker.1ms.run/pgsty/minio:RELEASE.2026-08-04T00-00-00Z \
   pgsty/minio:RELEASE.2026-08-04T00-00-00Z
 ```
 
+**Q：本地模拟器的 `rtsp://127.0.0.1:8555/...` 能用吗？**
+A：可以。RTSP/RTMP 媒体源允许 loopback（本机模拟器、本地转流）；HTTP/HTTPS 的 loopback
+仍被 SSRF 防护拒绝，避免任务源被用于探测本地 Web 服务。
+
 **Q：没有 GPU 能用吗？**
 A：可以，默认 CPU 推理。GPU 需取消 compose 中 inference-worker 的 NVIDIA reservation
 并安装 NVIDIA Container Toolkit。
