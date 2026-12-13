@@ -16,6 +16,7 @@ FireGuard 提供两个发行版，**共用一份内核**；能力集、安全基
 ```
 docs/
 ├── README.md                        本文件
+├── usage-and-deployment.md          使用与部署指南（双版本 + WSL2 本机测试）
 ├── portable/                        便携 / 边缘版
 │   ├── README.md                    定位、场景、交付、profile、能力边界
 │   └── quickstart.md                部署与启动（v3.0.0 现状，待按双版本重写）
@@ -36,6 +37,7 @@ docs/
 
 | 文档 | 状态 |
 |---|---|
+| `usage-and-deployment.md` | 双版本使用与部署入口（含 WSL2 本机测试中心版） |
 | `portable/README.md`、`platform/README.md` | 按双版本设计编写 |
 | `platform/deploy.md` | 中心版部署入口（compose / Helm / systemd 选型与就绪检查） |
 | `reference/onnx-export.md`、`reference/test-cases.md`、`simulator.md` | 长期有效 |
