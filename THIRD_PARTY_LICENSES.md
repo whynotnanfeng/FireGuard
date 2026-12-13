@@ -28,6 +28,7 @@ redistribute them.
 | onnxruntime-directml | bundled with ONNX Runtime | MIT (runtime) | The DirectML execution provider itself is the same MIT-licensed runtime |
 | DirectML | — | Microsoft proprietary (redistributable under Microsoft terms) | **TO VERIFY / 待法务核对**: redistribution terms of `DirectML.dll` must be confirmed |
 | CUDA / cuDNN / cuBLAS | 12.x | NVIDIA proprietary EULA | **TO VERIFY / 待法务核对**: generally **not redistributable**; shipped only as an optional separate package (`FireGuard-GPU-Setup`), installed by the user |
+| MinIO (community fork `pgsty/minio`) | `RELEASE.2026-08-04T00-00-00Z` | **AGPL-3.0** (upstream MinIO licence) | S3 service image in `deploy/compose`, pulled by the deployment — **not bundled** in release artefacts. Upstream pulled the official `minio/minio` community images in 2025; this image is the community drop-in fork ([pgsty/minio](https://github.com/pgsty/minio)). **TO VERIFY / 待法务核对**: if you redistribute the image or expose it as a network service, assess AGPL-3.0 source-offer obligations |
 | Redis | — | N/A | Rust core uses an in-process broadcast bus; Redis is not a production dependency |
 
 ### FFmpeg build-configuration note
@@ -49,8 +50,10 @@ The exact configuration of the `ffmpeg.exe` we ship must be captured (run
 ## 2. Rust crates
 
 The full, authoritative list is in `SBOM.json` and the generated Markdown
-inventory (about 299 packages in the current workspace lock). They are almost
-entirely permissive dual-licensed crates. Observed licence groups:
+inventory (about 400 packages in the current workspace lock; count direct +
+transitive entries in the `packages` array, see `tools/license-scan/README.md`
+for the counting convention). They are almost entirely permissive dual-licensed
+crates. Observed licence groups:
 
 | Licence expression | Approx. count | Notes |
 |---|---|---|
@@ -120,6 +123,9 @@ any model you register before using it in a commercial or government deployment.
   to GPL — avoid shipping a GPL build unless intended.
 - **NVIDIA CUDA components**: check the EULA before redistributing; distribute
   only as a separate optional package.
+- **AGPL (MinIO community fork)**: the S3 service image is pulled by the
+  deployment, not bundled in release artefacts. If you redistribute the image or
+  offer it as a network service, comply with AGPL-3.0 (including source offer).
 - **Copyleft model weights**: do not redistribute without complying with their
   terms.
 - **DirectML**: confirm Microsoft redistribution terms before bundling.

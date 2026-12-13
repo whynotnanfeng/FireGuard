@@ -33,10 +33,16 @@ powershell -ExecutionPolicy Bypass -File tools\license-scan\scan.ps1 -MetadataFi
 
 ## 覆盖口径
 
-- **Rust**：`cargo metadata`（整个 workspace，含传递依赖），取每个包的 `license` 字段；缺失时记为 `NOASSERTION`。共约 298 个包。
+- **Rust**：`cargo metadata`（整个 workspace，含传递依赖），取每个包的 `license` 字段；缺失时记为 `NOASSERTION`。共约 400 个包（以 `SBOM.json` 的 `packages` 数组为准）。
 - **前端**：解析 `frontend/package-lock.json`（lockfileVersion 3 自带 `license` 字段），覆盖约 153 个包。
   - 仅当 lockfile 缺失时才退回读 `node_modules/*/package.json`；两者都缺失会在报告里显式 WARN 并排除。
-- **未覆盖**（由手工清单负责）：`bin/` 下的 FFmpeg / MediaMTX 二进制、ONNX Runtime / DirectML / CUDA 运行库、模型权重。见 `THIRD_PARTY_LICENSES.md`。
+- **未覆盖**（由手工清单负责）：`bin/` 下的 FFmpeg / MediaMTX 二进制、ONNX Runtime / DirectML / CUDA 运行库、Compose 使用的 MinIO 社区镜像、模型权重。见 `THIRD_PARTY_LICENSES.md`。
+
+### 包数统计口径
+
+- “包数”指 `SBOM.json` 的 `packages` 数组中按 `(ecosystem, name, version)` 去重后的条目数，**包含直接依赖与传递依赖**；Rust 与 npm 分别统计。
+- 不要用 `grep SPDXRef-Package-` 计数：每个包的 `SPDXID` 还会在 `relationships` 等字段被引用多次，字符串出现次数显著大于包数。
+- `THIRD_PARTY_LICENSES.md` 中的手工组件（FFmpeg / MediaMTX / ONNX Runtime / MinIO 等）不计入上述包数。
 
 ## 约束
 
