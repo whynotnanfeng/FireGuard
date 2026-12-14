@@ -393,7 +393,7 @@ async fn users_and_organizations_api() {
         call(
             &router,
             request(
-                "PUT",
+                "POST",
                 "/api/organizations",
                 Some(&admin),
                 Some(json!({"id": "org-root", "name": "总部"})),
@@ -403,14 +403,44 @@ async fn users_and_organizations_api() {
         .0,
         StatusCode::OK
     );
+    // 重复 ID 必须冲突，不能静默覆盖已有组织。
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "POST",
+                "/api/organizations",
+                Some(&admin),
+                Some(json!({"id": "org-root", "name": "重复总部"})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "POST",
+                "/api/organizations",
+                Some(&admin),
+                Some(json!({"id": "org-child", "name": "分部", "parent_id": "org-root"})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // 更新走路径参数，ID 不可变。
     assert_eq!(
         call(
             &router,
             request(
                 "PUT",
-                "/api/organizations",
+                "/api/organizations/org-child",
                 Some(&admin),
-                Some(json!({"id": "org-child", "name": "分部", "parent_id": "org-root"})),
+                Some(json!({"id": "org-child", "name": "分部（改名）", "parent_id": "org-root"})),
             )
         )
         .await
