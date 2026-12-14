@@ -151,8 +151,9 @@ export function usePlayerBootstrap(options: PlayerBootstrapOptions) {
               if (lastStatus.server_time) {
                 options.setClockOffset(lastStatus.server_time - Date.now())
               }
-              // 观看流类型由 initHls 按实际加载的 URL 判定，避免消息乱序导致叠框开关错位。
-              options.initHls(undefined, lastStatus.hls_url)
+              // 观看优先使用服务端烧框流：框与采集帧同源，避免原始流叠框偏移；
+              // 旧快照没有 annotated_hls_url 时回退到 hls_url。
+              options.initHls(undefined, lastStatus.annotated_hls_url || lastStatus.hls_url)
             } else {
               options.streamState.value = 'model_loading'
             }

@@ -72,9 +72,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/users/{user_id}/access", put(users::update_access))
         .route(
             "/organizations",
-            get(organizations::list).put(organizations::upsert),
+            get(organizations::list).post(organizations::create),
         )
-        .route("/organizations/{org_id}", delete(organizations::delete))
+        .route(
+            "/organizations/{org_id}",
+            put(organizations::update).delete(organizations::delete),
+        )
         .route(
             "/models",
             get(models::list)

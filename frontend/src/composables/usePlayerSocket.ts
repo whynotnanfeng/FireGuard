@@ -46,6 +46,7 @@ interface WsMessage {
   cumulative_running_seconds?: number
   session_start_time?: string
   hls_url?: string
+  annotated_hls_url?: string
   attempt?: number
   max?: number
   records?: DetectionRecord[]
@@ -238,8 +239,10 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
               options.startRunningSecondsCounter(baseSeconds)
             }
           }
-          if (!options.getHls() && data.hls_url) {
-            options.initHls(undefined, data.hls_url)
+          // 优先使用服务端烧框流，避免原始流 + 前端叠框的坐标/时延偏差。
+          const watchUrl = data.annotated_hls_url || data.hls_url
+          if (!options.getHls() && watchUrl) {
+            options.initHls(undefined, watchUrl)
           }
           if (options.detectionBuffer.value.length > 0) {
             options.streamState.value = 'running'

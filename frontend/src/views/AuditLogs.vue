@@ -54,6 +54,10 @@
               {{ record.username || record.user_id || '—' }}
             </template>
 
+            <template v-else-if="column.key === 'action'">
+              <span :title="record.action">{{ formatAuditAction(record.action) }}</span>
+            </template>
+
             <template v-else-if="column.key === 'result'">
               <a-tag :color="resultColor(record.result)">{{ record.result || '—' }}</a-tag>
             </template>
@@ -92,11 +96,12 @@ import {
   type AuditVerifyResult,
 } from '@/api/logs'
 import { formatDateTime } from '@/utils/time'
+import { formatAuditAction } from '@/utils/auditActions'
 
 const columns = [
   { title: '时间', key: 'occurred_at_ms', width: 170 },
   { title: '用户', key: 'user', width: 160, ellipsis: true },
-  { title: '动作', dataIndex: 'action', key: 'action', width: 150, ellipsis: true },
+  { title: '动作', key: 'action', width: 170, ellipsis: true },
   { title: '资源', dataIndex: 'resource', key: 'resource', width: 140, ellipsis: true },
   { title: '结果', key: 'result', width: 110 },
   { title: 'IP', dataIndex: 'ip', key: 'ip', width: 130 },
@@ -118,7 +123,9 @@ const verifyResult = ref<AuditVerifyResult | null>(null)
 const filteredLogs = computed(() => {
   const keyword = actionKeyword.value.trim().toLowerCase()
   if (!keyword) return logs.value
-  return logs.value.filter((entry) => entry.action.toLowerCase().includes(keyword))
+  return logs.value.filter((entry) =>
+    entry.action.toLowerCase().includes(keyword)
+    || formatAuditAction(entry.action).toLowerCase().includes(keyword))
 })
 
 // 后端不返回 total：用“已翻页偏移 + 本页条数 + 是否还有下一页”推导分页器。

@@ -41,6 +41,30 @@ export const DETECTION_OVERLAY_TOLERANCE_MS = 150
 /** 超过该时长没有任何检测批次更新时清空残留框，防止画面静止后一直挂着旧框。 */
 export const DETECTION_OVERLAY_STALE_MS = 1500
 
+/**
+ * 类别颜色与后端 `fg-media/src/annotate.rs::color_for` 保持一致：
+ * 服务端烧框与前端叠框使用同一套颜色，切换观看方式时不会出现“颜色变了”。
+ */
+const CLASS_BOX_COLORS: Record<string, string> = {
+  fire: '#ff3c00',
+  smoke: '#505050',
+  person: '#00a5ff',
+  car: '#ff00ff',
+}
+const DEFAULT_BOX_COLOR = '#ffa500'
+
+export function boxColorForLabel(label?: string): string {
+  return CLASS_BOX_COLORS[(label ?? '').trim().toLowerCase()] ?? DEFAULT_BOX_COLOR
+}
+
+function withAlpha(hex: string, alpha: number): string {
+  const value = hex.replace('#', '')
+  const red = parseInt(value.slice(0, 2), 16)
+  const green = parseInt(value.slice(2, 4), 16)
+  const blue = parseInt(value.slice(4, 6), 16)
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`
+}
+
 export interface OverlayBox {
   x: number
   y: number
@@ -263,13 +287,14 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
       // 视口外不画：只保留与画面区域有交集的框，减少无效绘制。
       if (x + w < content.x || y + h < content.y || x > right || y > bottom) continue
 
-      ctx.strokeStyle = '#ff4d4f'
+      const color = boxColorForLabel(box.label)
+      ctx.strokeStyle = color
       ctx.strokeRect(x, y, w, h)
 
       const label = `#${box.track_id ?? '-'} ${box.label ?? ''} ${Math.round((box.conf ?? 0) * 100)}%`
       const textWidth = ctx.measureText(label).width
       const labelY = Math.max(content.y, y - 2)
-      ctx.fillStyle = 'rgba(255, 77, 79, 0.85)'
+      ctx.fillStyle = withAlpha(color, 0.85)
       ctx.fillRect(x, labelY - 14, textWidth + 6, 14)
       ctx.fillStyle = '#fff'
       ctx.fillText(label, x + 3, labelY - 2)

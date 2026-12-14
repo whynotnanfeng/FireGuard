@@ -225,7 +225,11 @@ async function saveOrg() {
   }
   saving.value = true
   try {
-    await organizationsApi.upsert(body)
+    if (editingId.value) {
+      await organizationsApi.update(editingId.value, body)
+    } else {
+      await organizationsApi.create(body)
+    }
     message.success(editingId.value ? '组织已更新' : '组织已创建')
     modalOpen.value = false
     await loadOrgs()
