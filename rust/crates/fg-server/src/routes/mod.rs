@@ -142,7 +142,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/audit-logs", get(logs::audit_logs))
         .route("/audit-logs/verify", get(logs::audit_verify))
         // 规则/告警（M5-01/M5-02）：规则批量覆盖，告警查询与处警流转。
-        .route("/rules", get(rules::list).put(rules::upsert))
+        .route(
+            "/rules",
+            get(rules::list).post(rules::create).put(rules::upsert),
+        )
         .route("/rules/{rule_id}", delete(rules::delete))
         // 调度（M3）：worker 注册/心跳/排水与分配查询，供后续调度客户端消费。
         .route("/workers", get(scheduler::list).post(scheduler::register))

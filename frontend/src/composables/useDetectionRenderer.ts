@@ -212,6 +212,14 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
   let overlayHasContent = false
   // 同一批检测框在多个视频帧上重复绘制没有意义（检测 15fps / 视频 10fps / rAF 60fps）。
   let lastOverlayKey = ''
+  /**
+   * 原始流播放位置与检测媒体时间的常量偏移（毫秒）。
+   *
+   * 原始 HLS 由独立 FFmpeg 录制，`video.currentTime` 从录制起点计时；
+   * 检测 `media_pts_ms` 从采集会话起点计时。两者同一 PTS 速率、只差一个常量，
+   * 因此用媒体时间匹配并在线估计该偏移，避免墙钟/HLS 延迟导致框逐渐漂移。
+   */
+  let overlayMediaOffsetMs: number | null = null
 
   function clearOverlay() {
     lastOverlayKey = ''
@@ -310,6 +318,35 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
    *   超过 1.5s 没有任何检测更新则清空，防止长期错位；
    * - 暂停时画面冻结，不重绘（上一帧的框随画面一起定格）。
    */
+  /** 用 `media_pts_ms` 匹配：首次用最新检测锚定偏移，之后按残差缓慢跟随。 */
+  function pickOverlayRecordByMedia(
+    buffer: DetectionBufferEntry[],
+    videoMediaMs: number,
+  ): DetectionBufferEntry | null {
+    const candidates = buffer.filter((entry) => Number.isFinite(entry.media_pts_ms))
+    if (candidates.length === 0) return null
+    if (overlayMediaOffsetMs === null) {
+      const latest = candidates[candidates.length - 1]
+      overlayMediaOffsetMs = videoMediaMs - (latest.media_pts_ms as number)
+    }
+    let best: DetectionBufferEntry | null = null
+    let bestDiff = Infinity
+    for (const entry of candidates) {
+      const diff = Math.abs(
+        videoMediaMs - overlayMediaOffsetMs - (entry.media_pts_ms as number),
+      )
+      if (diff <= DETECTION_OVERLAY_TOLERANCE_MS && diff < bestDiff) {
+        bestDiff = diff
+        best = entry
+      }
+    }
+    if (best && best.media_pts_ms != null) {
+      const residual = videoMediaMs - best.media_pts_ms - overlayMediaOffsetMs
+      overlayMediaOffsetMs += residual * 0.05
+    }
+    return best
+  }
+
   function updateOverlay(videoAbsTime: number, isPaused: boolean) {
     if (!options.isOverlayEnabled()) {
       if (overlayHasContent) clearOverlay()
@@ -317,16 +354,25 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
     }
     if (isPaused && !options.isUserSeeking.value) return
 
-    const record = pickOverlayRecord(
-      options.detectionBuffer.value,
-      videoAbsTime,
-      DETECTION_OVERLAY_TOLERANCE_MS,
+    const video = options.getVideo()
+    const hasMediaClock = options.detectionBuffer.value.some((entry) =>
+      Number.isFinite(entry.media_pts_ms),
     )
+    // 优先用媒体时间（同一 PTS 时间基）；缺失时才回退到墙钟绝对时间。
+    const record = hasMediaClock && video
+      ? pickOverlayRecordByMedia(
+        options.detectionBuffer.value,
+        video.currentTime * 1000,
+      )
+      : pickOverlayRecord(
+        options.detectionBuffer.value,
+        videoAbsTime,
+        DETECTION_OVERLAY_TOLERANCE_MS,
+      )
     if (record) {
       if (record.boxes.length > 0) {
         const key = String(record.timestamp_ms ?? record.timestamp)
         if (key === lastOverlayKey && overlayHasContent) return
-        const video = options.getVideo()
         if (video) {
           drawOverlay(record.boxes as OverlayBox[], video)
           lastOverlayKey = key
@@ -345,6 +391,7 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
   }
 
   function resetOverlay() {
+    overlayMediaOffsetMs = null
     clearOverlay()
   }
 
