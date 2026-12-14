@@ -7,6 +7,8 @@
 //! **权限边界**：当前 M5-03 组织树/RBAC 尚未落地，所有登录用户都可读写全局规则；
 //! 后续收紧点：按 `org_id` 过滤、只允许管理员写（见开发计划 M5-03）。
 
+use std::collections::HashSet;
+
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
@@ -76,7 +78,78 @@ fn parse_rules(body: Value) -> ApiResult<Vec<RuleDefinition>> {
         .map_err(|err| ApiError::bad_request(format!("规则格式不合法: {err}")))
 }
 
-/// `PUT /api/rules`：批量 upsert，逐条覆盖。
+fn validate_rules(rules: &[RuleDefinition]) -> ApiResult<()> {
+    let mut seen = HashSet::new();
+    for rule in rules {
+        let id = rule.id.trim();
+        if id.is_empty() {
+            return Err(ApiError::bad_request("规则 id 不能为空"));
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(ApiError::bad_request(format!(
+                "规则列表中存在重复 id: {id}"
+            )));
+        }
+        if rule.name.trim().is_empty() {
+            return Err(ApiError::bad_request(format!("规则 {id} 的 name 不能为空")));
+        }
+    }
+    Ok(())
+}
+
+async fn persist_rules(state: &AppState, rules: &[RuleDefinition]) -> ApiResult<Vec<RuleRow>> {
+    let repo = RuleRepository::from_database(state.pool.clone());
+    for rule in rules {
+        let config_json = serde_json::to_string(rule)
+            .map_err(|err| ApiError::bad_request(format!("规则序列化失败: {err}")))?;
+        repo.upsert(&RuleRecord {
+            id: rule.id.trim(),
+            name: rule.name.trim(),
+            enabled: rule.enabled,
+            config_json: &config_json,
+        })
+        .await?;
+    }
+    Ok(repo.list(false).await?)
+}
+
+/// `POST /api/rules`：新建规则；ID 已存在返回 409，不允许静默覆盖。
+pub async fn create(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let rules = parse_rules(body)?;
+    validate_rules(&rules)?;
+    let repo = RuleRepository::from_database(state.pool.clone());
+    for rule in &rules {
+        if repo.get(rule.id.trim()).await?.is_some() {
+            return Err(ApiError::conflict(format!(
+                "规则 ID 已存在: {}",
+                rule.id.trim()
+            )));
+        }
+    }
+    let rows = persist_rules(&state, &rules).await?;
+    let ids: Vec<&str> = rules.iter().map(|rule| rule.id.trim()).collect();
+    audit::record(
+        &state,
+        Some(&auth),
+        "rule.create",
+        "rules",
+        &format!("count={} ids={}", rules.len(), ids.join(",")),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
+    Ok(Json(json!({
+        "created": rules.len(),
+        "rules": rows.iter().map(rule_to_json).collect::<Vec<_>>(),
+    })))
+}
+
+/// `PUT /api/rules`：批量 upsert，逐条覆盖（用于配置同步/编辑）。
 pub async fn upsert(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -84,32 +157,10 @@ pub async fn upsert(
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let rules = parse_rules(body)?;
-    for rule in &rules {
-        if rule.id.trim().is_empty() {
-            return Err(ApiError::bad_request("规则 id 不能为空"));
-        }
-        if rule.name.trim().is_empty() {
-            return Err(ApiError::bad_request(format!(
-                "规则 {} 的 name 不能为空",
-                rule.id
-            )));
-        }
-    }
+    validate_rules(&rules)?;
+    let rows = persist_rules(&state, &rules).await?;
 
-    let repo = RuleRepository::from_database(state.pool.clone());
-    for rule in &rules {
-        let config_json = serde_json::to_string(rule)
-            .map_err(|err| ApiError::bad_request(format!("规则序列化失败: {err}")))?;
-        repo.upsert(&RuleRecord {
-            id: &rule.id,
-            name: &rule.name,
-            enabled: rule.enabled,
-            config_json: &config_json,
-        })
-        .await?;
-    }
-
-    let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
+    let ids: Vec<&str> = rules.iter().map(|rule| rule.id.trim()).collect();
     audit::record(
         &state,
         Some(&auth),
@@ -121,7 +172,6 @@ pub async fn upsert(
     )
     .await;
 
-    let rows = repo.list(false).await?;
     Ok(Json(json!({
         "updated": rules.len(),
         "rules": rows.iter().map(rule_to_json).collect::<Vec<_>>(),

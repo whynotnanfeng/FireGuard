@@ -197,6 +197,35 @@ async fn rules_and_alerts_api_flow() {
     assert_eq!(body["rules"][0]["id"], "r1");
     assert_eq!(body["rules"][0]["target_classes"][0], "fire");
 
+    // 新建接口：重复 ID 必须 409，不静默覆盖。
+    let create_body = json!({
+        "rules": [{
+            "id": "r2",
+            "name": "烟雾告警",
+            "enabled": true,
+            "target_classes": ["smoke"],
+            "debounce_ms": 5000,
+            "severity": "warning"
+        }]
+    });
+    let (status, body) = call(
+        &router,
+        request(
+            "POST",
+            "/api/rules",
+            Some(&token),
+            Some(create_body.clone()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(
+        &router,
+        request("POST", "/api/rules", Some(&token), Some(create_body)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
     // 空 id 必须 400。
     let (status, _) = call(
         &router,
@@ -289,12 +318,19 @@ async fn rules_and_alerts_api_flow() {
     );
 
     // 删除规则后列表为空；重复删除 404。
-    let (status, _) = call(
-        &router,
-        request("DELETE", "/api/rules/r1", Some(&token), None),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    for rule_id in ["r1", "r2"] {
+        let (status, _) = call(
+            &router,
+            request(
+                "DELETE",
+                &format!("/api/rules/{rule_id}"),
+                Some(&token),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
     let (status, body) = call(&router, request("GET", "/api/rules", Some(&token), None)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(json_body(&body)["rules"]

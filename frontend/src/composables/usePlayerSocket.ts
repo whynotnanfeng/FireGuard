@@ -29,6 +29,8 @@ export type StreamState =
 interface DetectionPayload {
   timestamp: number
   timestamp_ms?: number
+  /** 会话内媒体时间（毫秒）：原始流叠框按它匹配，避免墙钟/HLS 延迟造成漂移。 */
+  media_pts_ms?: number
   wall_clock?: number
   boxes?: unknown[]
   frame_width?: number
@@ -320,6 +322,7 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
                 options.detectionBuffer.value.push({
                   timestamp: item.timestamp,
                   timestamp_ms: item.timestamp_ms || Math.round(item.timestamp * 1000),
+                  media_pts_ms: item.media_pts_ms,
                   wall_clock: item.wall_clock || (Date.now() / 1000),
                   boxes: item.boxes,
                   is_history: true,
@@ -336,6 +339,7 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
               options.detectionBuffer.value.push({
                 timestamp: item.timestamp,
                 timestamp_ms: item.timestamp_ms || Math.round(item.timestamp * 1000),
+                media_pts_ms: item.media_pts_ms,
                 wall_clock: item.wall_clock || (Date.now() / 1000),
                 boxes: item.boxes,
                 is_history: item.is_history ?? false,

@@ -10,6 +10,8 @@ import { diagLogger } from '@/utils/diagLogger'
 export interface DetectionBufferEntry {
   timestamp: number
   timestamp_ms?: number
+  /** 会话内媒体时间（毫秒）：与原始流播放位置同一时间基。 */
+  media_pts_ms?: number
   wall_clock?: number
   boxes: any[]
   is_history?: boolean

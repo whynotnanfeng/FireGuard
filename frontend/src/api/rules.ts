@@ -51,7 +51,11 @@ export const rulesApi = {
   list: (): Promise<RuleListRes> =>
     request.get('/rules'),
 
-  /** 批量 upsert；后端接受裸数组或 `{ rules: [...] }`。 */
+  /** 新建：ID 重复时后端返回 409，不会静默覆盖。 */
+  create: (rules: RuleDefinition[]): Promise<RuleUpsertRes> =>
+    request.post('/rules', { rules }),
+
+  /** 批量 upsert（编辑/配置同步）；后端接受裸数组或 `{ rules: [...] }`。 */
   upsert: (rules: RuleDefinition[]): Promise<RuleUpsertRes> =>
     request.put('/rules', { rules }),
 

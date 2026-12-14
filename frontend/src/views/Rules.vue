@@ -414,7 +414,9 @@ async function saveRule() {
   if (!rule) return
   saving.value = true
   try {
-    const res = await rulesApi.upsert([rule])
+    const res = editingId.value
+      ? await rulesApi.upsert([rule])
+      : await rulesApi.create([rule])
     rules.value = res.rules
     message.success(`已保存，当前共 ${res.rules.length} 条规则`)
     modalOpen.value = false

@@ -17,6 +17,7 @@ interface CachedDetectionItem {
   boxes?: unknown[]
   timestamp?: number
   timestamp_ms?: number
+  media_pts_ms?: number
 }
 
 interface CachedDetectionMessage {
@@ -127,6 +128,7 @@ export function usePlayerBootstrap(options: PlayerBootstrapOptions) {
                       allBoxes.push({
                         timestamp: item.timestamp,
                         timestamp_ms: item.timestamp_ms || Math.round(item.timestamp * 1000),
+                        media_pts_ms: item.media_pts_ms,
                         boxes: item.boxes,
                         is_history: false,
                       })

@@ -79,7 +79,8 @@ pub async fn register(
 
     let repo = UserRepository::from_database(state.pool.clone());
     if repo.find_by_username(&body.username).await?.is_some() {
-        return Err(ApiError::bad_request("Username already taken"));
+        // 与组织/规则等创建接口保持一致：重复唯一键返回 409。
+        return Err(ApiError::conflict("用户名已存在"));
     }
 
     let hash = tokio::task::spawn_blocking({

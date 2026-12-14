@@ -9,8 +9,10 @@ All notable changes to the FireGuard project will be documented in this file.
 - 修复视频流实时观看的检测框偏移与颜色不区分：单光任务走原始流 + 前端叠框（已用 4:3 源
   与 1280x720 检测帧验证坐标对齐），双光任务走服务端烧框流（IR 未配准风险低）；前端叠框
   按类别配色（fire/smoke/person/car），与后端 `annotate.rs` 一致。
-- 组织管理：新增改为严格创建，重复 ID 返回 409；更新走 `PUT /organizations/{id}`，
-  不存在返回 404，ID 不可修改。
+- 原始流叠框改用后端 `media_pts_ms`（同一媒体时钟）匹配并在线估计常量偏移，修复单光
+  视频框随时间漂移的问题；墙钟仅作为缺少媒体时间时的兜底。
+- 组织与规则新增改为严格创建：重复 ID 返回 409（`POST /organizations`、`POST /rules`），
+  更新分别走路径接口；注册重名用户名也统一为 409。
 - 审计日志：Web 端把动作代码（如 `organization.create`）显示为中文，未知代码按段翻译。
 - 四版统一到 `E:\FireGuard\`：本版为 `fireguard-dev`，另有 `fireguard-gitlab`、`fireguard-github`、`fireguard-ruanzhu`。
 - 数据库 `fire_detection.db` 中 6 条模型/任务/结果绝对路径随目录迁移更新，完整性校验通过。
