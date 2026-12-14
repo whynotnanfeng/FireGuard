@@ -513,7 +513,8 @@ async fn registration_rules_and_validation() {
         )
         .await
         .0,
-        StatusCode::BAD_REQUEST
+        // 与组织/规则一致：重复唯一键返回 409。
+        StatusCode::CONFLICT
     );
 }
 
