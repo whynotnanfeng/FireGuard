@@ -83,6 +83,8 @@ export interface PlayerSocketOptions {
   refreshDetectionEvents: () => void
   pruneDetectionBuffer: () => void
   initHls: (seekToSeconds?: number, overrideUrl?: string) => void
+  /** 双光任务优先烧框流，单光任务优先原始流。 */
+  preferAnnotated: () => boolean
   loadHistory: () => void
   getHls: () => Hls | null
   getVideo: () => HTMLVideoElement | null
@@ -239,8 +241,10 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
               options.startRunningSecondsCounter(baseSeconds)
             }
           }
-          // 优先使用服务端烧框流，避免原始流 + 前端叠框的坐标/时延偏差。
-          const watchUrl = data.annotated_hls_url || data.hls_url
+          // 双光优先烧框流（IR 未配准风险低）；单光优先原始流 + 前端叠框。
+          const watchUrl = options.preferAnnotated()
+            ? (data.annotated_hls_url || data.hls_url)
+            : (data.hls_url || data.annotated_hls_url)
           if (!options.getHls() && watchUrl) {
             options.initHls(undefined, watchUrl)
           }

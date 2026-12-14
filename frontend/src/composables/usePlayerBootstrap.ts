@@ -46,6 +46,8 @@ export interface PlayerBootstrapOptions {
   isRunningSeconds: () => boolean
   armUnifiedReadyTimeout: () => void
   initHls: (seekToSeconds?: number, overrideUrl?: string) => void
+  /** 双光任务优先烧框流，单光任务优先原始流。 */
+  preferAnnotated: () => boolean
   connect: () => void
   loadHistory: () => Promise<void>
   loadHistoricalBoxes: (startMs: number, endMs: number) => Promise<void> | void
@@ -151,9 +153,11 @@ export function usePlayerBootstrap(options: PlayerBootstrapOptions) {
               if (lastStatus.server_time) {
                 options.setClockOffset(lastStatus.server_time - Date.now())
               }
-              // 观看优先使用服务端烧框流：框与采集帧同源，避免原始流叠框偏移；
-              // 旧快照没有 annotated_hls_url 时回退到 hls_url。
-              options.initHls(undefined, lastStatus.annotated_hls_url || lastStatus.hls_url)
+              // 双光优先烧框流（IR 未配准风险低）；单光优先原始流 + 前端叠框。
+              const watchUrl = options.preferAnnotated()
+                ? (lastStatus.annotated_hls_url || lastStatus.hls_url)
+                : (lastStatus.hls_url || lastStatus.annotated_hls_url)
+              options.initHls(undefined, watchUrl)
             } else {
               options.streamState.value = 'model_loading'
             }

@@ -129,6 +129,11 @@ const lastConfirmedPlayingTime = ref(0)
 
 const taskStore = useTaskStore()
 const poller = usePlayerPoller()
+// 双光任务的 IR/RGB 未必同轴配准，框统一使用 RGB 坐标；这类任务实时观看走
+// 服务端烧框流，避免把 RGB 框叠到未配准的 IR 画面上。单光任务仍走原始流 +
+// 前端叠框（画质/延迟更好，坐标换算已用 4:3 源 + 1280x720 检测帧验证对齐）。
+const currentTaskForWatch = computed(() => taskStore.tasks.find((task) => task.id === props.taskId))
+const dualLightWatch = computed(() => currentTaskForWatch.value?.input_types?.includes('ir') ?? false)
 
 let isActive = true
 let lastDetectionMessageTime = Date.now()
@@ -283,10 +288,8 @@ const { currentChannel, currentTask, isDualStream, toggleChannel, liveStreamUrl,
   resetCalibration: renderer.resetCalibration,
   clearLastValidRecord: () => { lastValidRecord.value = null },
   getPlayMode: () => playMode.value,
-  // 实时观看统一使用服务端烧框流：框与采集帧同源，避免原始流与检测帧的
-  // 分辨率/时间基差异导致叠框偏移；类别颜色也由后端按类别绘制。
-  // 原始流仍照常录制，后续如需低延迟观看可在此恢复 raw 开关。
-  isRawWatch: () => false,
+  // 单光走原始流 + 前端叠框；双光走服务端烧框，规避 IR 未配准导致的框偏移。
+  isRawWatch: () => !dualLightWatch.value,
   reloadSource: (time) => { void hlsSource.initHls(time) },
   onChannelSwap: (channel, time) => {
     // 换通道后旧框属于上一条流，先清掉，等新流的检测批次到达再画。
@@ -365,6 +368,7 @@ const socket = usePlayerSocket({
   loadHistory: () => { void loadHistory() },
   getHls: () => hlsSource.getHls(),
   getVideo: () => videoPlayerRef.value,
+  preferAnnotated: () => dualLightWatch.value,
   seekToLiveAndPlay,
   onClose: () => emit('close'),
   onStatusChange: (status) => emit('status-change', status),
@@ -529,6 +533,7 @@ const bootstrap = usePlayerBootstrap({
   isRunningSeconds,
   armUnifiedReadyTimeout: socket.armUnifiedReadyTimeout,
   initHls: (seek, override) => { void hlsSource.initHls(seek, override) },
+  preferAnnotated: () => dualLightWatch.value,
   connect: () => { void socket.connect() },
   loadHistory,
   loadHistoricalBoxes,
