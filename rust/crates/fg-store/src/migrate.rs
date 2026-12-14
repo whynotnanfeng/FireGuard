@@ -2120,15 +2120,21 @@ mod tests {
         .execute(&pool)
         .await
         .expect("建 v2 tasks 表");
+        // 旧库可能残留同名索引（并行用例/上次迁移）；测试前置统一幂等，
+        // 避免非确定性失败掩盖迁移逻辑本身的问题。
         sqlx::query("DROP INDEX IF EXISTS ix_tasks_user_id")
             .execute(&pool)
             .await
             .expect("清理旧 tasks 索引");
-        sqlx::query("CREATE INDEX ix_tasks_user_id ON tasks(user_id)")
+        sqlx::query("DROP INDEX IF EXISTS ix_tasks_model_id")
+            .execute(&pool)
+            .await
+            .expect("清理旧 tasks 模型索引");
+        sqlx::query("CREATE INDEX IF NOT EXISTS ix_tasks_user_id ON tasks(user_id)")
             .execute(&pool)
             .await
             .expect("建 tasks user 索引");
-        sqlx::query("CREATE INDEX ix_tasks_model_id ON tasks(model_id)")
+        sqlx::query("CREATE INDEX IF NOT EXISTS ix_tasks_model_id ON tasks(model_id)")
             .execute(&pool)
             .await
             .expect("建 tasks model 索引");
