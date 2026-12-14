@@ -24,9 +24,13 @@ export const organizationsApi = {
   list: (): Promise<OrgListRes> =>
     request.get('/organizations'),
 
-  /** 新增或更新（后端按 id 判断 upsert）。 */
-  upsert: (body: OrgInput): Promise<Organization> =>
-    request.put('/organizations', body),
+  /** 新增：组织 ID 重复时后端返回 409，不会静默覆盖。 */
+  create: (body: OrgInput): Promise<Organization> =>
+    request.post('/organizations', body),
+
+  /** 更新：ID 不可变，按路径定位节点。 */
+  update: (id: string, body: OrgInput): Promise<Organization> =>
+    request.put(`/organizations/${encodeURIComponent(id)}`, body),
 
   remove: (id: string): Promise<{ ok: boolean; id: string }> =>
     request.delete(`/organizations/${id}`),

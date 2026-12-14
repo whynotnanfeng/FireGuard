@@ -84,78 +84,89 @@ pub struct OrgInput {
     pub tenant_id: Option<String>,
 }
 
-/// 新增或更新组织节点。
-///
-/// - 新增：父节点必须存在，未显式给出 `tenant_id` 时继承父节点；
-/// - 更新：只允许调整名称/父节点/租户，移动前校验不会形成环；
-/// - 任何操作后整棵树都必须满足“恰好一个根 + 父子租户一致”。
-pub async fn upsert(
-    State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
-    Json(body): Json<OrgInput>,
-) -> ApiResult<Json<Value>> {
+/// 已校验的组织输入：新增与更新共用同一套字段规则，避免两条入口校验不一致。
+struct ParsedOrgInput {
+    id: String,
+    name: String,
+    parent_id: Option<String>,
+    tenant_id: Option<String>,
+}
+
+fn parse_org_input(body: OrgInput) -> ApiResult<ParsedOrgInput> {
     let id = body.id.trim().to_string();
     let name = body.name.trim().to_string();
     if id.is_empty() {
         return Err(ApiError::bad_request("组织 id 不能为空"));
     }
+    if id.chars().count() > 64 {
+        return Err(ApiError::bad_request("组织 id 不能超过 64 个字符"));
+    }
     if name.is_empty() {
         return Err(ApiError::bad_request("组织名称不能为空"));
+    }
+    if name.chars().count() > 128 {
+        return Err(ApiError::bad_request("组织名称不能超过 128 个字符"));
     }
     let parent_id = body
         .parent_id
         .as_ref()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
+    let tenant_id = body
+        .tenant_id
+        .as_ref()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    Ok(ParsedOrgInput {
+        id,
+        name,
+        parent_id,
+        tenant_id,
+    })
+}
 
+/// 新增组织节点。
+///
+/// ID 唯一性由服务端校验：重复 ID 返回 409，不允许静默覆盖已有组织。
+pub async fn create(
+    State(state): State<AppState>,
+    AuthUser { user }: AuthUser,
+    Json(body): Json<OrgInput>,
+) -> ApiResult<Json<Value>> {
+    let input = parse_org_input(body)?;
     let repo = OrgRepository::from_database(state.pool.clone());
-    let existing = repo.get(&id).await?;
+    if repo.get(&input.id).await?.is_some() {
+        return Err(ApiError::conflict(format!("组织 ID 已存在: {}", input.id)));
+    }
+
     let rows = load_orgs(&state).await?;
     let mut tree = tree_from_rows(&rows);
-
-    let (created_at, tenant_id) = if let Some(row) = &existing {
-        // 已存在的节点：默认保留原租户，显式变更时按整棵树重新校验。
-        let tenant = body
+    let tenant = match (&input.tenant_id, &input.parent_id) {
+        (Some(tenant), _) => Some(tenant.clone()),
+        (None, Some(parent)) => tree
+            .nodes
+            .get(parent)
+            .ok_or_else(|| ApiError::bad_request(format!("父组织节点不存在: {parent}")))?
             .tenant_id
-            .clone()
-            .or_else(|| none_if_empty(&row.tenant_id));
-        tree.move_node(&id, parent_id.as_deref())
-            .map_err(org_error)?;
-        if let Some(node) = tree.nodes.get_mut(&id) {
-            node.name = name.clone();
-            node.tenant_id = tenant.clone();
-        }
-        (row.created_at, tenant)
-    } else {
-        let tenant = match (&body.tenant_id, &parent_id) {
-            (Some(tenant), _) => Some(tenant.trim().to_string()),
-            (None, Some(parent)) => tree
-                .nodes
-                .get(parent)
-                .ok_or_else(|| ApiError::bad_request(format!("父组织节点不存在: {parent}")))?
-                .tenant_id
-                .clone(),
-            (None, None) => None,
-        };
-        tree.add(OrgNode {
-            id: id.clone(),
-            name: name.clone(),
-            parent_id: parent_id.clone(),
-            tenant_id: tenant.clone(),
-        })
-        .map_err(org_error)?;
-        (now_epoch_ms(), tenant)
+            .clone(),
+        (None, None) => None,
     };
-
+    tree.add(OrgNode {
+        id: input.id.clone(),
+        name: input.name.clone(),
+        parent_id: input.parent_id.clone(),
+        tenant_id: tenant.clone(),
+    })
+    .map_err(org_error)?;
     // 空树 / 单根 / 父子一致；新增第二个根节点会被拒绝。
     tree.validate().map_err(org_error)?;
 
     let row = OrgRow {
-        id: id.clone(),
-        name,
-        parent_id: parent_id.unwrap_or_default(),
-        tenant_id: tenant_id.unwrap_or_default(),
-        created_at,
+        id: input.id.clone(),
+        name: input.name,
+        parent_id: input.parent_id.unwrap_or_default(),
+        tenant_id: tenant.unwrap_or_default(),
+        created_at: now_epoch_ms(),
     };
     repo.upsert(&row).await?;
 
@@ -163,8 +174,70 @@ pub async fn upsert(
         &state,
         &user.id,
         &user.username,
-        "organization.upsert",
-        &id,
+        "organization.create",
+        &row.id,
+        "",
+        "",
+        "success",
+    )
+    .await;
+
+    Ok(Json(org_to_json(&row)))
+}
+
+/// 更新组织节点：ID 不可变，只允许调整名称 / 父节点 / 租户。
+pub async fn update(
+    State(state): State<AppState>,
+    AuthUser { user }: AuthUser,
+    Path(org_id): Path<String>,
+    Json(body): Json<OrgInput>,
+) -> ApiResult<Json<Value>> {
+    let body_id = body.id.trim().to_string();
+    if !body_id.is_empty() && body_id != org_id {
+        return Err(ApiError::bad_request("组织 ID 不可修改"));
+    }
+    let body = OrgInput {
+        id: org_id.clone(),
+        ..body
+    };
+    let input = parse_org_input(body)?;
+
+    let repo = OrgRepository::from_database(state.pool.clone());
+    let existing = repo
+        .get(&org_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Organization not found"))?;
+    let rows = load_orgs(&state).await?;
+    let mut tree = tree_from_rows(&rows);
+
+    // 未显式给出租户时保留原租户；显式变更后按整棵树重新校验。
+    let tenant = input
+        .tenant_id
+        .clone()
+        .or_else(|| none_if_empty(&existing.tenant_id));
+    tree.move_node(&org_id, input.parent_id.as_deref())
+        .map_err(org_error)?;
+    if let Some(node) = tree.nodes.get_mut(&org_id) {
+        node.name = input.name.clone();
+        node.tenant_id = tenant.clone();
+    }
+    tree.validate().map_err(org_error)?;
+
+    let row = OrgRow {
+        id: org_id.clone(),
+        name: input.name,
+        parent_id: input.parent_id.unwrap_or_default(),
+        tenant_id: tenant.unwrap_or_default(),
+        created_at: existing.created_at,
+    };
+    repo.upsert(&row).await?;
+
+    crate::audit::record_actor(
+        &state,
+        &user.id,
+        &user.username,
+        "organization.update",
+        &org_id,
         "",
         "",
         "success",

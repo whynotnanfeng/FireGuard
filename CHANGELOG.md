@@ -6,6 +6,11 @@ All notable changes to the FireGuard project will be documented in this file.
 
 - 修复便携版配合本机模拟器时 RTSP/RTMP 源被“保留网段”校验拒绝（400）：媒体源允许
   loopback（`rtsp://127.0.0.1:...`），HTTP(S) 的 loopback 仍被 SSRF 防护拒绝。
+- 修复视频流实时观看的检测框偏移与颜色不区分：实时统一使用服务端烧框流（与采集帧同源），
+  前端叠框按类别配色（fire/smoke/person/car），与后端 `annotate.rs` 一致。
+- 组织管理：新增改为严格创建，重复 ID 返回 409；更新走 `PUT /organizations/{id}`，
+  不存在返回 404，ID 不可修改。
+- 审计日志：Web 端把动作代码（如 `organization.create`）显示为中文，未知代码按段翻译。
 - 四版统一到 `E:\FireGuard\`：本版为 `fireguard-dev`，另有 `fireguard-gitlab`、`fireguard-github`、`fireguard-ruanzhu`。
 - 数据库 `fire_detection.db` 中 6 条模型/任务/结果绝对路径随目录迁移更新，完整性校验通过。
 - `ruanzhu` 存档版恢复 24 项软著材料（来自 dev 历史 `1980b39`），并完成前端 UI 汉化。

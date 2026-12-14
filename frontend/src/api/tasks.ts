@@ -89,6 +89,7 @@ export interface SnapshotStatus {
   status?: string
   message?: string
   hls_url?: string
+  annotated_hls_url?: string
   webrtc_url?: string
   server_time?: number
   cumulative_running_seconds?: number

@@ -283,7 +283,10 @@ const { currentChannel, currentTask, isDualStream, toggleChannel, liveStreamUrl,
   resetCalibration: renderer.resetCalibration,
   clearLastValidRecord: () => { lastValidRecord.value = null },
   getPlayMode: () => playMode.value,
-  isRawWatch: () => hlsSource.watchMode.value === 'raw',
+  // 实时观看统一使用服务端烧框流：框与采集帧同源，避免原始流与检测帧的
+  // 分辨率/时间基差异导致叠框偏移；类别颜色也由后端按类别绘制。
+  // 原始流仍照常录制，后续如需低延迟观看可在此恢复 raw 开关。
+  isRawWatch: () => false,
   reloadSource: (time) => { void hlsSource.initHls(time) },
   onChannelSwap: (channel, time) => {
     // 换通道后旧框属于上一条流，先清掉，等新流的检测批次到达再画。
