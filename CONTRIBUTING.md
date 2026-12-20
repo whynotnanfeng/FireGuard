@@ -127,28 +127,16 @@ regenerate and commit it together with any API change.
 - Release preparation happens on `release/<version>` branches; hotfixes are cherry-picked back to `main`.
 - No long-lived feature branches forked from archived copies.
 
-## Commit messages — Conventional Commits
+## Commit messages — empty
 
-Use [Conventional Commits](https://www.conventionalcommits.org/). **Empty commit messages are forbidden.**
+Commit messages are intentionally **empty** for this repository. Do not write a subject or body and
+do not use `Conventional Commits` prefixes; create commits with an empty message file:
 
-```
-<type>(<scope>): <subject>
-```
-
-- `type` — one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`.
-- `scope` — the affected area: `portable`, `platform`, or `core`. Use `docs` / `ci` only for documentation-only or tooling-only changes.
-- `subject` — imperative, concise, in Chinese (project convention).
-
-Examples:
-
-```
-feat(portable): 关闭匿名注册并改为首启管理员初始化
-fix(core): 续存时 track_id 从历史最大值继续
-docs(core): 补充契约版本兼容说明
-chore(ci): 固定 Rust 工具链到 1.92.0
+```bash
+git commit --allow-empty-message -F /dev/null
 ```
 
-A breaking change must be called out in the commit footer (`BREAKING CHANGE: ...`) and in the PR.
+Author and committer must be `NanFeng <swmayifan@163.com>`.
 
 ## Pull requests
 

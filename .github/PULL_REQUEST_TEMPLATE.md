@@ -29,7 +29,7 @@
 
 ## Checklist
 
-- [ ] Commit messages follow Conventional Commits (`type(scope): subject`, scope ∈ `core` / `portable` / `platform`)
+- [ ] Commit messages are empty (project convention; author/committer = `NanFeng <swmayifan@163.com>`)
 - [ ] No new `unwrap()` / `expect()` outside tests
 - [ ] No errors swallowed with `let _ =`
 - [ ] SQL changes are in `fg-store` only
