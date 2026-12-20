@@ -1298,3 +1298,28 @@ V5.0 尝试客户端 Canvas overlay 渲染检测框，但因 hls.js 缓冲延迟
   通道（`index > 0`）加了 `entries.back()` 兜底，RGB 通道匹配不到就成段留空
   （实测 523 个 RGB 分片 0 个带框，IR 10 个分片带框）。现两条通道统一用最新一条检测兜底
   （空批次即清框，检测停摆 >0.8s 不画框）。
+
+## [Unreleased] - 2026-12-20（续）"同组织成员 WS 鉴权 / 重连预算与遮罩修复"
+
+### Fixed
+
+- **同组织成员打开共享任务时一直显示“网络不稳定，尝试重连中”**：`/ws/stream` 与 `/ws/live`
+  只允许任务属主（`owner_id == claims.sub`），而同组织成员在 REST 与 HLS 上按数据范围可见——
+  画面正常播放，WS 握手却一直 403。现两处 WS 路由统一复用 `load_task`（与 REST/媒体同一套
+  数据范围可见性，不可见按 404，不暴露任务存在性）。
+- **WS 重连无限循环**：`connect()` 开头每次重试都把 `wsReconnectCount` 清零，5 次上限永远到不了，
+  WS 持续失败时每 3s 无限重连；改为只在外部重新发起 `connect()` 时清零，内部重试走
+  `scheduleReconnect` 累加预算（票据获取失败也计入重试）。
+- **重连遮罩不消失**：重连期间 `streamState='recovering'` 时视频其实仍在正常播放，遮罩却盖住画面；
+  现 `recovering` 时若画面已可播则不显示全屏遮罩（检测过期仍由右上角“检测恢复中”小徽标提示），
+  `onVideoPlaying` 也会把 `recovering` 切回 `running`；画面正常时 WS 断开不再把状态切到 `recovering`。
+- **`ws.onerror` 无条件调用 `loadHistory()`** 的遗留逻辑移除（该选项已无消费者），
+  避免每次 WS 错误都触发一次历史汇总请求。
+- **`/ws/stream` 重试耗尽**不再笼统报“后端服务已重启”：按任务真实状态区分“连接不稳定 / 任务已停止 /
+  无法同步后台状态”；若 HLS 画面仍在播放则保持画面、只停止重连。
+
+### Tests
+
+- `fg-server/tests/rbac_sso.rs` 新增 `ws_stream_allows_org_members_and_rejects_outsiders`：
+  真实 TCP 握手验证属主 / 同组织成员可升级（101）、外部组织 404、无效票据 401。
+- 新增 `scripts/check_ws_shared.mjs` 并在 `test_modalities.ps1` RBAC 段接入；E2E **87/87 通过**。

@@ -422,7 +422,6 @@ const socket = usePlayerSocket({
   refreshDetectionEvents,
   pruneDetectionBuffer,
   initHls: (seek, override) => { void initLiveOrHls(seek, override) },
-  loadHistory: () => { void loadHistory() },
   getHls: () => hlsSource.getHls(),
   getVideo: () => videoPlayerRef.value,
   setWatchMode: (mode) => { serverWatchMode.value = mode },
@@ -599,6 +598,12 @@ const showVideoOverlay = computed(() => {
   // 视频已经能播时，模型初始化不能再用全屏遮罩挡住画面；
   // 检测状态改由右上角小徽标提示（PlayerFrameOverlay 内）。
   if (streamState.value === 'model_loading') {
+    const video = videoPlayerRef.value
+    if (video && video.readyState >= 2 && isVideoActuallyPlaying.value) return false
+  }
+  // 重连只影响检测数据通道（WS）；HLS 画面仍在正常播放时不能用“网络不稳定”
+  // 全屏遮罩盖住画面——WS 断开可能是暂时的或与画面无关，检测过期另有右上角小徽标提示。
+  if (streamState.value === 'recovering') {
     const video = videoPlayerRef.value
     if (video && video.readyState >= 2 && isVideoActuallyPlaying.value) return false
   }

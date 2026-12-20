@@ -62,7 +62,9 @@ export function useVideoElementEvents(options: VideoElementOptions) {
   function onVideoPlaying() {
     options.isVideoActuallyPlaying.value = true
     options.lastConfirmedPlayingTime.value = Date.now()
-    if (options.streamState.value === 'buffering') {
+    // 画面确实在播放：buffering 与 WS 重连中的 recovering 都应回到 running
+    //（WS 断开不影响已烧框的 HLS 画面，否则“重连中”状态会一直挂着不消失）。
+    if (options.streamState.value === 'buffering' || options.streamState.value === 'recovering') {
       options.streamState.value = 'running'
     }
     options.isVideoPaused.value = false

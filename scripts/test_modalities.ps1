@@ -759,7 +759,27 @@ try {
     $shareTasks = Invoke-Api "GET" "/api/tasks?limit=20" | ConvertFrom-Json
     $shareCount = @($shareTasks.items).Count
     Add-Result "RBAC" "同组织新账号可见超管创建的任务" ($shareCount -ge 1) "count=$shareCount total=$($shareTasks.total)"
+    $shareToken = $shareLogin.access_token
+    $wsTaskId = @($shareTasks.items)[0].id
     $token = $oldToken
+    # 同组织成员共享任务的 WS 鉴权：/ws/stream 必须与 REST/HLS 一致（按数据范围可见），
+    # 否则同组织成员画面正常但 WS 一直 403，播放器停在“网络不稳定，尝试重连中”。
+    $outOrgFile = Write-JsonFile "org_out.json" '{"name":"验收外部组织"}'
+    $outOrg = Invoke-Api "POST" "/api/organizations" @("-H", "Content-Type: application/json", "-d", "@$outOrgFile") | ConvertFrom-Json
+    $outUser = "out_$stamp"
+    $outRegFile = Write-JsonFile "reg_out.json" (@{ username = $outUser; password = "secret123" } | ConvertTo-Json -Compress)
+    $outReg = Invoke-Api "POST" "/api/auth/register" @("-H", "Content-Type: application/json", "-d", "@$outRegFile") | ConvertFrom-Json
+    $outAccessFile = Write-JsonFile "out_access.json" (@{ org_id = $outOrg.id; roles = @("operator") } | ConvertTo-Json -Compress)
+    $null = Invoke-Api "PUT" "/api/users/$($outReg.id)/access" @("-H", "Content-Type: application/json", "-d", "@$outAccessFile") | ConvertFrom-Json
+    $outLoginFile = Write-JsonFile "login_out.json" (@{ username = $outUser; password = "secret123" } | ConvertTo-Json -Compress)
+    $outLogin = Invoke-Api "POST" "/api/auth/login" @("-H", "Content-Type: application/json", "-d", "@$outLoginFile") | ConvertFrom-Json
+    $wsCheckScript = Join-Path $repo "scripts\check_ws_shared.mjs"
+    $wsRaw = & node $wsCheckScript $baseUrl $oldToken $shareToken $outLogin.access_token $wsTaskId 2>&1
+    $wsCode = $LASTEXITCODE
+    $wsText = ($wsRaw -join "`n")
+    $wsJson = $null
+    try { $wsJson = $wsText | ConvertFrom-Json } catch { }
+    Add-Result "RBAC" "同组织成员可建立任务 WS（属主/成员 101，外部组织拒绝）" ([bool]$wsJson.ok -and $wsCode -eq 0) $wsText
     # 多角色权限取并集：审计管理员 + 操作员可并存，不再按“冲突”拦截。
     $unionAccessFile = Write-JsonFile "union_roles.json" (@{ org_id = $org.id; roles = @("audit_admin", "operator") } | ConvertTo-Json -Compress)
     $unionUpdated = Invoke-Api "PUT" "/api/users/$($reg.id)/access" @("-H", "Content-Type: application/json", "-d", "@$unionAccessFile") | ConvertFrom-Json

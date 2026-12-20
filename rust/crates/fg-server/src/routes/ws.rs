@@ -66,13 +66,10 @@ pub async fn stream(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let claims = decode_ws_ticket(&q.ticket, &state.cfg.secret_key)?;
-    let owner = fg_store::repo::TaskRepository::from_database(state.pool.clone())
-        .owner_id(&task_id)
-        .await?;
-    match owner {
-        Some(user_id) if user_id == claims.sub => {}
-        _ => return Err(ApiError::forbidden("Forbidden: Task unreachable")),
-    }
+    // 权限与 REST/媒体一致：属主或数据范围内可见（同组织共享）。只认属主会把
+    // 同组织成员挡在 WS 外：他们的 REST 和 HLS 都正常，唯独 WS 403，播放器会
+    // 一直停在“网络不稳定，尝试重连中”。不可见按 404 处理，不暴露任务存在性。
+    crate::routes::tasks::load_task(&state, &task_id, &claims.sub).await?;
 
     let pool = state.pool.clone();
     let mut rx = state.bus.subscribe(&format!("detections:{task_id}"));
@@ -242,13 +239,8 @@ pub async fn live(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let claims = decode_ws_ticket(&q.ticket, &state.cfg.secret_key)?;
-    let owner = fg_store::repo::TaskRepository::from_database(state.pool.clone())
-        .owner_id(&task_id)
-        .await?;
-    match owner {
-        Some(user_id) if user_id == claims.sub => {}
-        _ => return Err(ApiError::forbidden("Forbidden: Task unreachable")),
-    }
+    // 与 `/ws/stream` 一致：按数据范围判断可见性（同组织成员可观看，见 load_task）。
+    crate::routes::tasks::load_task(&state, &task_id, &claims.sub).await?;
     let channel_idx = match q.channel.as_deref().unwrap_or("rgb") {
         "ir" => 1usize,
         _ => 0usize,

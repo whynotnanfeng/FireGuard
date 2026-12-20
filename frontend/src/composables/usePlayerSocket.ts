@@ -89,7 +89,6 @@ export interface PlayerSocketOptions {
   initHls: (seekToSeconds?: number, overrideUrl?: string) => void
   /** 记录后端声明的观看通道类型（raw 需要前端叠框，annotated 画面已烧框）。 */
   setWatchMode: (mode: 'raw' | 'annotated') => void
-  loadHistory: () => void
   getHls: () => Hls | null
   getVideo: () => HTMLVideoElement | null
   seekToLiveAndPlay: () => void
@@ -417,15 +416,77 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
     }
   }
 
-  async function connect() {
+  /** 重试耗尽：按任务真实状态给出可操作原因（未能握手可能只是 403/404，
+   * 不能再笼统地报“后端服务已重启”）。
+   * 若 HLS 画面其实仍在正常播放（烧框流不依赖 WS），不切 exception 遮住画面，
+   * 只停止重连；检测过期由右上角“检测恢复中”小徽标提示。 */
+  function failAfterRetries(taskId: string) {
+    const video = options.getVideo()
+    const playing = !!video && !video.paused && video.readyState >= 2
+    tasksApi.get(taskId).then(task => {
+      if (task.status === 'running' && playing) {
+        logger.warn('websocket', 'WS 重连耗尽但画面仍在播放，保持当前状态', { taskId })
+        if (options.streamState.value === 'recovering') options.streamState.value = 'running'
+        return
+      }
+      options.streamState.value = 'exception'
+      options.errorMsg.value = task.status === 'running'
+        ? t('player.error.connectionUnstable')
+        : t('player.error.connectionClosedTaskStopped')
+      options.onStatusChange('exception')
+    }).catch(() => {
+      if (playing) {
+        if (options.streamState.value === 'recovering') options.streamState.value = 'running'
+        return
+      }
+      options.streamState.value = 'exception'
+      options.errorMsg.value = t('player.error.connectionClosedNoState')
+      options.onStatusChange('exception')
+    })
+  }
+
+  /**
+   * 安排一次内部重连（消耗重试预算）。
+   *
+   * 预算只在外部重新发起 connect() 或握手成功（onopen）时清零；内部重试一律
+   * 走这里累加，保证 5 次上限真正生效。此前 connect() 开头每次归零，WS 持续
+   * 失败（如权限 403 / 任务不可见）会每 3s 无限重连，遮罩永远停在
+   * “网络不稳定，尝试重连中”。
+   */
+  function scheduleReconnect(taskId: string, isBackendRestart: boolean) {
+    if (wsReconnectCount.value >= WS_MAX_RECONNECT) {
+      failAfterRetries(taskId)
+      return
+    }
+    wsReconnectCount.value++
+    // 画面正常播放（running）时 WS 断开只影响检测推送：不要切到 recovering，
+    // 否则每轮重试都会把“网络不稳定，尝试重连中”重新盖回画面上；检测过期另有
+    // 右上角“检测恢复中”小徽标（useDetectionStale）。只有非 running 状态（无画面）
+    // 才需要 recovering 全屏遮罩。
+    if (options.streamState.value !== 'running') {
+      options.streamState.value = 'recovering'
+    }
+    const baseDelay = isBackendRestart ? 3000 : 1000
+    const delay = Math.min(baseDelay * wsReconnectCount.value, 15000)
+    setTimeout(() => {
+      if (options.isActive()) {
+        void connect(true)
+      }
+    }, delay)
+  }
+
+  async function connect(isRetry = false) {
     options.setActive(true)
 
+    if (!isRetry) {
+      // 外部主动发起（首次连接 / 切任务 / 续存回实时 / 过期看门狗）：重新给足预算。
+      wsReconnectCount.value = 0
+    }
     if (options.streamState.value !== 'running') {
-      options.streamState.value = 'connecting'
+      options.streamState.value = isRetry ? 'recovering' : 'connecting'
     }
     options.errorMsg.value = ''
     options.retryAttempt.value = 0
-    wsReconnectCount.value = 0
     options.pendingRecords.value = []
 
     // 长时间停留在 connecting（例如 15s）时给出明确错误，而不是一直显示灰罩。
@@ -446,7 +507,7 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
       ticket = (await authApi.wsTicket()).ticket
     } catch (e) {
       logger.error('websocket', 'Failed to obtain ws ticket', { taskId })
-      if (options.isActive()) setTimeout(() => { if (options.isActive()) void connect() }, 3000)
+      if (options.isActive()) scheduleReconnect(taskId, false)
       return
     }
     if (!options.isActive()) return
@@ -454,6 +515,8 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
 
     ws.onopen = () => {
       logger.info('websocket', 'Connected', { taskId })
+      // 握手成功：重连预算清零（之后若再断开又是新的 5 次）。
+      wsReconnectCount.value = 0
       // 事件驱动检测记录轮询：由统一 poller 按面板可见性执行。
       options.eventsPollingEnabled.value = true
       options.refreshDetectionEvents()
@@ -474,46 +537,11 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
 
       // 检测后端重启（code 1006 = 异常关闭），延长重连间隔避免请求堆积。
       const isBackendRestart = event.code === 1006 || event.code === 1011
-
-      if (wsReconnectCount.value < WS_MAX_RECONNECT) {
-        wsReconnectCount.value++
-        options.streamState.value = 'recovering'
-        const baseDelay = isBackendRestart ? 3000 : 1000
-        const delay = Math.min(baseDelay * wsReconnectCount.value, 15000)
-
-        setTimeout(() => {
-          if (options.isActive()) {
-            void connect()
-          }
-        }, delay)
-      } else {
-        if (isBackendRestart) {
-          options.streamState.value = 'exception'
-          options.errorMsg.value = t('player.error.backendRestarted')
-          options.onStatusChange('exception')
-          return
-        }
-        tasksApi.get(taskId).then(task => {
-          if (task.status === 'running') {
-            options.streamState.value = 'exception'
-            options.errorMsg.value = t('player.error.connectionUnstable')
-            options.onStatusChange('exception')
-          } else {
-            options.streamState.value = 'exception'
-            options.errorMsg.value = t('player.error.connectionClosedTaskStopped')
-            options.onStatusChange('exception')
-          }
-        }).catch(() => {
-          options.streamState.value = 'exception'
-          options.errorMsg.value = t('player.error.connectionClosedNoState')
-          options.onStatusChange('exception')
-        })
-      }
+      scheduleReconnect(taskId, isBackendRestart)
     }
 
     ws.onerror = () => {
       logger.error('websocket', 'WebSocket error', { taskId })
-      options.loadHistory()
     }
   }
 

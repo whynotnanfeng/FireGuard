@@ -1506,3 +1506,111 @@ async fn oidc_require_id_token_rejects_userinfo_fallback() {
         "缺少 id_token 时必须记录原因类别"
     );
 }
+
+// ------------------------------------------------------------ WebSocket 鉴权
+
+/// 原始 HTTP WebSocket 握手：返回状态码（101 = 升级成功，其他 = 被拒绝）。
+///
+/// 只读到响应头为止：升级成功后服务端会持续推送，直接关闭连接即可。
+async fn ws_handshake(addr: std::net::SocketAddr, path: &str) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("连接测试服务");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .expect("发送握手请求");
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) => break,
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf);
+    let first_line = head.lines().next().unwrap_or_default();
+    first_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn ws_stream_allows_org_members_and_rejects_outsiders() {
+    let _gate = gate().await;
+    ratelimit::install(RatelimitPolicy::disabled());
+    let (_dir, state) = new_state().await;
+
+    seed_org(&state, "org-a", "A", "").await;
+    seed_org(&state, "org-b", "B", "org-a").await;
+    seed_user(&state, "u-owner", "owner", "org-a", "operator").await;
+    seed_user(&state, "u-member", "member", "org-a", "operator").await;
+    seed_user(&state, "u-outsider", "outsider", "org-b", "operator").await;
+    seed_task(&state, "task-a", "u-owner", "org-a").await;
+
+    let secret = state.cfg.secret_key.clone();
+    let ticket_for =
+        |uid: &str| fg_server::auth::create_ws_ticket(uid, &secret, 60).expect("签发 ws 票据");
+
+    // 真实监听端口：WebSocket 握手需要可升级的 TCP 连接，oneshot 不适用。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定测试端口");
+    let addr = listener.local_addr().expect("读取测试端口");
+    let router = build_router(state.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    // 属主本人：可升级。
+    assert_eq!(
+        ws_handshake(
+            addr,
+            &format!("/ws/stream/task-a?ticket={}", ticket_for("u-owner"))
+        )
+        .await,
+        101,
+        "属主应能建立检测 WS"
+    );
+    // 同组织成员（数据范围内可见）：此前只认属主会被 403 拒掉，导致同组织成员
+    // 打开共享任务时播放器永远停在“网络不稳定，尝试重连中”。
+    assert_eq!(
+        ws_handshake(
+            addr,
+            &format!("/ws/stream/task-a?ticket={}", ticket_for("u-member"))
+        )
+        .await,
+        101,
+        "同组织成员应能建立检测 WS"
+    );
+    // 其它组织的成员：不可见，返回 404（不暴露任务存在性）。
+    assert_eq!(
+        ws_handshake(
+            addr,
+            &format!("/ws/stream/task-a?ticket={}", ticket_for("u-outsider"))
+        )
+        .await,
+        404,
+        "其它组织成员不得建立检测 WS"
+    );
+    // 无效票据：401。
+    assert_eq!(
+        ws_handshake(addr, "/ws/stream/task-a?ticket=bad-ticket").await,
+        401,
+        "无效票据必须被拒绝"
+    );
+
+    server.abort();
+}
