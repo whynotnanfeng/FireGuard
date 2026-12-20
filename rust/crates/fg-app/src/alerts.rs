@@ -8,11 +8,12 @@
 //! ## 状态机
 //! ```text
 //! New --ack--> Acked --investigate--> Investigating --resolve--> Resolved
-//!  |             |                       |
-//!  +-------------+-----------------------+--resolve--> Resolved
+//!                |                       |
+//!                +----------resolve------+--> Resolved（需先认领）
 //! ```
-//! 只有 `New` 告警参与自动升级；`Acked` / `Investigating` 表示已有人接手，
-//! 不再对空升级。`Resolved` 是终态，之后同去重键再命中会新建一条告警。
+//! `New` 必须先被认领才能处置/办结；只有 `New` 告警参与自动升级；`Acked` /
+//! `Investigating` 表示已有人接手，不再对空升级。`Resolved` 是终态，之后同去重键
+//! 再命中会新建一条告警。系统不会因为目标消失而自动办结告警。
 //!
 //! ## 去重与升级
 //! - 去重键 = 规则 + 任务 + 命中类别集合（由 [`RuleHit::dedupe_key`] 生成）。
@@ -167,11 +168,17 @@ pub struct AlertManager {
 
 impl AlertManager {
     pub fn new(config: AlertConfig) -> Self {
+        Self::with_next_id(config, 0)
+    }
+
+    /// 以指定编号为起点创建管理器：续存会话传入历史最大告警序号，
+    /// 保证新会话的告警 ID 不与上一轮已落库告警冲突。
+    pub fn with_next_id(config: AlertConfig, next_id: u64) -> Self {
         Self {
             config,
             alerts: HashMap::new(),
             by_dedupe: HashMap::new(),
-            next_id: 0,
+            next_id,
         }
     }
 
@@ -333,28 +340,6 @@ impl AlertManager {
         alert.status = AlertStatus::Resolved;
         alert.resolved_at_ms = Some(now_ms);
         alert.updated_at_ms = now_ms;
-        Ok(alert.clone())
-    }
-
-    /// 自动解决：目标消失超过阈值时调用，把原因追加到证据链，便于事后追溯。
-    pub fn resolve_with_reason(
-        &mut self,
-        alert_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<Alert, AlertError> {
-        let max_evidence = self.config.max_evidence;
-        let alert = self
-            .alerts
-            .get_mut(alert_id)
-            .ok_or_else(|| AlertError::NotFound(alert_id.to_string()))?;
-        if alert.status == AlertStatus::Resolved {
-            return Ok(alert.clone());
-        }
-        alert.status = AlertStatus::Resolved;
-        alert.resolved_at_ms = Some(now_ms);
-        alert.updated_at_ms = now_ms;
-        merge_evidence(alert, &[format!("auto_resolve: {reason}")], max_evidence);
         Ok(alert.clone())
     }
 
@@ -790,6 +775,16 @@ mod tests {
         assert_eq!(alert.created_at_ms, 1000);
         assert_eq!(alert.updated_at_ms, 1000);
         assert_eq!(manager.get(&alert.id), Some(&alert));
+    }
+
+    #[test]
+    fn resumed_session_alert_ids_continue_after_history() {
+        // 续存会话从历史最大序号之后编号，避免新告警与上一轮同 ID 覆盖旧告警证据。
+        let mut manager = AlertManager::with_next_id(AlertConfig::default(), 7);
+        let first = create(&mut manager, "r1", "task-1", 1000);
+        assert_eq!(first.id, "alert-task-1-8");
+        let second = create(&mut manager, "r2", "task-1", 1000);
+        assert_eq!(second.id, "alert-task-1-9");
     }
 
     #[test]

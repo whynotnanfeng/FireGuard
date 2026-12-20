@@ -19,7 +19,7 @@ use fg_app::rbac::{DataScope, Principal};
 use fg_app::state::AppState;
 use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_store::models::ModelRow;
-use fg_store::repo::{ModelRepository, UserRepository};
+use fg_store::repo::{ModelRepository, TaskRepository, UserRepository};
 
 const DEFAULT_MODEL_LOAD_TIMEOUT_SECS: u64 = 30;
 
@@ -258,12 +258,29 @@ pub async fn create(
         ));
     }
 
+    // 客户端上传幂等键：浏览器偶发在服务端成功落库后收不到响应（Network Error），
+    // 自动/手动重试时带同一个 `upload_id`，这里直接返回已创建的模型，避免重复模型与重复文件。
+    // 放在模型校验/解析之前：命中重复时无需再加载一次 ONNX。
+    let repo = ModelRepository::from_database(state.pool.clone());
+    let requested_id = fields
+        .get("upload_id")
+        .and_then(|raw| Uuid::parse_str(raw.trim()).ok());
+    let mut id = Uuid::new_v4().to_string();
+    if let Some(requested) = requested_id {
+        let key = requested.to_string();
+        if let Some(existing) = repo.model(&key).await? {
+            if existing.user_id == user.id {
+                return Ok((StatusCode::OK, Json(model_to_json(&existing))));
+            }
+        } else {
+            id = key;
+        }
+    }
+
     let limits = ModelLimits::from_env();
     // 先校验再加载：违规文件在落盘前就被拒绝，磁盘上不会留下半成品。
     model_guard::validate_model_file(&file.path, &file.filename, &limits).map_err(reject_to_api)?;
     let (class_names, label_map) = inspect_model(&state, &file.path).await?;
-
-    let id = Uuid::new_v4().to_string();
     tokio::fs::create_dir_all(&model_dir).await?;
     let file_path = model_dir.join(format!("{id}.onnx"));
     // 临时文件与目标同卷，rename 是原子操作，不会出现半个模型文件被加载。
@@ -282,7 +299,6 @@ pub async fn create(
         });
 
     let created = now_epoch_ms();
-    let repo = ModelRepository::from_database(state.pool.clone());
     repo.insert_model(&fg_store::repo::NewModel {
         id: &id,
         user_id: &user.id,
@@ -335,11 +351,26 @@ pub struct ModelUpdate {
     pub name: Option<String>,
     pub description: Option<String>,
     pub label_config: Option<Value>,
+    /// 支持输入类型（rgb / ir）；缺省时保留原值。
+    pub input_types: Option<Vec<String>>,
+    /// 模型默认置信度阈值；缺省时保留原值。
+    pub default_threshold: Option<f64>,
+}
+
+/// 输入类型只允许 rgb / ir，且至少一种。
+fn validate_input_types(input_types: &[String]) -> ApiResult<()> {
+    if input_types.is_empty() || input_types.iter().any(|t| t != "rgb" && t != "ir") {
+        return Err(ApiError::bad_request(
+            "input_types must be JSON array of \"rgb\"/\"ir\"",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn update(
     State(state): State<AppState>,
-    AuthUser { user }: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(model_id): Path<String>,
     Json(body): Json<ModelUpdate>,
 ) -> ApiResult<Json<Value>> {
@@ -348,22 +379,71 @@ pub async fn update(
         .model(&model_id)
         .await?
         .ok_or_else(|| ApiError::not_found("Model not found"))?;
-    let principal = AuthUser { user }.principal();
+    let principal = auth.principal();
     if !model_visible(&state, &principal, &row).await? {
         return Err(ApiError::not_found("Model not found"));
     }
 
-    let label_config = body
-        .label_config
-        .map(|v| serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string()))
-        .or(row.label_config.clone());
+    let name = body
+        .name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| row.name.clone());
+    let input_types = body.input_types.unwrap_or_else(|| {
+        serde_json::from_str::<Vec<String>>(&row.input_types).unwrap_or_else(|_| vec!["rgb".into()])
+    });
+    validate_input_types(&input_types)?;
+    let default_threshold = body.default_threshold.unwrap_or(row.default_threshold);
+    if !default_threshold.is_finite() || !(0.0..=1.0).contains(&default_threshold) {
+        return Err(ApiError::bad_request(
+            "default_threshold must be between 0 and 1",
+        ));
+    }
+    // null 表示显式清空映射；缺省则保留原值。
+    let label_config = match body.label_config {
+        Some(Value::Null) => None,
+        Some(value) => Some(serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string())),
+        None => row.label_config.clone(),
+    };
+
     repo.update_model(
         &model_id,
-        &body.name.unwrap_or(row.name),
-        &body.description.unwrap_or(row.description),
+        &name,
+        &body.description.unwrap_or_else(|| row.description.clone()),
+        &serde_json::to_string(&input_types).unwrap_or_else(|_| "[\"rgb\"]".to_string()),
         label_config.as_deref(),
+        default_threshold,
     )
     .await?;
+
+    // 模型的标签映射/阈值/输入类型参与检测计划构建；递增引用任务的配置版本，
+    // 让正在运行的任务在 5 秒内热加载新配置（否则要 stop→execute 才生效）。
+    match repo.tasks_referencing_model(&model_id).await {
+        Ok(task_ids) => {
+            for task_id in task_ids {
+                if let Err(err) = TaskRepository::from_database(state.pool.clone())
+                    .bump_config_version(&task_id)
+                    .await
+                {
+                    tracing::warn!(
+                        "[Model] 更新模型 {model_id} 后递增任务 {task_id} 配置版本失败: {err}"
+                    );
+                }
+            }
+        }
+        Err(err) => tracing::warn!("[Model] 查询引用任务失败 model={model_id}: {err}"),
+    }
+
+    audit::record(
+        &state,
+        Some(&auth),
+        "model.update",
+        &format!("model:{model_id}"),
+        &format!("name={name}"),
+        &audit::client_ip(&headers),
+        "success",
+    )
+    .await;
 
     let updated = repo
         .model(&model_id)

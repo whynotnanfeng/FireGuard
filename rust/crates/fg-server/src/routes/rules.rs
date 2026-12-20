@@ -13,6 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::audit;
 use crate::auth::AuthUser;
@@ -120,9 +121,21 @@ pub async fn create(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let rules = parse_rules(body)?;
-    validate_rules(&rules)?;
+    let mut rules = parse_rules(body)?;
     let repo = RuleRepository::from_database(state.pool.clone());
+    // 规则 ID 由服务端生成（前端不再要求用户填写）；仍接受显式 ID 以兼容脚本/导入。
+    for rule in &mut rules {
+        if rule.id.trim().is_empty() {
+            loop {
+                let candidate = format!("rule_{}", &Uuid::new_v4().simple().to_string()[..10]);
+                if repo.get(&candidate).await?.is_none() {
+                    rule.id = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    validate_rules(&rules)?;
     for rule in &rules {
         if repo.get(rule.id.trim()).await?.is_some() {
             return Err(ApiError::conflict(format!(

@@ -181,6 +181,11 @@ fn sample_row() -> AlertRow {
         evidence_json: "[\"track=1 class=fire\"]".to_string(),
         acked_by: String::new(),
         resolved_at_ms: 0,
+        disposition: String::new(),
+        resolution_note: String::new(),
+        resolved_by: String::new(),
+        ack_at_ms: 0,
+        timeline_json: "[]".to_string(),
     }
 }
 

@@ -1,7 +1,7 @@
 //! 规则 → 告警 → 持久化 的端到端管线测试（M5-01 / M5-02）。
 //!
 //! 不依赖 HTTP 与媒体链路：用临时 SQLite 装配仓储，验证规则从库中读取、
-//! 求值命中、告警去重合并、升级/自动解决后能原样回读。
+//! 求值命中、告警去重合并、升级后能原样回读；目标消失不会自动办结。
 
 use fg_app::alerts::{Alert, AlertAction, AlertConfig, AlertManager};
 use fg_app::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, SnapshotTarget};
@@ -141,18 +141,11 @@ async fn rule_hit_becomes_persisted_alert() {
     assert_eq!(stored.escalation_level, 1);
     assert_eq!(stored.severity, "critical");
 
-    // 自动解决：目标消失后写入原因并持久化。
-    let resolved = manager
-        .resolve_with_reason(&created.id, "目标已消失 60s", 130_000)
-        .expect("自动解决");
-    alerts
-        .upsert(&to_record(&resolved))
-        .await
-        .expect("持久化解决");
+    // 目标消失不会自动办结：没有人工处置时告警保持待处理状态。
     let stored = alerts.get(&created.id).await.expect("读取告警").unwrap();
-    assert_eq!(stored.status, "resolved");
-    assert_eq!(stored.resolved_at_ms, 130_000);
-    assert!(stored.evidence_json.contains("auto_resolve"));
+    assert_eq!(stored.status, "new");
+    assert_eq!(stored.resolved_at_ms, 0);
+    assert!(!stored.evidence_json.contains("auto_resolve"));
 }
 
 /// 构造一次不再被去抖抑制的命中，用于合并计数。

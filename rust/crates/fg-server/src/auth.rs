@@ -17,6 +17,7 @@ use sha2::Sha256;
 use crate::error::ApiError;
 use fg_app::rbac::{Principal, Role};
 use fg_app::state::AppState;
+use fg_domain::time::now_epoch_ms;
 use fg_store::models::UserRow;
 use fg_store::repo::UserRepository;
 
@@ -277,11 +278,17 @@ impl AuthUser {
     /// 角色以数据库中的 `users.roles` 为准（token 只用于携带快照）；空角色或
     /// 全部无法解析时按 `viewer` 降级，保证“旧库升级后仍有最小读权限”。
     pub fn principal(&self) -> Principal {
+        let role_codes = normalised_role_codes(&self.user.roles);
+        let roles: Vec<Role> = role_codes
+            .iter()
+            .filter_map(|code| Role::parse(code))
+            .collect();
         Principal {
             user_id: self.user.id.clone(),
             tenant_id: None,
             org_id: org_id_of(&self.user),
-            roles: parse_roles(&self.user.roles),
+            roles,
+            role_codes,
         }
     }
 }
@@ -328,16 +335,70 @@ pub fn parse_roles(raw: &str) -> Vec<Role> {
     roles
 }
 
-/// 仅保留可解析的角色代码，供签发 token 使用；空结果降级为 `viewer`。
+/// 规范化的角色代码列表（保留内置与自定义角色代码，小写去重），供签发 token / 权限求值；
+/// 空结果降级为 `viewer`。
 pub fn normalised_role_codes(raw: &str) -> Vec<String> {
-    let mut codes: Vec<String> = parse_roles(raw)
-        .into_iter()
-        .map(|role| role.code().to_string())
-        .collect();
+    let mut codes: Vec<String> = Vec::new();
+    for code in role_codes(raw) {
+        let normalized = code.trim().to_ascii_lowercase();
+        if !normalized.is_empty() && !codes.contains(&normalized) {
+            codes.push(normalized);
+        }
+    }
     if codes.is_empty() {
         codes.push(Role::Viewer.code().to_string());
     }
     codes
+}
+
+/// 内置超级管理员账号与初始密码（首次启动自动创建，登录后应在用户页自行修改权限/口令）。
+pub const BUILTIN_ADMIN_USERNAME: &str = "fireadmin";
+pub const BUILTIN_ADMIN_PASSWORD: &str = "fireadmin";
+/// `bcrypt("fireadmin", cost=10)` 的预计算摘要：启动时无需再付一次哈希耗时。
+const BUILTIN_ADMIN_HASH: &str = "$2b$10$DJjeVsg3PlKGHF9yGgivkeh0uKJsQGUC4Vrsmoncr6OgiDu0B5M0q";
+pub const BUILTIN_ADMIN_ID: &str = "builtin-fireadmin";
+
+/// 确保内置超级管理员 `fireadmin / fireadmin` 存在。
+///
+/// 只在缺失时创建，不覆盖已有账号（管理员改过密码/权限后不会被启动流程重置）。
+/// 账号已存在但角色为空时补成系统管理员，避免旧库升级后锁死。
+pub async fn ensure_builtin_admin(state: &AppState) -> bool {
+    let repo = UserRepository::from_database(state.pool.clone());
+    match repo.find_by_username(BUILTIN_ADMIN_USERNAME).await {
+        Ok(Some(user)) => {
+            if role_codes(&user.roles).is_empty() {
+                let _ = repo
+                    .update_access(&user.id, &user.org_id, "system_admin")
+                    .await;
+            }
+            false
+        }
+        Ok(None) => {
+            if let Err(err) = repo
+                .insert(
+                    BUILTIN_ADMIN_ID,
+                    BUILTIN_ADMIN_USERNAME,
+                    BUILTIN_ADMIN_HASH,
+                    now_epoch_ms(),
+                )
+                .await
+            {
+                tracing::warn!("[Auth] 创建内置管理员失败: {err}");
+                return false;
+            }
+            let _ = repo
+                .update_access(BUILTIN_ADMIN_ID, "", "system_admin")
+                .await;
+            tracing::warn!(
+                "[Auth] 已创建内置超级管理员 {BUILTIN_ADMIN_USERNAME}（初始密码 {BUILTIN_ADMIN_PASSWORD}），请登录后尽快修改密码"
+            );
+            true
+        }
+        Err(err) => {
+            tracing::warn!("[Auth] 查询内置管理员失败: {err}");
+            false
+        }
+    }
 }
 
 #[cfg(test)]

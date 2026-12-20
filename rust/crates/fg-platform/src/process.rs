@@ -138,6 +138,111 @@ pub fn show_error_dialog(title: &str, message: &str) {
     }
 }
 
+/// 询问用户「是 / 否」（是=true）。
+///
+/// 只在发布版（Windows 图形子系统）弹模态框；调试构建与非 Windows 平台直接返回 false，
+/// 避免自动化测试/脚本被模态框卡住。
+pub fn show_choice_dialog(title: &str, message: &str) -> bool {
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO,
+        };
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let (t, m) = (wide(title), wide(message));
+        let result = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                m.as_ptr(),
+                t.as_ptr(),
+                MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+            )
+        };
+        result == IDYES
+    }
+    #[cfg(not(all(windows, not(debug_assertions))))]
+    {
+        eprintln!("{title}: {message}");
+        false
+    }
+}
+
+/// 用系统命令结束指定进程（含子进程树）。返回是否执行成功。
+pub fn kill_pid(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        if pid == std::process::id() || pid == 0 {
+            return false;
+        }
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        hide_console(&mut cmd);
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        if pid == std::process::id() || pid == 0 {
+            return false;
+        }
+        Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+/// 查询正在监听指定 TCP 端口的进程：返回 `(pid, 进程映像名)`。
+///
+/// Windows 通过 `netstat` + `tasklist` 解析，不依赖额外 crate；其他平台返回 None
+/// （由调用方退化为“端口被占用”的通用提示）。
+pub fn port_owner(port: u16) -> Option<(u32, String)> {
+    #[cfg(windows)]
+    {
+        let mut netstat = Command::new("netstat");
+        netstat.args(["-ano", "-p", "tcp"]);
+        hide_console(&mut netstat);
+        let output = netstat.output().ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let suffix = format!(":{port}");
+        let mut pid: Option<u32> = None;
+        for line in text.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            // 形如：TCP    127.0.0.1:8000    0.0.0.0:0    LISTENING    1234
+            if cols.len() < 5 || !cols[0].eq_ignore_ascii_case("TCP") {
+                continue;
+            }
+            if cols[3].eq_ignore_ascii_case("LISTENING") && cols[1].ends_with(&suffix) {
+                if let Ok(value) = cols[cols.len() - 1].parse::<u32>() {
+                    pid = Some(value);
+                    break;
+                }
+            }
+        }
+        let pid = pid?;
+        let mut tasklist = Command::new("tasklist");
+        tasklist.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+        hide_console(&mut tasklist);
+        let name = tasklist
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+            .and_then(|line| {
+                line.split(',')
+                    .next()
+                    .map(|first| first.trim().trim_matches('"').to_string())
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "未知进程".to_string());
+        Some((pid, name))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+        None
+    }
+}
+
 /// 用系统默认浏览器打开 URL。Windows 走 `rundll32 url.dll,FileProtocolHandler`，
 /// 其他平台走 `xdg-open`；启动失败只记录，不影响主流程。
 pub fn open_browser(url: &str) {
@@ -157,6 +262,14 @@ pub fn open_browser(url: &str) {
             Err(err) => eprintln!("打开浏览器失败（{url}）：{err}"),
         }
     }
+}
+
+/// 当前进程映像名（用于启动失败提示与占用诊断）。
+pub fn current_image_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "FireGuard".to_string())
 }
 
 #[cfg(test)]

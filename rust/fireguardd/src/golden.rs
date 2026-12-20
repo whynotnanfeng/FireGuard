@@ -324,13 +324,14 @@ mod fusion_tracking_baseline {
             detections,
             input_types: vec!["rgb".to_string()],
             is_rgbir: false,
+            is_query_head: false,
             per_class_config: HashMap::new(),
         }
     }
 
     fn fuse(models: Vec<ModelDetection>) -> Vec<Detection> {
         let mut engine = FusionEngine::new(FUSION_IOU, 0.6);
-        engine.fuse(models, None)
+        engine.fuse(models, false)
     }
 
     fn assert_detections(actual: &[Detection], expected: &[([i32; 4], f32, &str)]) {
@@ -361,9 +362,10 @@ mod fusion_tracking_baseline {
         )
     }
 
-    /// 基线生成依据：当前 `FusionEngine`（WBF IoU 0.55、置信度加权平均）与
-    /// `Tracker`（全局贪心、连续两帧确认、max_age=1500ms）在该内联输入上的输出，
-    /// 2026-12-07 固化。改动融合/跟踪后此测试失败，应按预期行为确认后更新基线。
+    /// 基线生成依据：当前 `FusionEngine`（MCCF，IoU 0.55、温度校准、逐帧证据权重、
+    /// 簇内最大权重衰减与共识增益；非火/烟类别走 WBF）与 `Tracker`（全局贪心、
+    /// 连续两帧确认、max_age=1500ms）在该内联输入上的输出，2026-12-19 随融合算法
+    /// 替换更新。期望值已用 Python 独立包 `fusion_algorithm/mccf` 对同一输入复核。
     #[test]
     fn fusion_tracking_golden_matches_inline_baseline() {
         let frame0 = fuse(vec![
@@ -415,35 +417,35 @@ mod fusion_tracking_baseline {
         ]);
 
         // 同位置 fire/smoke 必须保留两个类别；第三个 fire 框与首个融合簇
-        // IoU≈0.47 < 0.55，保持为独立目标（不能过度合并）。
+        // IoU≈0.47 < 0.55 保持独立；单模型孤框被簇内最大权重（0.5）衰减。
         assert_detections(
             &frame0,
             &[
-                ([0, 0, 100, 100], 0.833, "fire"),
-                ([36, 0, 136, 100], 0.65, "fire"),
-                ([10, 10, 110, 110], 0.8, "smoke"),
+                ([0, 0, 100, 100], 1.0, "fire"),
+                ([36, 0, 136, 100], 0.2008, "fire"),
+                ([10, 10, 110, 110], 0.8151, "smoke"),
             ],
         );
         assert_detections(
             &frame1,
             &[
-                ([4, 4, 104, 104], 0.827, "fire"),
-                ([12, 12, 112, 112], 0.78, "smoke"),
+                ([4, 4, 104, 104], 1.0, "fire"),
+                ([12, 12, 112, 112], 0.7948, "smoke"),
             ],
         );
         assert_detections(
             &frame2,
             &[
-                ([8, 8, 108, 108], 0.807, "fire"),
-                ([40, 0, 140, 100], 0.66, "fire"),
-                ([14, 14, 114, 114], 0.76, "smoke"),
+                ([8, 8, 108, 108], 1.0, "fire"),
+                ([40, 0, 140, 100], 0.6704, "fire"),
+                ([14, 14, 114, 114], 0.7744, "smoke"),
             ],
         );
         assert_detections(
             &frame3,
             &[
-                ([12, 12, 112, 112], 0.787, "fire"),
-                ([16, 16, 116, 116], 0.74, "smoke"),
+                ([12, 12, 112, 112], 0.9776, "fire"),
+                ([16, 16, 116, 116], 0.7539, "smoke"),
             ],
         );
 
@@ -476,12 +478,12 @@ mod fusion_tracking_baseline {
         let mut actual: Vec<_> = events.iter().map(event_tuple).collect();
         actual.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         let expected = vec![
-            (100, "enter", "fire".to_string(), [4, 4, 104, 104], 0.83),
-            (100, "leave", "fire".to_string(), [12, 12, 112, 112], 0.813),
-            (101, "enter", "fire".to_string(), [40, 0, 140, 100], 0.655),
-            (101, "leave", "fire".to_string(), [40, 0, 140, 100], 0.655),
-            (102, "enter", "smoke".to_string(), [12, 12, 112, 112], 0.79),
-            (102, "leave", "smoke".to_string(), [16, 16, 116, 116], 0.77),
+            (100, "enter", "fire".to_string(), [4, 4, 104, 104], 1.0),
+            (100, "leave", "fire".to_string(), [12, 12, 112, 112], 0.994),
+            (101, "enter", "fire".to_string(), [40, 0, 140, 100], 0.436),
+            (101, "leave", "fire".to_string(), [40, 0, 140, 100], 0.436),
+            (102, "enter", "smoke".to_string(), [12, 12, 112, 112], 0.805),
+            (102, "leave", "smoke".to_string(), [16, 16, 116, 116], 0.785),
         ];
         assert_eq!(actual.len(), expected.len(), "跟踪事件数量变化");
         for (a, e) in actual.iter().zip(&expected) {
@@ -500,8 +502,8 @@ mod fusion_tracking_baseline {
         }
     }
 
-    /// 链式重叠：A 与 C 的 IoU≈0.47 < 0.55，但 A-B、B-C 都 >0.55，
-    /// 迭代式聚类必须把三框合并成一个目标（只比较种子框会留下两个）。
+    /// MCCF 每模型每簇至多 1 框：同模型的两个框（IoU≈0.47 < 0.55）不能并入同一簇，
+    /// 另一模型的中间框与首簇合并，形成「共识簇 + 同模型孤框」两个目标。
     #[test]
     fn fusion_chained_overlap_golden() {
         let fused = fuse(vec![
@@ -514,6 +516,12 @@ mod fusion_tracking_baseline {
             ),
             model(1.0, vec![det([18, 0, 118, 100], 0.80, "fire")]),
         ]);
-        assert_detections(&fused, &[([18, 0, 118, 100], 0.8, "fire")]);
+        assert_detections(
+            &fused,
+            &[
+                ([7, 0, 107, 100], 1.0, "fire"),
+                ([36, 0, 136, 100], 0.7123, "fire"),
+            ],
+        );
     }
 }

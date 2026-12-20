@@ -49,36 +49,39 @@ pub async fn register(
         ));
     }
 
-    // P-A02：只有空库（首启管理员初始化）或显式放开时才允许注册。
-    let has_users = users_exist(&state).await?;
-    if has_users && !registration_env_allowed() {
+    // 自助注册默认开放（新账号一律为操作员，由超级管理员在用户页调整组织与角色）；
+    // 仅当运维显式设置 SECURITY_DISABLE_REGISTRATION=1 时关闭。
+    // 内置超级管理员由启动流程预置，不依赖“首个注册者即管理员”。
+    if registration_disabled() {
         crate::audit::record_actor(
             &state,
             "",
             &body.username,
             "register",
             "account",
-            "anonymous registration disabled",
+            "self-registration disabled by configuration",
             &ip,
             "denied",
         )
         .await;
         return Err(ApiError::forbidden(
-            "Registration is disabled; an administrator account must be provisioned",
+            "管理员已关闭自助注册，请联系系统管理员开通账号",
         ));
     }
 
-    if body.username.chars().count() < 2 || body.username.chars().count() > 50 {
-        return Err(ApiError::bad_request("Username must be 2-50 characters"));
+    let username = body.username.trim();
+    if username.chars().count() < 2 || username.chars().count() > 50 {
+        return Err(ApiError::bad_request("用户名长度需为 2-50 个字符"));
     }
     if body.password.len() < 6 {
-        return Err(ApiError::bad_request(
-            "Password must be at least 6 characters",
-        ));
+        return Err(ApiError::bad_request("密码至少需要 6 位"));
+    }
+    if username.eq_ignore_ascii_case(crate::auth::BUILTIN_ADMIN_USERNAME) {
+        return Err(ApiError::conflict("用户名已存在"));
     }
 
     let repo = UserRepository::from_database(state.pool.clone());
-    if repo.find_by_username(&body.username).await?.is_some() {
+    if repo.find_by_username(username).await?.is_some() {
         // 与组织/规则等创建接口保持一致：重复唯一键返回 409。
         return Err(ApiError::conflict("用户名已存在"));
     }
@@ -93,20 +96,18 @@ pub async fn register(
 
     let id = Uuid::new_v4().to_string();
     let created = now_epoch_ms();
-    repo.insert(&id, &body.username, &hash, created).await?;
-    // 首启用户由迁移默认值得到 system_admin；其余新账号默认 viewer，
-    // 组织为空，由管理员后续在用户/组织页分配。
-    if has_users {
-        repo.update_access(&id, "", "viewer").await?;
-    }
+    repo.insert(&id, username, &hash, created).await?;
+    // 自助注册的新账号一律为「操作员」：可执行任务、查看与处置告警、查看规则；
+    // 组织为空（未归属组织），由超级管理员后续在用户页分配组织与更高角色。
+    repo.update_access(&id, "", "operator").await?;
 
     crate::audit::record_actor(
         &state,
         &id,
-        &body.username,
+        username,
         "register",
         "account",
-        "",
+        "role=operator",
         &ip,
         "success",
     )
@@ -116,23 +117,16 @@ pub async fn register(
         StatusCode::CREATED,
         Json(json!({
             "id": id,
-            "username": body.username,
+            "username": username,
+            "roles": ["operator"],
             "created_at": ms_to_iso(created),
         })),
     ))
 }
 
-/// 数据库里是否已有用户。
-///
-/// SQL 收敛在 `fg-store` 的 `UserRepository`，接口层不再直连数据库。
-async fn users_exist(state: &AppState) -> ApiResult<bool> {
-    Ok(!UserRepository::from_database(state.pool.clone())
-        .is_empty()
-        .await?)
-}
-
-fn registration_env_allowed() -> bool {
-    std::env::var("SECURITY_ALLOW_REGISTRATION")
+/// `SECURITY_DISABLE_REGISTRATION=1/true/yes/on` 时关闭自助注册（默认开放）。
+pub(crate) fn registration_disabled() -> bool {
+    std::env::var("SECURITY_DISABLE_REGISTRATION")
         .ok()
         .map(|value| {
             matches!(
@@ -300,6 +294,22 @@ pub async fn me(
     // 避免升级后必须重新登录才能播放 HLS/查看结果。
     let roles = normalised_role_codes(&user.roles);
     let org_id = org_id_of(&user);
+    // 动作权限与角色名称随 /auth/me 下发：前端据此决定菜单/路由可见性，
+    // 自定义角色也能立即生效，无需改前端角色白名单。
+    let policy = crate::routes::organizations::load_policy(&state).await?;
+    let principal = AuthUser { user: user.clone() }.principal();
+    let permissions: Vec<&str> = fg_app::rbac::Action::ALL
+        .iter()
+        .filter(|action| policy.authorize(&principal, **action).is_allowed())
+        .map(|action| action.code())
+        .collect();
+    let catalog = crate::routes::roles::load_catalog(&state)
+        .await
+        .unwrap_or_default();
+    let role_names: serde_json::Map<String, Value> = catalog
+        .iter()
+        .map(|entry| (entry.code.clone(), json!(entry.name)))
+        .collect();
     let token = create_token_with_access(
         &user.id,
         &user.username,
@@ -320,6 +330,8 @@ pub async fn me(
             "username": user.username,
             "org_id": org_id,
             "roles": roles,
+            "permissions": permissions,
+            "role_names": role_names,
             "created_at": created,
         })),
     ))

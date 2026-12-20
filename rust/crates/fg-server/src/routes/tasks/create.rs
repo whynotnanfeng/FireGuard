@@ -73,7 +73,13 @@ fn validate_model_inputs(supported: &[String], selected: &[String]) -> ApiResult
             ));
         }
     } else if has_ir && !has_rgb {
-        return Err(ApiError::bad_request("暂不支持仅红外输入的模型"));
+        // 红外单光模型（如 yolo11ir）：只接受一路 IR 输入；单模态热成像任务与
+        // 双光任务里作为副路模型都可用。带上 RGB 输入会被模型当成单通道图误用，拒绝。
+        if !selected.iter().any(|t| t == "ir") {
+            return Err(ApiError::bad_request(
+                "红外单光模型需要 IR 输入（单模态任务 input_types 填 [\"ir\"]）",
+            ));
+        }
     } else if has_rgb && !selected.iter().any(|t| t == "rgb") {
         return Err(ApiError::bad_request("RGB 模型必须提供 RGB 输入"));
     }
@@ -298,6 +304,31 @@ pub async fn create(
         );
     }
 
+    // 双光空间配准（IR → 主路单应矩阵）：接受 JSON 数组或 "a,b,c;d,e,f;g,h,i" 文本，
+    // 统一归一化成 `{ ir_to_primary: [..9], method: manual_homography }` 落进任务配置。
+    if let Some(raw) = fields
+        .get("homography")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        let parsed = if raw.starts_with('[') {
+            serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|v| fg_infer::registration::Homography::from_json(&v))
+        } else {
+            fg_infer::registration::Homography::parse(&raw)
+        };
+        let Some(matrix) = parsed else {
+            return Err(ApiError::bad_request(
+                "homography 不是合法的 3×3 单应矩阵（需 8 或 9 个有限数字且不可奇异）",
+            ));
+        };
+        detection_config.insert(
+            "homography".into(),
+            json!({ "ir_to_primary": matrix.m, "method": "manual_homography" }),
+        );
+    }
+
     // 融合数学版本随任务配置冻结；运行配置指纹在每次执行时单独计算。
     detection_config.insert(
         "fusion_profile_version".into(),
@@ -371,7 +402,9 @@ pub async fn create(
         if sources.is_empty() {
             return Err(ApiError::bad_request("source_url is required"));
         }
-        if needs_ir && sources.len() < 2 {
+        // 只有同时需要 RGB 与 IR 的双光任务才要求两路源；纯 IR 单模态任务（如 yolo11ir）
+        // 的单路源本身就是热成像画面，不能强求第二路。
+        if needs_rgb && needs_ir && sources.len() < 2 {
             return Err(ApiError::bad_request(
                 "RGBIR 任务必须提供 RGB 与 IR 两个源地址（分号分隔）",
             ));
@@ -491,7 +524,11 @@ mod tests {
     fn model_input_validation_requires_both_modalities() {
         assert!(validate_model_inputs(&types(&["rgb", "ir"]), &types(&["rgb"])).is_err());
         assert!(validate_model_inputs(&types(&["rgb", "ir"]), &types(&["rgb", "ir"])).is_ok());
-        assert!(validate_model_inputs(&types(&["ir"]), &types(&["ir"])).is_err());
+        // 纯 IR 单光模型（如 yolo11ir）：单模态热成像任务用 ["ir"]，双光任务用 ["rgb","ir"]。
+        assert!(validate_model_inputs(&types(&["ir"]), &types(&["ir"])).is_ok());
+        assert!(validate_model_inputs(&types(&["ir"]), &types(&["rgb", "ir"])).is_ok());
+        // 没有 IR 输入时纯 IR 模型不可用（会被当成单通道图误喂 RGB 画面）。
+        assert!(validate_model_inputs(&types(&["ir"]), &types(&["rgb"])).is_err());
         assert!(validate_model_inputs(&types(&["rgb"]), &types(&["ir"])).is_err());
     }
 

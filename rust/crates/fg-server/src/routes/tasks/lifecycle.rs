@@ -429,7 +429,7 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
             .try_acquire_owned()
             .map_err(|_| {
                 ApiError::bad_request(format!(
-                    "同时运行的视频流任务已达上限（{}），请先停止其他流任务",
+                    "同时运行的视频流任务已达上限（{} 路）。每路流都要占用采集、推理与编码资源；请先停止其他流任务，或在启动前通过环境变量 MAX_STREAM_TASKS 调大上限",
                     state.cfg.max_stream_tasks
                 ))
             })?;

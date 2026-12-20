@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
@@ -65,17 +66,38 @@ pub(crate) fn tree_from_rows(rows: &[OrgRow]) -> OrgTree {
 
 /// 供中间件与任务/模型 handler 复用的策略对象（组织树 + 默认权限矩阵）。
 pub(crate) async fn load_policy(state: &AppState) -> ApiResult<RbacPolicy> {
-    Ok(RbacPolicy::new(tree_from_rows(&load_orgs(state).await?)))
+    let custom_roles = crate::routes::roles::load_custom_grants(state).await?;
+    Ok(RbacPolicy::new(tree_from_rows(&load_orgs(state).await?)).with_custom_roles(custom_roles))
 }
 
 pub async fn list(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
     let rows = load_orgs(&state).await?;
-    let items: Vec<Value> = rows.iter().map(org_to_json).collect();
+    // 成员数：组织页直接展示每个节点下的用户数量，便于管理员判断数据范围。
+    let users = fg_store::repo::UserRepository::from_database(state.pool.clone())
+        .list_users(5000, 0)
+        .await?;
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for user in &users {
+        let org = user.org_id.trim();
+        if !org.is_empty() {
+            *counts.entry(org.to_string()).or_default() += 1;
+        }
+    }
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut item = org_to_json(row);
+            item["member_count"] = json!(counts.get(&row.id).copied().unwrap_or(0));
+            item
+        })
+        .collect();
     Ok(Json(json!({ "items": items })))
 }
 
 #[derive(Deserialize)]
 pub struct OrgInput {
+    /// 新建时可留空，由服务端生成不可变 ID；显式传入时用于兼容导入/脚本。
+    #[serde(default)]
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -131,10 +153,21 @@ fn parse_org_input(body: OrgInput) -> ApiResult<ParsedOrgInput> {
 pub async fn create(
     State(state): State<AppState>,
     AuthUser { user }: AuthUser,
-    Json(body): Json<OrgInput>,
+    Json(mut body): Json<OrgInput>,
 ) -> ApiResult<Json<Value>> {
-    let input = parse_org_input(body)?;
+    crate::routes::roles::require_super_admin(&user)?;
     let repo = OrgRepository::from_database(state.pool.clone());
+    // 组织 ID 默认由服务端生成（用户只需填组织名称与父组织）；显式 ID 仍被接受以兼容脚本/导入。
+    if body.id.trim().is_empty() {
+        loop {
+            let candidate = format!("org_{}", &Uuid::new_v4().simple().to_string()[..10]);
+            if repo.get(&candidate).await?.is_none() {
+                body.id = candidate;
+                break;
+            }
+        }
+    }
+    let input = parse_org_input(body)?;
     if repo.get(&input.id).await?.is_some() {
         return Err(ApiError::conflict(format!("组织 ID 已存在: {}", input.id)));
     }
@@ -192,6 +225,7 @@ pub async fn update(
     Path(org_id): Path<String>,
     Json(body): Json<OrgInput>,
 ) -> ApiResult<Json<Value>> {
+    crate::routes::roles::require_super_admin(&user)?;
     let body_id = body.id.trim().to_string();
     if !body_id.is_empty() && body_id != org_id {
         return Err(ApiError::bad_request("组织 ID 不可修改"));
@@ -253,6 +287,7 @@ pub async fn delete(
     AuthUser { user }: AuthUser,
     Path(org_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    crate::routes::roles::require_super_admin(&user)?;
     let repo = OrgRepository::from_database(state.pool.clone());
     let rows = load_orgs(&state).await?;
     if !rows.iter().any(|row| row.id == org_id) {

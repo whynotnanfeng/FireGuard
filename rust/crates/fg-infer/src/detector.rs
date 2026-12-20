@@ -28,6 +28,9 @@ pub struct Detector {
     state: Mutex<SessionState>,
     output_names: Vec<String>,
     pub is_rgbir: bool,
+    /// 单输入 query 头模型（输出 pred_boxes + pred_scores，如 MVLFireNet）。
+    /// 与 `is_rgbir` 共用同一套归一化 cxcywh + letterbox 后处理。
+    pub is_query_head: bool,
     pub class_names: Vec<String>,
     pub label_map: HashMap<String, String>,
     /// 连续推理失败计数与健康状态（P-B05）；重建会话由 `InferenceRuntime` 负责。
@@ -101,6 +104,8 @@ impl Detector {
         let is_rgbir = input_names.len() == 2
             && input_names.iter().any(|n| n == "rgb")
             && input_names.iter().any(|n| n == "ir");
+        // 单输入 query 头（RT-DETR 系）：输出名同时含 boxes 与 scores/logits。
+        let is_query_head = !is_rgbir && looks_like_query_head(&output_names);
 
         let mut class_names = Vec::new();
         let mut label_map = HashMap::new();
@@ -126,6 +131,7 @@ impl Detector {
             }),
             output_names,
             is_rgbir,
+            is_query_head,
             class_names,
             label_map,
             breaker: InferenceBreaker::default(),
@@ -220,7 +226,7 @@ impl Detector {
             let ir_value = ort_backend::tensor_from_view(ir_view.into_dyn())?;
             let outputs = ort_backend::run_dual(session, rgb_value, ir_value)
                 .context("RGBIR 双输入推理失败")?;
-            return Ok(postprocess_rgbir(
+            return Ok(postprocess_query(
                 &outputs,
                 &self.output_names,
                 width,
@@ -238,6 +244,22 @@ impl Detector {
             .context("预处理形状错误")?;
         let input_value = ort_backend::tensor_from_view(view.into_dyn())?;
         let outputs = ort_backend::run_single(session, input_value).context("单输入推理失败")?;
+
+        // 单输入 query 头（MVLFireNet 等）输出 pred_boxes/pred_scores：归一化 cxcywh，
+        // 与 RGBIR 双光模型同一套后处理；YOLO 密集头仍走 postprocess_yolo。
+        if self.is_query_head {
+            return Ok(postprocess_query(
+                &outputs,
+                &self.output_names,
+                width,
+                height,
+                ratio,
+                pad,
+                conf,
+                &self.class_names,
+                label_mapping,
+            ));
+        }
 
         Ok(postprocess_yolo(
             &outputs,
@@ -534,8 +556,20 @@ fn cxcywh_to_xyxy(cx: f32, cy: f32, w: f32, h: f32) -> [f32; 4] {
     [cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0]
 }
 
+/// 判断输出头是否为 query 头（RT-DETR / FireRGBTNet 风格）。
+fn looks_like_query_head(output_names: &[String]) -> bool {
+    let has_boxes = output_names
+        .iter()
+        .any(|name| name.to_lowercase().contains("box"));
+    let has_scores = output_names.iter().any(|name| {
+        let lower = name.to_lowercase();
+        lower.contains("score") || lower.contains("logit")
+    });
+    has_boxes && has_scores
+}
+
 #[allow(clippy::too_many_arguments)]
-fn postprocess_rgbir(
+fn postprocess_query(
     outputs: &SessionOutputs<'_>,
     output_names: &[String],
     orig_w: usize,

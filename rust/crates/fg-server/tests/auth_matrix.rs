@@ -457,64 +457,76 @@ async fn registration_rules_and_validation() {
         StatusCode::BAD_REQUEST
     );
 
-    // 空库首次注册允许（管理员初始化）。
-    assert_eq!(
-        call(
-            &router,
-            post_json(
-                "/api/auth/register",
-                json!({ "username": "alice", "password": "secret123" }),
-                None,
-            ),
-        )
-        .await
-        .0,
-        StatusCode::CREATED
-    );
+    // 自助注册默认开放：第一个注册者也与后来者一致，默认为「操作员」，不授予管理员。
+    let (status, _, body) = call(
+        &router,
+        post_json(
+            "/api/auth/register",
+            json!({ "username": "alice", "password": "secret123" }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json_body(&body)["roles"][0], "operator");
 
-    // 已有用户后匿名注册关闭。
+    // 已有用户后仍允许自助注册（操作员权限）。
+    let (status, _, body) = call(
+        &router,
+        post_json(
+            "/api/auth/register",
+            json!({ "username": "bob", "password": "secret123" }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json_body(&body)["roles"][0], "operator");
+
+    // 重复用户名返回 409（与组织/规则一致）。
     assert_eq!(
         call(
             &router,
             post_json(
                 "/api/auth/register",
                 json!({ "username": "bob", "password": "secret123" }),
+                None,
+            ),
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+
+    // 内置管理员用户名保留，不允许通过注册抢占。
+    assert_eq!(
+        call(
+            &router,
+            post_json(
+                "/api/auth/register",
+                json!({ "username": "fireadmin", "password": "secret123" }),
+                None,
+            ),
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+
+    // 运维显式关闭后拒绝注册。
+    let _env = EnvVarGuard::set("SECURITY_DISABLE_REGISTRATION", "1");
+    assert_eq!(
+        call(
+            &router,
+            post_json(
+                "/api/auth/register",
+                json!({ "username": "carol", "password": "secret123" }),
                 None,
             ),
         )
         .await
         .0,
         StatusCode::FORBIDDEN
-    );
-
-    // 显式放开后允许注册；test_register_duplicate_username 仍返回 400。
-    let _env = EnvVarGuard::set("SECURITY_ALLOW_REGISTRATION", "1");
-    assert_eq!(
-        call(
-            &router,
-            post_json(
-                "/api/auth/register",
-                json!({ "username": "bob", "password": "secret123" }),
-                None,
-            ),
-        )
-        .await
-        .0,
-        StatusCode::CREATED
-    );
-    assert_eq!(
-        call(
-            &router,
-            post_json(
-                "/api/auth/register",
-                json!({ "username": "bob", "password": "secret123" }),
-                None,
-            ),
-        )
-        .await
-        .0,
-        // 与组织/规则一致：重复唯一键返回 409。
-        StatusCode::CONFLICT
     );
 }
 
@@ -922,4 +934,83 @@ async fn task_api_derives_model_id_from_primary_binding() {
     let (status, _, body) = call(&router, get("/api/tasks/task-empty", Some(&token))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json_body(&body)["model_id"], "");
+}
+
+#[tokio::test]
+async fn builtin_admin_is_seeded_and_can_manage_users() {
+    let _gate = gate().await;
+    ratelimit::install(RatelimitPolicy::disabled());
+    let (_dir, state) = new_state().await;
+    // 服务启动装配时会异步补建内置超管；测试里直接调用同一函数并等待完成。
+    assert!(fg_server::auth::ensure_builtin_admin(&state).await);
+    // 幂等：重复调用不会重建或覆盖。
+    assert!(!fg_server::auth::ensure_builtin_admin(&state).await);
+
+    let router = build_router(state);
+    let (status, _, body) = call(
+        &router,
+        post_json(
+            "/api/auth/login",
+            json!({ "username": "fireadmin", "password": "fireadmin" }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = json_body(&body)["access_token"]
+        .as_str()
+        .expect("登录响应缺少 access_token")
+        .to_string();
+
+    // 内置账号具备系统管理员角色，可访问用户管理接口。
+    let (status, _, body) = call(&router, get("/api/auth/me", Some(&token))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_body(&body)["roles"][0], "system_admin");
+
+    let (status, _, _) = call(&router, get("/api/users", Some(&token))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 自助注册的普通账号默认是操作员：能看告警规则，但不能管理用户。
+    assert_eq!(
+        call(
+            &router,
+            post_json(
+                "/api/auth/register",
+                json!({ "username": "operator1", "password": "secret123" }),
+                None,
+            ),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (status, _, body) = call(
+        &router,
+        post_json(
+            "/api/auth/login",
+            json!({ "username": "operator1", "password": "secret123" }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let op_token = json_body(&body)["access_token"]
+        .as_str()
+        .expect("登录响应缺少 access_token")
+        .to_string();
+    assert_eq!(
+        call(&router, get("/api/rules", Some(&op_token))).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&router, get("/api/alerts", Some(&op_token))).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&router, get("/api/users", Some(&op_token))).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _, body) = call(&router, get("/api/system/info", Some(&op_token))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_body(&body)["worker_scheduling"], false);
 }

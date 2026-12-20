@@ -17,7 +17,7 @@ use sqlx::{Connection, FromRow, SqlitePool, Transaction};
 use crate::db;
 
 /// 最新 schema 版本，必须与 [`MIGRATIONS`] 最后一项一致（有测试校验）。
-pub const LATEST_VERSION: i64 = 9;
+pub const LATEST_VERSION: i64 = 11;
 
 /// 一个迁移单元；SQL 只能出现在 `fg-store` 内。
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +109,42 @@ const V5_UP: &[&str] = &["ALTER TABLE tasks ADD COLUMN config_version INTEGER NO
 /// 回滚 v5：该列未被任何索引引用，可直接删除。
 const V5_DOWN: &[&str] = &["ALTER TABLE tasks DROP COLUMN config_version"];
 
+/// v10：告警处置流程字段（认领时间、处置结论、办结说明、办结人、处置时间线）。
+///
+/// 告警处理不再"点一下即解决"：认领/进入处置/办结都要留下处置人、时间与文字说明；
+/// 时间线以 JSON 数组保存每次动作（`action/by/at_ms/note/disposition`）。
+const V10_UP: &[&str] = &[
+    "ALTER TABLE alerts ADD COLUMN disposition TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN ack_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE alerts ADD COLUMN timeline_json TEXT NOT NULL DEFAULT '[]'",
+];
+
+const V10_DOWN: &[&str] = &[
+    "ALTER TABLE alerts DROP COLUMN timeline_json",
+    "ALTER TABLE alerts DROP COLUMN ack_at_ms",
+    "ALTER TABLE alerts DROP COLUMN resolved_by",
+    "ALTER TABLE alerts DROP COLUMN resolution_note",
+    "ALTER TABLE alerts DROP COLUMN disposition",
+];
+
+/// v11：自定义角色定义（RBAC 权限矩阵与数据范围可由超级管理员扩展）。
+///
+/// 内置角色仍由代码固定提供，本表只存自定义角色；`actions_json` 是动作代码数组，
+/// `data_scope` 取值 all / org_subtree / org_self / own。
+const V11_UP: &[&str] = &[r#"CREATE TABLE IF NOT EXISTS role_definitions (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        actions_json TEXT NOT NULL DEFAULT '[]',
+        data_scope TEXT NOT NULL DEFAULT 'org_self',
+        created_at BIGINT NOT NULL DEFAULT 0,
+        updated_at BIGINT NOT NULL DEFAULT 0
+    )"#];
+
+const V11_DOWN: &[&str] = &["DROP TABLE IF EXISTS role_definitions"];
+
 /// v6：规则定义与告警持久化（M5-01 / M5-02）。
 ///
 /// 告警查询固定按任务 + 创建时间/状态/规则过滤，四个索引与这三条访问路径对齐；
@@ -121,6 +157,15 @@ const V6_UP: &[&str] = &[
         config_json TEXT NOT NULL,
         created_at BIGINT NOT NULL,
         updated_at BIGINT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS role_definitions (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        actions_json TEXT NOT NULL DEFAULT '[]',
+        data_scope TEXT NOT NULL DEFAULT 'org_self',
+        created_at BIGINT NOT NULL DEFAULT 0,
+        updated_at BIGINT NOT NULL DEFAULT 0
     )"#,
     r#"CREATE TABLE IF NOT EXISTS alerts (
         id TEXT PRIMARY KEY,
@@ -692,6 +737,18 @@ static MIGRATIONS: &[Migration] = &[
         description: "model timestamps as epoch milliseconds and task_models foreign keys",
         up: V9_UP,
         down: Some(V9_DOWN),
+    },
+    Migration {
+        version: 10,
+        description: "add alert disposition, resolution note, resolver and handling timeline",
+        up: V10_UP,
+        down: Some(V10_DOWN),
+    },
+    Migration {
+        version: 11,
+        description: "add custom role definitions for RBAC permission matrix and data scope",
+        up: V11_UP,
+        down: Some(V11_DOWN),
     },
 ];
 
@@ -1608,7 +1665,12 @@ static PG_SCHEMA: &[&str] = &[
         hit_count BIGINT NOT NULL DEFAULT 1,
         evidence_json TEXT NOT NULL DEFAULT '[]',
         acked_by TEXT NOT NULL DEFAULT '',
-        resolved_at_ms BIGINT NOT NULL DEFAULT 0
+        resolved_at_ms BIGINT NOT NULL DEFAULT 0,
+        disposition TEXT NOT NULL DEFAULT '',
+        resolution_note TEXT NOT NULL DEFAULT '',
+        resolved_by TEXT NOT NULL DEFAULT '',
+        ack_at_ms BIGINT NOT NULL DEFAULT 0,
+        timeline_json TEXT NOT NULL DEFAULT '[]'
     )"#,
     // 旧库补列（与 SQLite v3/v4/v5 增量对齐），全部幂等。
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
@@ -1628,6 +1690,11 @@ static PG_SCHEMA: &[&str] = &[
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS session_owner TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS roles TEXT NOT NULL DEFAULT 'system_admin'",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS disposition TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS resolution_note TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS resolved_by TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS ack_at_ms BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS timeline_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS seq BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS prev_hash TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS hash TEXT NOT NULL DEFAULT ''",
@@ -2000,7 +2067,7 @@ mod tests {
         assert_eq!(status.latest_version, LATEST_VERSION);
         assert_eq!(
             status.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
         assert!(column_exists(&pool, "tasks", "config_version").await);
         assert!(column_exists(&pool, "tasks", "org_id").await);
@@ -2017,6 +2084,14 @@ mod tests {
         assert!(table_exists(&pool, "rule_definitions").await.unwrap());
         assert!(table_exists(&pool, "alerts").await.unwrap());
         assert!(column_exists(&pool, "tasks", "session_count").await);
+        // v10：告警处置流程字段。
+        assert!(column_exists(&pool, "alerts", "disposition").await);
+        assert!(column_exists(&pool, "alerts", "resolution_note").await);
+        assert!(column_exists(&pool, "alerts", "resolved_by").await);
+        assert!(column_exists(&pool, "alerts", "timeline_json").await);
+        // v11：自定义角色表。
+        assert!(column_exists(&pool, "role_definitions", "actions_json").await);
+        assert!(column_exists(&pool, "role_definitions", "data_scope").await);
         // 全新库不应再创建遗留列，v3 直接跳过删除动作。
         assert!(!column_exists(&pool, "tasks", "model_id").await);
         assert!(index_exists(&pool, "ix_task_models_model_id").await);

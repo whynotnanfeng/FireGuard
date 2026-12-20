@@ -1,18 +1,27 @@
-//! 三层融合：阈值过滤 → 光照感知自适应（可选） → WBF 加权框融合。
+//! 多模型融合：MCCF（多模型协同检测融合）+ 非火/烟类别回退到 WBF。
 //!
-//! 与 Python 版 `fusion_engine.py` 参数保持一致（亮度阈值 40、IR 增强 1.5、
-//! EMA 0.3、每 20 帧计算一次亮度、WBF IoU 0.55）。
+//! 自 2026-12-19 起，多模型检测结果层的融合算法替换为独立包
+//! `fusion_algorithm/mccf`（见 [`crate::mccf`]）：温度校准、逐帧证据权重、
+//! 按类链式 WBF 聚类、簇内最大权重衰减与多模型共识增益。
 //!
-//! 本模块已从 `fireguardd` 迁入 `fg-infer`：只依赖 `fg-domain` 的值对象，
-//! 不接触任务、数据库或媒体生命周期。策略接口见 [`crate::fusion_policy`]，
-//! 本模块的公共入口保留为薄委托，调用方无需改动。
+//! 与旧三层融合的边界：
+//! - 单模型任务直接返回层 1（类别启用/阈值）过滤后的模型输出，不做校准与衰减；
+//! - 多模型任务：Fire / Smoke 类别进入 MCCF；其他类别（person、others 等）沿用
+//!   修正后的 WBF 加权框融合，避免通用检测平台丢失非火情类别；
+//! - 层 1 的逐模型逐类阈值与启用类别配置保留（产品功能），融合输出不再二次阈值过滤。
+//!
+//! 策略接口见 [`crate::fusion_policy`]，本模块公共入口保持签名兼容。
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use fg_domain::Detection;
 
-use crate::fusion_policy::{FusionKind, FusionParams, FusionRegistry};
+use crate::fusion_policy::FusionParams as PolicyFusionParams;
+use crate::fusion_policy::{FusionKind, FusionRegistry};
+use crate::mccf::{
+    MccfClass, MccfEngine, MccfInputDetection, MccfModelInput, MccfModelKind, MccfParams,
+};
 
 #[derive(Debug, Clone)]
 pub struct ModelDetection {
@@ -20,140 +29,37 @@ pub struct ModelDetection {
     pub detections: Vec<Detection>,
     pub input_types: Vec<String>,
     pub is_rgbir: bool,
+    /// 单输入 query 头模型（输出 `pred_boxes` + `pred_scores`，如 MVLFireNet）。
+    /// 用于 MCCF 模型角色识别（选择对应的温度校准系数）。
+    pub is_query_head: bool,
     pub per_class_config: HashMap<String, ClassConfig>,
 }
 
 /// 类别阈值配置定义在 `fg-domain`，这里保留原路径 `infer::fusion::ClassConfig`。
 pub use fg_domain::ClassConfig;
 
-pub struct LightDetector {
-    smoothed_lum: Option<f32>,
-    frame_count: u64,
-    /// 缓存的是“光照增强系数”，不是检测结果：结果必须逐帧透传，
-    /// 否则 19/20 帧会重复使用旧帧的框，画面上的检测框会冻结并让跟踪器误判。
-    cached_boost: Option<f32>,
-    /// 光照自适应是 RGB/IR 场景的启发式策略，默认开启以保持原行为；
-    /// 纯 RGB、已配准或不需要光强调节的任务可关闭（P-B09）。
-    enabled: bool,
-}
-
-const LUMINANCE_THRESHOLD: f32 = 40.0;
-const IR_BOOST_FACTOR: f32 = 1.5;
-const EMA_ALPHA: f32 = 0.3;
-const COMPUTE_INTERVAL: u64 = 20;
-
-impl Default for LightDetector {
-    fn default() -> Self {
-        Self::new()
+/// 按模型结构推断 MCCF 角色：
+/// - 双输入（rgb + ir）→ `Rgbt`（FireRGBTNet，需要真实红外）；
+/// - 单输入 query 头 → `Vlfire`（MVLFireNet）；
+/// - 单输入 YOLO 密集头可见光模型 → `Lhrf`（LHRF-YOLO 及同结构模型）；
+/// - 纯 IR 单输入等其它模型 → `Generic`（不做温度校准，T=1）。
+pub fn mccf_kind_of(md: &ModelDetection) -> MccfModelKind {
+    if md.is_rgbir {
+        return MccfModelKind::Rgbt;
     }
-}
-
-impl LightDetector {
-    pub fn new() -> Self {
-        Self::with_enabled(true)
+    if md.is_query_head {
+        return MccfModelKind::Vlfire;
     }
-
-    pub fn with_enabled(enabled: bool) -> Self {
-        Self {
-            smoothed_lum: None,
-            frame_count: 0,
-            cached_boost: None,
-            enabled,
-        }
+    let has_rgb = md.input_types.iter().any(|t| t == "rgb");
+    let has_ir = md.input_types.iter().any(|t| t == "ir");
+    if has_ir && !has_rgb {
+        MccfModelKind::Generic
+    } else {
+        MccfModelKind::Lhrf
     }
-
-    pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
-    pub fn adjust(&mut self, frame: &[u8], results: Vec<ModelDetection>) -> Vec<ModelDetection> {
-        if !self.enabled {
-            return results;
-        }
-        self.frame_count += 1;
-        let need_probe = self.frame_count == 1
-            || self.frame_count.is_multiple_of(COMPUTE_INTERVAL)
-            || self.cached_boost.is_none();
-
-        if need_probe {
-            let raw_lum = mean_luminance(frame);
-            self.smoothed_lum = Some(match self.smoothed_lum {
-                // 冷启动必须用首帧真实亮度，避免 EMA 从默认值爬升导致暗光图片误判。
-                None => raw_lum,
-                Some(prev) => EMA_ALPHA * raw_lum + (1.0 - EMA_ALPHA) * prev,
-            });
-            let lum = self.smoothed_lum.unwrap_or(raw_lum);
-            self.cached_boost = Some(if lum >= LUMINANCE_THRESHOLD {
-                1.0
-            } else {
-                let darkness_ratio = 1.0 - (lum / LUMINANCE_THRESHOLD);
-                1.0 + darkness_ratio * (IR_BOOST_FACTOR - 1.0)
-            });
-        }
-
-        let ir_boost = self.cached_boost.unwrap_or(1.0);
-        if ir_boost <= 1.0 {
-            return results;
-        }
-        let rgb_suppress = 1.0 / ir_boost;
-
-        let has_ir_class = results
-            .iter()
-            .any(|r| r.is_rgbir && !r.detections.is_empty());
-        if !has_ir_class {
-            return results;
-        }
-
-        // 只有 IR 模型识别出的类别才参与增强/抑制，未出现的类别不做任何缩放。
-        let mut ir_classes: Vec<String> = Vec::new();
-        for r in &results {
-            if r.is_rgbir {
-                for d in &r.detections {
-                    if !ir_classes.iter().any(|c| c == &d.class_name) {
-                        ir_classes.push(d.class_name.clone());
-                    }
-                }
-            }
-        }
-
-        results
-            .into_iter()
-            .map(|mut r| {
-                for det in r.detections.iter_mut() {
-                    if ir_classes.iter().any(|c| c == &det.class_name) {
-                        det.confidence = if r.is_rgbir {
-                            (det.confidence * ir_boost).min(1.0)
-                        } else {
-                            det.confidence * rgb_suppress
-                        };
-                    }
-                }
-                r
-            })
-            .collect()
-    }
-}
-
-fn mean_luminance(frame: &[u8]) -> f32 {
-    if frame.is_empty() {
-        return 255.0;
-    }
-    // BGR → 灰度（BT.601），避免整帧分配
-    let mut sum = 0u64;
-    let pixels = frame.len() / 3;
-    for chunk in frame.as_chunks::<3>().0 {
-        sum +=
-            ((chunk[2] as u32 * 299 + chunk[1] as u32 * 587 + chunk[0] as u32 * 114) / 1000) as u64;
-    }
-    sum as f32 / pixels.max(1) as f32
 }
 
 pub struct FusionEngine {
-    light: LightDetector,
     registry: FusionRegistry,
     pub wbf_iou: f32,
     pub default_threshold: f32,
@@ -162,23 +68,17 @@ pub struct FusionEngine {
 impl FusionEngine {
     pub fn new(wbf_iou: f32, default_threshold: f32) -> Self {
         Self {
-            light: LightDetector::new(),
             registry: FusionRegistry::with_defaults(),
             wbf_iou,
             default_threshold,
         }
     }
 
-    /// 光照自适应默认开启以保持 RGBIR 原行为；纯 RGB 或不需要光强调节时可关闭。
-    pub fn set_light_adaptation(&mut self, enabled: bool) {
-        self.light.set_enabled(enabled);
-    }
-
-    pub fn fuse(
-        &mut self,
-        results: Vec<ModelDetection>,
-        rgb_frame: Option<&[u8]>,
-    ) -> Vec<Detection> {
+    /// 多模型融合入口。
+    ///
+    /// `has_ir` 表示当前帧是否有真实红外成像输入：没有时 MCCF 会门控掉需要红外的
+    /// 双光模型（`Rgbt`），与独立算法包 `has_ir=false` 的语义一致。
+    pub fn fuse(&mut self, results: Vec<ModelDetection>, has_ir: bool) -> Vec<Detection> {
         if results.is_empty() {
             return Vec::new();
         }
@@ -187,26 +87,83 @@ impl FusionEngine {
         }
 
         let layer1 = self.layer1_filter(results);
-        let has_rgbir = layer1.iter().any(|r| r.is_rgbir);
-        let has_rgb_only = layer1
-            .iter()
-            .any(|r| !r.is_rgbir && r.input_types.iter().any(|t| t == "rgb"));
+        let mccf = MccfEngine::new(MccfParams {
+            wbf_iou: self.wbf_iou,
+            ..Default::default()
+        });
 
-        let layer2 = if let (Some(frame), true) = (rgb_frame, has_rgbir && has_rgb_only) {
-            self.light.adjust(frame, layer1)
-        } else {
-            layer1
-        };
+        // tags[tag] 保存该输入框的溯源信息，MCCF 输出通过 members 回指并合并。
+        let mut tags: Vec<Vec<fg_domain::Provenance>> = Vec::new();
+        let mut models: Vec<MccfModelInput> = Vec::with_capacity(layer1.len());
+        // 非 Fire/Smoke 类别沿用通用 WBF（等权或按模型权重）。
+        let mut fallback: Vec<(Detection, f32)> = Vec::new();
+        for md in &layer1 {
+            let mut detections = Vec::new();
+            for det in &md.detections {
+                match MccfClass::from_label(&det.class_name) {
+                    Some(class) => {
+                        let tag = tags.len();
+                        tags.push(det.sources.clone());
+                        detections.push(MccfInputDetection {
+                            class,
+                            confidence: det.confidence,
+                            bbox: [
+                                det.bbox[0] as f32,
+                                det.bbox[1] as f32,
+                                det.bbox[2] as f32,
+                                det.bbox[3] as f32,
+                            ],
+                            class_name: det.class_name.clone(),
+                            tag,
+                        });
+                    }
+                    None => fallback.push((det.clone(), md.model_weight)),
+                }
+            }
+            models.push(MccfModelInput {
+                kind: mccf_kind_of(md),
+                prior_weight: md.model_weight,
+                detections,
+            });
+        }
 
-        weighted_box_fusion(layer2, self.wbf_iou)
+        let mut output: Vec<Detection> = mccf
+            .fuse_frame(&models, has_ir)
+            .into_iter()
+            .map(|fused| {
+                let mut detection = Detection::new(
+                    [
+                        fused.bbox[0].round() as i32,
+                        fused.bbox[1].round() as i32,
+                        fused.bbox[2].round() as i32,
+                        fused.bbox[3].round() as i32,
+                    ],
+                    fused.confidence,
+                    fused.class_name,
+                );
+                for tag in &fused.members {
+                    if let Some(sources) = tags.get(*tag) {
+                        for source in sources {
+                            detection.attach_source(source.clone());
+                        }
+                    }
+                }
+                detection
+            })
+            .collect();
+
+        if !fallback.is_empty() {
+            output.extend(fuse_weighted(fallback, self.wbf_iou));
+        }
+        output
     }
 
     /// 通过策略注册表融合一组已归一化的检测框（P-C03）。
     ///
     /// 与 [`FusionEngine::fuse`] 的区别：这里没有模型权重信息，按等权重融合，
-    /// 供后续"按 output_kind 分派策略"的调用方使用；现有 `fuse` 行为保持不变。
+    /// 供"按 output_kind 分派策略"的调用方使用；现有 `fuse` 行为保持不变。
     pub fn fuse_detections(&self, detections: &[Detection]) -> Vec<Detection> {
-        let params = FusionParams {
+        let params = PolicyFusionParams {
             iou_threshold: self.wbf_iou,
             default_threshold: self.default_threshold,
         };
@@ -229,17 +186,7 @@ impl FusionEngine {
     }
 }
 
-fn weighted_box_fusion(results: Vec<ModelDetection>, iou_threshold: f32) -> Vec<Detection> {
-    let mut items = Vec::new();
-    for md in results {
-        for det in md.detections {
-            items.push((det, md.model_weight));
-        }
-    }
-    fuse_weighted(items, iou_threshold)
-}
-
-/// 融合带权重的检测框；`fusion_policy` 的等权重路径也复用它。
+/// 融合带权重的检测框；`fusion_policy` 的等权重路径与非火/烟类别回退复用。
 pub(crate) fn fuse_weighted(items: Vec<(Detection, f32)>, iou_threshold: f32) -> Vec<Detection> {
     // BTreeMap 保证类别输出顺序稳定，不受 HashMap 遍历顺序影响。
     let mut by_class: BTreeMap<String, Vec<(Detection, f32)>> = BTreeMap::new();
@@ -294,8 +241,6 @@ fn merge_cluster(cluster: &[(Detection, f32)]) -> Detection {
     let mut y1 = 0.0;
     let mut x2 = 0.0;
     let mut y2 = 0.0;
-    // 置信度取加权平均而不是 max(conf×w)：max 会让单个高权重模型的框虚高，
-    // 多个模型一致给出的中等置信度反而被低估；加权平均反映证据共识。
     let mut weighted_confidence = 0.0;
     for (det, w) in cluster {
         x1 += det.bbox[0] as f32 * w;
@@ -354,41 +299,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wbf_merges_overlapping_same_class() {
-        let md = ModelDetection {
-            model_weight: 1.0,
-            detections: vec![det([0, 0, 100, 100], 0.8, "fire")],
+    fn model(detections: Vec<Detection>, weight: f32) -> ModelDetection {
+        ModelDetection {
+            model_weight: weight,
+            detections,
             input_types: vec!["rgb".into()],
             is_rgbir: false,
+            is_query_head: false,
             per_class_config: HashMap::new(),
-        };
-        let md2 = ModelDetection {
-            model_weight: 1.0,
-            detections: vec![det([2, 2, 102, 102], 0.6, "fire")],
-            input_types: vec!["rgb".into()],
-            is_rgbir: false,
+        }
+    }
+
+    fn model_with(
+        detections: Vec<Detection>,
+        weight: f32,
+        is_rgbir: bool,
+        query: bool,
+        types: &[&str],
+    ) -> ModelDetection {
+        ModelDetection {
+            model_weight: weight,
+            detections,
+            input_types: types.iter().map(|s| s.to_string()).collect(),
+            is_rgbir,
+            is_query_head: query,
             per_class_config: HashMap::new(),
-        };
-        let fused = weighted_box_fusion(vec![md, md2], 0.55);
-        assert_eq!(fused.len(), 1);
-        assert_eq!(fused[0].class_name, "fire");
+        }
+    }
+
+    fn provenance(model_id: &str) -> fg_domain::Provenance {
+        fg_domain::Provenance {
+            model_id: model_id.into(),
+            model_version: "1".into(),
+            modality: "rgb".into(),
+            backend: fg_domain::BackendKind::InProcess,
+            run_id: "r1".into(),
+            latency_ms: 1.0,
+            worker_id: None,
+        }
     }
 
     #[test]
-    fn wbf_keeps_different_classes_separate() {
-        let md = ModelDetection {
-            model_weight: 1.0,
-            detections: vec![
+    fn mccf_merges_overlapping_same_class_and_keeps_sources() {
+        let mut a = det([0, 0, 100, 100], 0.8, "fire");
+        a.attach_source(provenance("m-a"));
+        let mut b = det([2, 2, 102, 102], 0.6, "fire");
+        b.attach_source(provenance("m-b"));
+        let mut engine = FusionEngine::new(0.55, 0.1);
+        let fused = engine.fuse(vec![model(vec![a], 1.0), model(vec![b], 1.0)], false);
+        assert_eq!(fused.len(), 1, "同类重叠框应由 MCCF 聚成一个簇");
+        assert_eq!(fused[0].class_name, "fire");
+        assert_eq!(fused[0].sources.len(), 2, "两个模型的溯源都应保留");
+    }
+
+    #[test]
+    fn mccf_keeps_different_classes_separate() {
+        let md = model(
+            vec![
                 det([0, 0, 100, 100], 0.9, "fire"),
                 det([0, 0, 100, 100], 0.7, "smoke"),
             ],
-            input_types: vec!["rgb".into()],
-            is_rgbir: false,
-            per_class_config: HashMap::new(),
-        };
-        let fused = weighted_box_fusion(vec![md], 0.55);
-        assert_eq!(fused.len(), 2);
+            1.0,
+        );
+        let md2 = model(vec![det([10, 10, 60, 60], 0.5, "person")], 1.0);
+        // 多模型路径才能触发 MCCF：再加一个模型使 results.len() >= 2。
+        let mut engine = FusionEngine::new(0.55, 0.1);
+        let fused = engine.fuse(vec![md, md2], false);
+        let fires = fused.iter().filter(|d| d.class_name == "fire").count();
+        let smokes = fused.iter().filter(|d| d.class_name == "smoke").count();
+        let persons = fused.iter().filter(|d| d.class_name == "person").count();
+        assert_eq!(fires, 1);
+        assert_eq!(smokes, 1);
+        assert_eq!(persons, 1, "person 等非火烟类别应走 WBF 回退保留");
     }
 
     #[test]
@@ -402,75 +384,70 @@ mod tests {
                 threshold: 0.1,
             },
         );
-        let md = ModelDetection {
-            model_weight: 1.0,
-            detections: vec![
+        let mut md = model(
+            vec![
                 det([0, 0, 10, 10], 0.9, "fire"),
                 det([0, 0, 10, 10], 0.95, "smoke"),
             ],
-            input_types: vec!["rgb".into()],
-            is_rgbir: false,
-            per_class_config: cfg,
-        };
-        let fused = engine.fuse(vec![md], None);
+            1.0,
+        );
+        md.per_class_config = cfg;
+        let fused = engine.fuse(vec![md], false);
         assert_eq!(fused.len(), 1);
         assert_eq!(fused[0].class_name, "fire");
     }
 
-    fn rgbir_dets(bbox: [i32; 4], confidence: f32) -> Vec<ModelDetection> {
-        vec![ModelDetection {
-            model_weight: 1.0,
-            detections: vec![det(bbox, confidence, "fire")],
-            input_types: vec!["rgb".into(), "ir".into()],
-            is_rgbir: true,
-            per_class_config: HashMap::new(),
-        }]
+    #[test]
+    fn single_model_bypasses_mccf_and_keeps_confidence() {
+        let mut engine = FusionEngine::new(0.55, 0.1);
+        let fused = engine.fuse(
+            vec![model(vec![det([0, 0, 50, 50], 0.6, "fire")], 1.0)],
+            false,
+        );
+        assert_eq!(fused.len(), 1);
+        // 单模型不做温度校准/簇衰减，置信度原样保留。
+        assert!((fused[0].confidence - 0.6).abs() < 1e-6);
     }
 
     #[test]
-    fn light_adjust_passes_through_current_frame() {
-        let mut light = LightDetector::new();
-        let dark = vec![0u8; 64 * 64 * 3];
-        let first = light.adjust(&dark, rgbir_dets([0, 0, 10, 10], 0.6));
-        assert_eq!(first[0].detections[0].bbox, [0, 0, 10, 10]);
-        // 第二帧尚未到 20 帧重算点，但必须返回本帧的框而不是缓存的旧框
-        let second = light.adjust(&dark, rgbir_dets([100, 100, 200, 200], 0.4));
-        assert_eq!(second[0].detections[0].bbox, [100, 100, 200, 200]);
-        // 暗光（亮度 0）下 IR 置信度按 1.5 倍增强
-        assert!((second[0].detections[0].confidence - 0.6).abs() < 1e-6);
-    }
-
-    #[test]
-    fn light_adjust_leaves_bright_frame_untouched() {
-        let mut light = LightDetector::new();
-        let bright = vec![200u8; 64 * 64 * 3];
-        let out = light.adjust(&bright, rgbir_dets([0, 0, 10, 10], 0.5));
-        assert!((out[0].detections[0].confidence - 0.5).abs() < 1e-6);
+    fn mccf_gates_rgbir_model_without_ir() {
+        let rgb = model_with(
+            vec![det([0, 0, 100, 100], 0.7, "fire")],
+            1.0,
+            false,
+            false,
+            &["rgb"],
+        );
+        let rgbir = model_with(
+            vec![det([300, 300, 400, 400], 0.95, "fire")],
+            1.0,
+            true,
+            false,
+            &["rgb", "ir"],
+        );
+        let mut engine = FusionEngine::new(0.55, 0.1);
+        let no_ir = engine.fuse(vec![rgb.clone(), rgbir.clone()], false);
+        assert!(
+            !no_ir.iter().any(|d| d.bbox == [300, 300, 400, 400]),
+            "无真实红外时双光模型不参与融合: {no_ir:?}"
+        );
+        let with_ir = engine.fuse(vec![rgb, rgbir], true);
+        assert!(with_ir.iter().any(|d| d.bbox == [300, 300, 400, 400]));
     }
 
     #[test]
     fn fusion_respects_configured_iou() {
         let make = || {
             vec![
-                ModelDetection {
-                    model_weight: 1.0,
-                    detections: vec![det([0, 0, 100, 100], 0.9, "fire")],
-                    input_types: vec!["rgb".into()],
-                    is_rgbir: false,
-                    per_class_config: HashMap::new(),
-                },
-                ModelDetection {
-                    model_weight: 1.0,
-                    detections: vec![det([40, 0, 140, 100], 0.8, "fire")],
-                    input_types: vec!["rgb".into()],
-                    is_rgbir: false,
-                    per_class_config: HashMap::new(),
-                },
+                model(vec![det([0, 0, 100, 100], 0.9, "fire")], 1.0),
+                model(vec![det([40, 0, 140, 100], 0.8, "fire")], 1.0),
             ]
         };
         // 两个框 IoU≈0.43：阈值 0.3 时合并，阈值 0.5 时保留为两个。
-        assert_eq!(weighted_box_fusion(make(), 0.3).len(), 1);
-        assert_eq!(weighted_box_fusion(make(), 0.5).len(), 2);
+        let mut engine_low = FusionEngine::new(0.3, 0.1);
+        assert_eq!(engine_low.fuse(make(), false).len(), 1);
+        let mut engine_high = FusionEngine::new(0.5, 0.1);
+        assert_eq!(engine_high.fuse(make(), false).len(), 2);
     }
 
     #[test]
@@ -489,17 +466,14 @@ mod tests {
                     det([0, 0, 100, 100], 0.9, "fire"),
                 ]
             };
-            let md = ModelDetection {
-                model_weight: 1.0,
-                detections: boxes,
-                input_types: vec!["rgb".into()],
-                is_rgbir: false,
-                per_class_config: HashMap::new(),
-            };
-            weighted_box_fusion(vec![md], 0.55)
+            let mut engine = FusionEngine::new(0.55, 0.1);
+            let mut out: Vec<_> = engine
+                .fuse(vec![model(boxes, 1.0), model(vec![], 1.0)], false)
                 .into_iter()
                 .map(|d| (d.bbox, d.class_name))
-                .collect::<Vec<_>>()
+                .collect();
+            out.sort();
+            out
         };
         assert_eq!(make(true), make(false), "聚类结果不能依赖输入顺序");
     }
@@ -507,81 +481,54 @@ mod tests {
     #[test]
     fn wbf_confidence_is_weighted_average() {
         // 同一目标：权重 1 的 conf 0.8、权重 3 的 conf 0.6 → (0.8+1.8)/4 = 0.65。
-        let make = || {
-            vec![
-                ModelDetection {
-                    model_weight: 1.0,
-                    detections: vec![det([0, 0, 100, 100], 0.8, "fire")],
-                    input_types: vec!["rgb".into()],
-                    is_rgbir: false,
-                    per_class_config: HashMap::new(),
-                },
-                ModelDetection {
-                    model_weight: 3.0,
-                    detections: vec![det([2, 2, 102, 102], 0.6, "fire")],
-                    input_types: vec!["rgb".into()],
-                    is_rgbir: false,
-                    per_class_config: HashMap::new(),
-                },
-            ]
-        };
-        let fused = weighted_box_fusion(make(), 0.55);
+        let items = vec![
+            (det([0, 0, 100, 100], 0.8, "person"), 1.0),
+            (det([2, 2, 102, 102], 0.6, "person"), 3.0),
+        ];
+        let fused = fuse_weighted(items, 0.55);
         assert_eq!(fused.len(), 1);
         assert!((fused[0].confidence - 0.65).abs() < 1e-6);
     }
 
     #[test]
     fn wbf_merges_chained_overlaps() {
-        // A 与 C 的 IoU≈0.47 < 0.55，但 A-B、B-C 都 >0.55；
-        // 迭代式聚类必须把三个框链式合并成一个（只与种子框比较会留下 2 个）。
-        let boxes = vec![
-            det([0, 0, 100, 100], 0.9, "fire"),
-            det([18, 0, 118, 100], 0.8, "fire"),
-            det([36, 0, 136, 100], 0.7, "fire"),
+        // 回退 WBF 的链式重叠：A 与 C 的 IoU≈0.47 < 0.55，但 A-B、B-C 都 >0.55。
+        let items = vec![
+            (det([0, 0, 100, 100], 0.9, "person"), 1.0),
+            (det([18, 0, 118, 100], 0.8, "person"), 1.0),
+            (det([36, 0, 136, 100], 0.7, "person"), 1.0),
         ];
-        let md = ModelDetection {
-            model_weight: 1.0,
-            detections: boxes,
-            input_types: vec!["rgb".into()],
-            is_rgbir: false,
-            per_class_config: HashMap::new(),
-        };
-        let fused = weighted_box_fusion(vec![md], 0.55);
+        let fused = fuse_weighted(items, 0.55);
         assert_eq!(fused.len(), 1, "链式重叠必须合并为一个目标");
     }
 
     #[test]
-    fn light_adjust_disabled_keeps_confidence() {
-        let mut light = LightDetector::with_enabled(false);
-        let dark = vec![0u8; 64 * 64 * 3];
-        let out = light.adjust(&dark, rgbir_dets([0, 0, 10, 10], 0.4));
-        assert!((out[0].detections[0].confidence - 0.4).abs() < 1e-6);
-        assert_eq!(out[0].detections[0].bbox, [0, 0, 10, 10]);
+    fn mccf_kind_inference() {
+        assert_eq!(
+            mccf_kind_of(&model_with(vec![], 1.0, true, false, &["rgb", "ir"])),
+            MccfModelKind::Rgbt
+        );
+        assert_eq!(
+            mccf_kind_of(&model_with(vec![], 1.0, false, true, &["rgb"])),
+            MccfModelKind::Vlfire
+        );
+        assert_eq!(
+            mccf_kind_of(&model_with(vec![], 1.0, false, false, &["rgb"])),
+            MccfModelKind::Lhrf
+        );
+        assert_eq!(
+            mccf_kind_of(&model_with(vec![], 1.0, false, false, &["ir"])),
+            MccfModelKind::Generic
+        );
     }
 
     #[test]
-    fn fusion_engine_can_disable_light_adaptation() {
-        let mut engine = FusionEngine::new(0.55, 0.1);
-        engine.set_light_adaptation(false);
-        assert!(!engine.light.is_enabled());
-        // 暗光 + RGBIR/RGB 混合：关闭后两路置信度都保持原值。
-        let rgbir = ModelDetection {
-            model_weight: 1.0,
-            detections: vec![det([0, 0, 50, 50], 0.4, "fire")],
-            input_types: vec!["rgb".into(), "ir".into()],
-            is_rgbir: true,
-            per_class_config: HashMap::new(),
-        };
-        let rgb = ModelDetection {
-            model_weight: 1.0,
-            detections: vec![det([0, 0, 50, 50], 0.6, "smoke")],
-            input_types: vec!["rgb".into()],
-            is_rgbir: false,
-            per_class_config: HashMap::new(),
-        };
-        let dark = vec![0u8; 64 * 64 * 3];
-        let fused = engine.fuse(vec![rgbir, rgb], Some(&dark));
-        let fire = fused.iter().find(|d| d.class_name == "fire").unwrap();
-        assert!((fire.confidence - 0.4).abs() < 1e-6);
+    fn fusion_engine_can_dispatch_policy_registry() {
+        let engine = FusionEngine::new(0.55, 0.1);
+        let fused = engine.fuse_detections(&[
+            det([0, 0, 50, 50], 0.9, "fire"),
+            det([2, 2, 52, 52], 0.8, "fire"),
+        ]);
+        assert_eq!(fused.len(), 1);
     }
 }

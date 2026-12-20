@@ -202,6 +202,24 @@ impl TaskRepository {
         Ok((total, rows))
     }
 
+    /// 用户首次归属组织时，把其此前未绑定组织的任务一并归入该组织。
+    ///
+    /// 典型场景：先用内置超管创建任务，再创建组织并把超管与普通账号分配到同一组织；
+    /// 之前 `org_id = ''` 的“游离”任务归入该组织后，同组织成员即可按数据范围看到。
+    /// 仅迁移未绑定组织的任务，已归属其他组织的任务保持原组织不变。
+    pub async fn assign_orphan_tasks_to_org(
+        &self,
+        user_id: &str,
+        org_id: &str,
+    ) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE tasks SET org_id = ? WHERE user_id = ? AND org_id = ''",
+                &[org_id.into(), user_id.into()],
+            )
+            .await
+    }
+
     pub async fn model(&self, model_id: &str) -> sqlx::Result<Option<ModelRow>> {
         self.pool
             .fetch_optional_as(
@@ -749,11 +767,20 @@ impl TaskRepository {
         Ok(())
     }
 
+    /// 停止流任务：把本次会话实际运行的秒数累加进 `cumulative_running_seconds`。
+    ///
+    /// 之前这里只清空 `session_start_time` 而不累计，导致停止后再次执行时
+    /// 实时进度条从 0（仅新会话秒数）重新计时，而历史进度条右端是包含上一轮录像的
+    /// 播放列表总时长——切换历史时时间基准突然变大。累计后两者口径一致。
     pub async fn stop_stream(&self, task_id: &str, updated_at: i64) -> sqlx::Result<()> {
         self.pool
             .execute(
-                "UPDATE tasks SET status = 'pending', session_start_time = NULL, updated_at = ? WHERE id = ?",
-                &[updated_at.into(), task_id.into()],
+                "UPDATE tasks SET status = 'pending', error_msg = '', \
+                 cumulative_running_seconds = cumulative_running_seconds + \
+                   CASE WHEN session_start_time IS NULL THEN 0.0 \
+                        ELSE (CAST(? AS REAL) - CAST(session_start_time AS REAL)) / 1000.0 END, \
+                 session_start_time = NULL, updated_at = ? WHERE id = ?",
+                &[updated_at.into(), updated_at.into(), task_id.into()],
             )
             .await?;
         Ok(())
@@ -848,15 +875,19 @@ impl ModelRepository {
         model_id: &str,
         name: &str,
         description: &str,
+        input_types: &str,
         label_config: Option<&str>,
+        default_threshold: f64,
     ) -> sqlx::Result<()> {
         self.pool
             .execute(
-                "UPDATE detection_models SET name = ?, description = ?, label_config = ? WHERE id = ?",
+                "UPDATE detection_models SET name = ?, description = ?, input_types = ?, label_config = ?, default_threshold = ? WHERE id = ?",
                 &[
                     name.into(),
                     description.into(),
+                    input_types.into(),
                     label_config.into(),
+                    default_threshold.into(),
                     model_id.into(),
                 ],
             )
@@ -973,6 +1004,84 @@ impl RuleRepository {
     }
 }
 
+/// 自定义角色定义写入参数。
+#[derive(Debug, Clone)]
+pub struct RoleRecord<'a> {
+    pub code: &'a str,
+    pub name: &'a str,
+    pub description: &'a str,
+    pub actions_json: &'a str,
+    pub data_scope: &'a str,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 自定义角色仓储：内置角色不落库，仅自定义角色持久化。
+#[derive(Clone)]
+pub struct RoleRepository {
+    pool: RepoPool,
+}
+
+impl RoleRepository {
+    pub fn from_database(database: Database) -> Self {
+        Self {
+            pool: database.into_repo_pool(),
+        }
+    }
+
+    pub async fn list(&self) -> sqlx::Result<Vec<crate::models::RoleRow>> {
+        self.pool
+            .fetch_all_as(
+                "SELECT code, name, description, actions_json, data_scope, created_at, updated_at \
+                 FROM role_definitions ORDER BY created_at ASC, code ASC",
+                &[],
+            )
+            .await
+    }
+
+    pub async fn get(&self, code: &str) -> sqlx::Result<Option<crate::models::RoleRow>> {
+        self.pool
+            .fetch_optional_as(
+                "SELECT code, name, description, actions_json, data_scope, created_at, updated_at \
+                 FROM role_definitions WHERE code = ?",
+                &[code.into()],
+            )
+            .await
+    }
+
+    pub async fn upsert(&self, record: &RoleRecord<'_>) -> sqlx::Result<()> {
+        self.pool
+            .execute(
+                "INSERT INTO role_definitions \
+                 (code, name, description, actions_json, data_scope, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(code) DO UPDATE SET name = excluded.name, \
+                 description = excluded.description, actions_json = excluded.actions_json, \
+                 data_scope = excluded.data_scope, updated_at = excluded.updated_at",
+                &[
+                    record.code.into(),
+                    record.name.into(),
+                    record.description.into(),
+                    record.actions_json.into(),
+                    record.data_scope.into(),
+                    record.created_at.into(),
+                    record.updated_at.into(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete(&self, code: &str) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "DELETE FROM role_definitions WHERE code = ?",
+                &[code.into()],
+            )
+            .await
+    }
+}
+
 /// 一条告警的完整写入参数。
 ///
 /// 字段与 `alerts` 表一一对应；`severity` / `status` 用 snake_case 文本，
@@ -992,6 +1101,66 @@ pub struct AlertRecord {
     pub evidence_json: String,
     pub acked_by: String,
     pub resolved_at_ms: i64,
+}
+
+/// 告警数据范围：按来源任务的属主/组织过滤。
+#[derive(Debug, Clone, Default)]
+pub struct AlertScope {
+    /// 全部可见（All 范围）。
+    pub all: bool,
+    /// 当前用户 id（Own / 组织范围下“无组织任务仅属主可见”的兜底）。
+    pub user_id: String,
+    /// 可见组织 id 列表。
+    pub org_ids: Vec<String>,
+    /// 组织为空的任务是否允许属主本人查看（OrgSubtree 语义与任务可见性一致）。
+    pub org_fallback_owner: bool,
+}
+
+fn alert_where_sql(
+    status: Option<&str>,
+    task_id: Option<&str>,
+    rule_id: Option<&str>,
+    scope: Option<&AlertScope>,
+) -> (String, Vec<BindValue>) {
+    let mut where_sql = String::new();
+    let mut binds: Vec<BindValue> = Vec::new();
+    let mut push = |sql: &str, value: BindValue| {
+        where_sql.push_str(if where_sql.is_empty() {
+            " WHERE "
+        } else {
+            " AND "
+        });
+        where_sql.push_str(sql);
+        binds.push(value);
+    };
+    if let Some(status) = status {
+        push("a.status = ?", status.into());
+    }
+    if let Some(task_id) = task_id {
+        push("a.task_id = ?", task_id.into());
+    }
+    if let Some(rule_id) = rule_id {
+        push("a.rule_id = ?", rule_id.into());
+    }
+    if let Some(scope) = scope {
+        if !scope.all {
+            if scope.org_ids.is_empty() {
+                push("t.user_id = ?", scope.user_id.as_str().into());
+            } else {
+                let placeholders = vec!["?"; scope.org_ids.len()].join(", ");
+                // 属主本人始终可见（与 `RbacPolicy::can_see_task` 一致），其余按可见组织。
+                let _ = scope.org_fallback_owner;
+                where_sql.push_str(" AND (t.user_id = ? OR t.org_id IN (");
+                where_sql.push_str(&placeholders);
+                where_sql.push_str("))");
+                binds.push(scope.user_id.as_str().into());
+                for org_id in &scope.org_ids {
+                    binds.push(org_id.as_str().into());
+                }
+            }
+        }
+    }
+    (where_sql, binds)
 }
 
 /// 告警仓储：支持创建/覆盖、状态流转、分页查询与过期清理。
@@ -1038,15 +1207,49 @@ impl AlertRepository {
                  acked_by, resolved_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(id) DO UPDATE SET dedupe_key = excluded.dedupe_key, \
                  rule_id = excluded.rule_id, task_id = excluded.task_id, \
-                 severity = excluded.severity, status = excluded.status, \
+                 severity = excluded.severity, \
+                 status = CASE \
+                   WHEN alerts.status = 'resolved' THEN alerts.status \
+                   WHEN alerts.status IN ('acked','investigating') AND excluded.status IN ('new','acked','investigating') THEN alerts.status \
+                   ELSE excluded.status END, \
                  updated_at_ms = excluded.updated_at_ms, \
                  escalation_level = excluded.escalation_level, hit_count = excluded.hit_count, \
-                 evidence_json = excluded.evidence_json, acked_by = excluded.acked_by, \
-                 resolved_at_ms = excluded.resolved_at_ms",
+                 evidence_json = excluded.evidence_json, \
+                 acked_by = CASE WHEN excluded.acked_by != '' THEN excluded.acked_by ELSE alerts.acked_by END, \
+                 resolved_at_ms = CASE WHEN excluded.resolved_at_ms > 0 THEN excluded.resolved_at_ms ELSE alerts.resolved_at_ms END",
                 &alert_binds(alert),
             )
             .await?;
         Ok(())
+    }
+
+    /// 去重合并落库：只更新引擎侧统计（命中次数/严重度/证据），不触碰人工处置字段。
+    ///
+    /// 用 upsert 覆盖合并记录会把 API 已写入的 `acked_by`/`status` 打回 `new`，
+    /// 因此合并证据（尤其是新截图）走这条定向更新；已办结告警不再追加证据。
+    /// 不更新 `updated_at_ms`：该字段是人工处置接口的乐观锁版本，后台统计合并
+    /// 不应让正在处置中的客户端被误判为「已被他人更新」。
+    pub async fn update_merge_stats(
+        &self,
+        id: &str,
+        severity: &str,
+        escalation_level: i64,
+        hit_count: i64,
+        evidence_json: &str,
+    ) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE alerts SET severity = ?, escalation_level = ?, hit_count = ?, \
+                 evidence_json = ? WHERE id = ? AND status != 'resolved'",
+                &[
+                    severity.into(),
+                    escalation_level.into(),
+                    hit_count.into(),
+                    evidence_json.into(),
+                    id.into(),
+                ],
+            )
+            .await
     }
 
     /// 更新处警状态；返回受影响行数（0 表示告警不存在）。
@@ -1078,10 +1281,108 @@ impl AlertRepository {
             .fetch_optional_as(
                 "SELECT id, dedupe_key, rule_id, task_id, severity, status, created_at_ms, \
                  updated_at_ms, escalation_level, hit_count, evidence_json, acked_by, \
-                 resolved_at_ms FROM alerts WHERE id = ?",
+                 resolved_at_ms, disposition, resolution_note, resolved_by, ack_at_ms, \
+                 timeline_json FROM alerts WHERE id = ?",
                 &[id.into()],
             )
             .await
+    }
+
+    /// 认领：写入认领人、认领时间与处置时间线（`new → acked`）。
+    ///
+    /// `AND updated_at_ms = ?` 把「检查期望版本」与写入合并为一次原子 CAS，
+    /// 两个并发请求都通过前置检查时只有一个能更新成功。
+    pub async fn mark_acked(
+        &self,
+        id: &str,
+        acked_by: &str,
+        ack_at_ms: i64,
+        timeline_json: &str,
+        updated_at_ms: i64,
+        expected_updated_at_ms: i64,
+    ) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE alerts SET status = 'acked', acked_by = ?, ack_at_ms = ?, \
+                 timeline_json = ?, updated_at_ms = ? WHERE id = ? AND updated_at_ms = ?",
+                &[
+                    acked_by.into(),
+                    ack_at_ms.into(),
+                    timeline_json.into(),
+                    updated_at_ms.into(),
+                    id.into(),
+                    expected_updated_at_ms.into(),
+                ],
+            )
+            .await
+    }
+
+    /// 进入处置：记录处置人与时间线（`acked → investigating`）；不覆盖认领人。
+    pub async fn mark_investigating(
+        &self,
+        id: &str,
+        timeline_json: &str,
+        updated_at_ms: i64,
+        expected_updated_at_ms: i64,
+    ) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE alerts SET status = 'investigating', timeline_json = ?, \
+                 updated_at_ms = ? WHERE id = ? AND updated_at_ms = ?",
+                &[
+                    timeline_json.into(),
+                    updated_at_ms.into(),
+                    id.into(),
+                    expected_updated_at_ms.into(),
+                ],
+            )
+            .await
+    }
+
+    /// 办结：必须带处置结论与说明，记录办结人与办结时间。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mark_resolved(
+        &self,
+        id: &str,
+        resolved_by: &str,
+        disposition: &str,
+        resolution_note: &str,
+        acked_by: &str,
+        resolved_at_ms: i64,
+        timeline_json: &str,
+        expected_updated_at_ms: i64,
+    ) -> sqlx::Result<u64> {
+        self.pool
+            .execute(
+                "UPDATE alerts SET status = 'resolved', acked_by = ?, resolved_by = ?, \
+                 disposition = ?, resolution_note = ?, resolved_at_ms = ?, timeline_json = ?, \
+                 updated_at_ms = ? WHERE id = ? AND updated_at_ms = ?",
+                &[
+                    acked_by.into(),
+                    resolved_by.into(),
+                    disposition.into(),
+                    resolution_note.into(),
+                    resolved_at_ms.into(),
+                    timeline_json.into(),
+                    resolved_at_ms.into(),
+                    id.into(),
+                    expected_updated_at_ms.into(),
+                ],
+            )
+            .await
+    }
+
+    /// 某任务已落库的告警 ID 列表。
+    ///
+    /// 任务续存（停止后再执行）会新建会话：告警编号若从 1 重新开始，会与上一轮
+    /// 告警同 ID，`upsert` 将覆盖已办结告警的证据与命中次数。会话启动时用本方法
+    /// 取历史最大序号，让新告警从其后继续编号。
+    pub async fn alert_ids_for_task(&self, task_id: &str) -> sqlx::Result<Vec<String>> {
+        let rows = self
+            .pool
+            .fetch_all_as::<(String,)>("SELECT id FROM alerts WHERE task_id = ?", &[task_id.into()])
+            .await?;
+        Ok(rows.into_iter().map(|row| row.0).collect())
     }
 
     /// 分页查询，返回 `(总数, 当前页)`；结果按更新时间倒序、同时间按 ID 升序。
@@ -1092,28 +1393,47 @@ impl AlertRepository {
         limit: i64,
         offset: i64,
     ) -> sqlx::Result<(i64, Vec<AlertRow>)> {
-        let mut where_sql = String::new();
-        let mut binds: Vec<BindValue> = Vec::new();
-        if let Some(status) = status {
-            where_sql.push_str(" WHERE status = ?");
-            binds.push(status.into());
-        }
-        if let Some(task_id) = task_id {
-            where_sql.push_str(if where_sql.is_empty() {
-                " WHERE task_id = ?"
-            } else {
-                " AND task_id = ?"
-            });
-            binds.push(task_id.into());
-        }
+        self.list_filtered(status, task_id, None, limit, offset)
+            .await
+    }
 
+    /// 带规则筛选的分页查询（`status` / `task_id` / `rule_id` 均可选）。
+    pub async fn list_filtered(
+        &self,
+        status: Option<&str>,
+        task_id: Option<&str>,
+        rule_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> sqlx::Result<(i64, Vec<AlertRow>)> {
+        self.list_filtered_scoped(status, task_id, rule_id, None, limit, offset)
+            .await
+    }
+
+    /// 带数据范围的分页查询：按告警来源任务的属主/组织过滤，保证跨组织不可见。
+    pub async fn list_filtered_scoped(
+        &self,
+        status: Option<&str>,
+        task_id: Option<&str>,
+        rule_id: Option<&str>,
+        scope: Option<&AlertScope>,
+        limit: i64,
+        offset: i64,
+    ) -> sqlx::Result<(i64, Vec<AlertRow>)> {
+        let (where_sql, binds) = alert_where_sql(status, task_id, rule_id, scope);
+        let from_sql = if scope.is_some() {
+            " FROM alerts a JOIN tasks t ON t.id = a.task_id"
+        } else {
+            " FROM alerts a"
+        };
         let list_sql = format!(
-            "SELECT id, dedupe_key, rule_id, task_id, severity, status, created_at_ms, \
-             updated_at_ms, escalation_level, hit_count, evidence_json, acked_by, \
-             resolved_at_ms FROM alerts{where_sql} \
-             ORDER BY updated_at_ms DESC, id ASC LIMIT ? OFFSET ?"
+            "SELECT a.id, a.dedupe_key, a.rule_id, a.task_id, a.severity, a.status, \
+             a.created_at_ms, a.updated_at_ms, a.escalation_level, a.hit_count, \
+             a.evidence_json, a.acked_by, a.resolved_at_ms, a.disposition, \
+             a.resolution_note, a.resolved_by, a.ack_at_ms, a.timeline_json{from_sql}{where_sql} \
+             ORDER BY a.updated_at_ms DESC, a.id ASC LIMIT ? OFFSET ?"
         );
-        let count_sql = format!("SELECT COUNT(*) FROM alerts{where_sql}");
+        let count_sql = format!("SELECT COUNT(*){from_sql}{where_sql}");
 
         let mut row_binds = binds.clone();
         row_binds.push(limit.into());
@@ -1128,6 +1448,26 @@ impl AlertRepository {
             .fetch_one_scalar::<i64>(&count_sql, &binds)
             .await?;
         Ok((total, rows))
+    }
+
+    /// 按状态统计告警数量（待处置/已认领/处置中/已解决），供告警中心顶部概览。
+    pub async fn count_by_status(&self) -> sqlx::Result<Vec<(String, i64)>> {
+        self.count_by_status_scoped(None).await
+    }
+
+    /// 带数据范围的按状态统计（概览卡片与列表使用同一可见范围）。
+    pub async fn count_by_status_scoped(
+        &self,
+        scope: Option<&AlertScope>,
+    ) -> sqlx::Result<Vec<(String, i64)>> {
+        let from_sql = if scope.is_some() {
+            " FROM alerts a JOIN tasks t ON t.id = a.task_id"
+        } else {
+            " FROM alerts a"
+        };
+        let (where_sql, binds) = alert_where_sql(None, None, None, scope);
+        let sql = format!("SELECT a.status, COUNT(*){from_sql}{where_sql} GROUP BY a.status");
+        self.pool.fetch_all_as::<(String, i64)>(&sql, &binds).await
     }
 
     /// 删除创建时间早于 `cutoff_ms` 的告警，返回删除行数。
@@ -2055,6 +2395,25 @@ mod tests {
         let stopped = repo.find("t1").await.expect("查询任务").unwrap();
         assert_eq!(stopped.status, "pending");
         assert!(stopped.session_start_time.is_none());
+
+        // 续存：上一轮运行时长必须累计进 cumulative_running_seconds，否则续执行后
+        // 实时进度条只显示新会话几秒、切历史却变成历史总时长（两套时间基准）。
+        repo.begin_stream_session("t1", NOW, NOW)
+            .await
+            .expect("再次开始会话");
+        repo.mark_stream_running("t1", NOW, NOW)
+            .await
+            .expect("再次运行");
+        repo.stop_stream("t1", NOW + 5_500)
+            .await
+            .expect("第二次停止");
+        let stopped = repo.find("t1").await.expect("查询任务").unwrap();
+        assert!(
+            (stopped.cumulative_running_seconds - 5.5).abs() < 0.01,
+            "应累计本轮 5.5 秒，实际={}",
+            stopped.cumulative_running_seconds
+        );
+        assert!(stopped.first_session_start_time.is_some());
     }
 
     #[tokio::test]

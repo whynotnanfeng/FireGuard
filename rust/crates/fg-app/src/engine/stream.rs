@@ -1,6 +1,6 @@
 //! 流任务会话：采集 → 标注 → HLS 编码 / 原始录制 / 推理 → 事件推送。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,11 +11,11 @@ use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
 use uuid::Uuid;
 
-use crate::alerts::{Alert, AlertAction, AlertConfig, AlertFilter, AlertManager, AlertStatus};
+use crate::alerts::{Alert, AlertAction, AlertConfig, AlertManager, AlertStatus};
 use crate::batching::{batch_or_direct, BatchCallError, BatchPayload, BatchService, IrPayload};
 use crate::engine::{summarize_sources, DetectionInsert, Engine, RecordJob, TrackInsert};
 use crate::plans::{build_plans, version_changed, RunPlans, RunProvenance};
-use crate::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, SnapshotTarget};
+use crate::rules::{DetectionSnapshot, RuleDefinition, RuleEngine, RuleHit, SnapshotTarget};
 use fg_contracts::events::Severity;
 use fg_domain::candidate::AlignmentConfig;
 use fg_domain::time::{ms_to_iso, now_epoch_ms};
@@ -23,9 +23,11 @@ use fg_domain::{BackendKind, Detection, Provenance};
 use fg_infer::alignment::frames_within_skew;
 use fg_infer::breaker::BreakerState;
 use fg_infer::fusion::{FusionEngine, ModelDetection};
-use fg_infer::tracking::{TrackEvent, TrackedDetection, Tracker};
+use fg_infer::registration::{parse_env_homography, Homography};
+use fg_infer::tracking::{Track, TrackEvent, TrackedDetection, Tracker};
 use fg_media::annotate::{draw_detections, AnnotationBox};
-use fg_media::ffmpeg::{AnnotatedHlsWriter, Capture, CapturedFrame, RawHlsRecorder};
+use fg_media::ffmpeg::{AnnotatedHlsWriter, Capture, CapturedFrame, EncoderState, RawHlsRecorder};
+use fg_media::live_mp4::{LiveJoin, LiveMp4Stream};
 use fg_store::repo::{AlertRecord, AlertRepository, RuleRepository, TaskRepository};
 
 /// 配置版本轮询周期：变更后最迟 5 秒生效，不触碰 FFmpeg/HLS 与检测缓冲。
@@ -34,11 +36,8 @@ const HOT_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
 /// 规则热加载周期：即使配置版本没变也定期重读，覆盖直接改库/多实例写入。
 const RULE_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
 
-/// 告警升级/自动解决扫描周期。
+/// 告警升级扫描周期。
 const ALERT_TICK_INTERVAL: Duration = Duration::from_secs(10);
-
-/// 目标消失后自动解决告警的默认阈值（秒）；`ALERT_AUTO_RESOLVE_SECS` 可覆盖。
-const DEFAULT_ALERT_AUTO_RESOLVE_SECS: i64 = 60;
 
 /// 双光对齐策略：默认 500ms 与原硬编码一致；环境变量供不同采样率/模态调整。
 fn alignment_from_env() -> AlignmentConfig {
@@ -54,16 +53,43 @@ fn alignment_from_env() -> AlignmentConfig {
     config
 }
 
+/// IR 通道是否把同一份融合框也烧到热成像画面。
+///
+/// 双光设备通常同轴同视场：框只算一次、两路同步，切到 IR 仍能看到目标。
+/// 视场不同或未配准的部署设 `IR_DRAW_BOXES=0` 关闭——框落到错误的热源上比不画更危险。
+/// 只看该变量，与融合侧的 `IR_REQUIRE_REGISTERED_SPATIAL` 解耦，避免一个 flag 兼两职。
+fn parse_draw_ir_boxes(value: Option<&str>) -> bool {
+    match value {
+        Some(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        None => true,
+    }
+}
+
+/// 低延迟观看总开关（默认开启；`LIVE_LOW_LATENCY=0` 可关闭，仅走 HLS 直播窗口）。
+fn live_low_latency_enabled() -> bool {
+    match std::env::var("LIVE_LOW_LATENCY") {
+        Ok(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Err(_) => true,
+    }
+}
+
 /// 模型运行配置已迁到 `fg-domain`；保留 `crate::engine::stream::ModelPlan` 路径。
 pub use fg_domain::ModelPlan;
 
 /// 观看/证据双通道地址。
 ///
-/// - 观看：原始流（`stream_rgb.m3u8`），前端按 WS 元数据叠框；
-/// - 证据：烧框流（`stream_annotated.m3u8`），只用于录像/回放/导出。
+/// - 观看：烧框流（`stream_annotated.m3u8`）——画面与检测框同源同帧，时间基一致；
+/// - 证据：原始流（`stream_rgb.m3u8`）与烧框流都只用于录像/回放/导出。
 ///
-/// 原始通道被显式关闭或启动失败时 `watch` 回退到烧框流，
-/// 保证播放器不会因为缺少原始分片而黑屏（此时前端应关闭叠框，见 `watch_mode`）。
+/// 原始通道显式开启（`RECORD_RAW_HLS=1`）且启动成功时才把观看切到原始流，
+/// 此时前端按 WS 元数据叠框；一旦原始录制进程异常退出，`downgrade_watch`
+/// 会把观看降级回烧框流，避免观看流跟着原始录制一起死。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StreamUrls {
     watch: String,
@@ -85,35 +111,136 @@ fn stream_urls(task_id: &str, watch_raw: bool) -> StreamUrls {
     }
 }
 
-/// 原始（观看）通道开关。
+/// 按帧 PTS 索引的检测框缓冲：烧框时按帧取框，保证框与画面同帧。
 ///
-/// `RECORD_RAW_HLS` 显式设置时以其为准；未设置时视频流任务**默认开启**：
-/// 实时观看改走原始流 + 前端叠框，烧框流只承担证据，不再作为实时播放源。
-fn resolve_record_raw_hls(value: Option<&str>) -> bool {
-    match value {
-        Some(raw) => !matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        ),
-        None => true,
+/// 旧实现把"最新一帧检测"画到任意待编码帧上，推理越慢（多模型尤甚）框滞后越多。
+/// 这里按 PTS 匹配：容差内取最近邻；容差外只允许不超过 `max_staleness_ms` 的
+/// 上一条兜底，再没有就不画——宁可这一帧没框，也不把明显滞后的框贴上去。
+struct AnnotationTimeline {
+    entries: VecDeque<(i64, Vec<AnnotationBox>)>,
+    capacity: usize,
+}
+
+impl AnnotationTimeline {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: VecDeque::with_capacity(capacity.max(1)),
+            capacity: capacity.max(1),
+        }
+    }
+
+    /// 写入一帧检测结果；空 `boxes` 同样入队，代表"此刻确实没有目标"。
+    fn push(&mut self, pts_ms: i64, boxes: Vec<AnnotationBox>) {
+        match self.entries.back_mut() {
+            // 同 PTS 重复推送直接覆盖，避免缓冲里堆同一帧。
+            Some((last_pts, last_boxes)) if *last_pts == pts_ms => {
+                *last_boxes = boxes;
+                return;
+            }
+            // 检测时间必须单调：乱序帧直接丢弃，不让它把时间线搞乱。
+            Some((last_pts, _)) if *last_pts > pts_ms => return,
+            _ => {}
+        }
+        self.entries.push_back((pts_ms, boxes));
+        while self.entries.len() > self.capacity {
+            self.entries.pop_front();
+        }
     }
 }
+
+/// 为待编码帧挑一帧检测结果（纯函数，便于单测）。
+fn pick_annotation<'a>(
+    entries: &'a VecDeque<(i64, Vec<AnnotationBox>)>,
+    pts_ms: i64,
+    tolerance_ms: i64,
+    max_staleness_ms: i64,
+) -> Option<&'a [AnnotationBox]> {
+    let mut best: Option<(i64, &'a Vec<AnnotationBox>)> = None;
+    for (pts, boxes) in entries {
+        let diff = (pts_ms - pts).abs();
+        if diff <= tolerance_ms && best.map(|(d, _)| diff < d).unwrap_or(true) {
+            best = Some((diff, boxes));
+        }
+    }
+    if let Some((_, boxes)) = best {
+        return Some(boxes.as_slice());
+    }
+    // 推理有延迟：当前帧的检测可能还没产出，允许用"不晚于本帧"的最新一条兜底。
+    let mut fallback: Option<(i64, &'a Vec<AnnotationBox>)> = None;
+    for (pts, boxes) in entries {
+        let age = pts_ms - pts;
+        if age >= 0 && age <= max_staleness_ms && fallback.map(|(a, _)| age < a).unwrap_or(true) {
+            fallback = Some((age, boxes));
+        }
+    }
+    fallback.map(|(_, boxes)| boxes.as_slice())
+}
+
+/// 双光空间配准结果：`ir_to_primary` 把 IR 画面坐标映射到主路坐标，`primary_to_ir` 为其逆。
+#[derive(Debug, Clone, Copy)]
+struct DualRegistration {
+    ir_to_primary: Homography,
+    primary_to_ir: Homography,
+}
+
+/// 解析双光配准矩阵：环境变量 `IR_HOMOGRAPHY` 优先（现场临时覆盖），
+/// 其次任务 `detection_config.homography` / `detection_config.ir_homography`。
+///
+/// 只有双光源任务才需要配准；单光源（主路就是唯一画面）不存在跨坐标系问题。
+/// 恒等矩阵视同未配置（不需要额外 warp，省一份每帧拷贝）。
+fn resolve_registration(config: &serde_json::Value, dual_source: bool) -> Option<DualRegistration> {
+    if !dual_source {
+        return None;
+    }
+    let forward = std::env::var("IR_HOMOGRAPHY")
+        .ok()
+        .and_then(|raw| parse_env_homography(&raw))
+        .or_else(|| config.get("homography").and_then(Homography::from_json))
+        .or_else(|| config.get("ir_homography").and_then(Homography::from_json))?;
+    if forward.is_identity() {
+        return None;
+    }
+    let inverse = forward.invert()?;
+    Some(DualRegistration {
+        ir_to_primary: forward,
+        primary_to_ir: inverse,
+    })
+}
+
+/// 单输入模型是否以 IR 为输入（双光任务里把 IR 帧喂给它，输出再按主路坐标融合）。
+fn plan_uses_ir_only(plan: &ModelPlan, is_rgbir: bool) -> bool {
+    !is_rgbir
+        && plan.input_types.iter().any(|t| t == "ir")
+        && !plan.input_types.iter().any(|t| t == "rgb")
+}
+
+/// 烧框缓冲容量：按检测帧率 15fps 约覆盖 4 秒，足够覆盖推理抖动。
+const ANNOTATION_BUFFER_CAPACITY: usize = 64;
 
 pub struct StreamSession {
     pub task_id: String,
     stop: Arc<AtomicBool>,
     channels: Vec<ChannelRuntime>,
     latest_frames: Vec<FrameSlot>,
-    latest_dets: Mutex<Vec<AnnotationBox>>,
+    /// 按帧 PTS 索引的检测框缓冲：采集线程按帧取框，编码器按墙钟节奏出帧。
+    annotations: Mutex<AnnotationTimeline>,
+    /// 最近一次写入检测结果的时刻（墙钟）：用于判断“检测还活着”，
+    /// 双光通道 PTS 存在偏移时回退到最新一批框，避免 IR 画面整段无框。
+    last_annotation_at: Mutex<Instant>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     bus_topic: String,
     /// 观看（原始流）/证据（烧框流）地址矩阵，随 `running` 状态下发。
-    urls: StreamUrls,
+    /// 原始录制异常退出时会被降级成烧框流，所以必须可写。
+    urls: RwLock<StreamUrls>,
     engine: Arc<Engine>,
     /// 当前推理计划快照：检测循环与热加载 watcher 共享，交换时整体替换 `Arc`。
     run_plans: Arc<RwLock<Arc<RunPlans>>>,
     /// 双光帧配对的时间/空间对齐策略；默认 500ms，可用 `IR_MAX_SKEW_MS` 覆盖。
     alignment: AlignmentConfig,
+    /// IR 通道是否也烧同一份融合框（`IR_DRAW_BOXES`，默认开）。
+    ir_draw_boxes: bool,
+    /// 双光空间配准（IR → 主路单应矩阵及其逆）；未配置或单光源时为 None（按同轴处理）。
+    registration: RwLock<Option<DualRegistration>>,
     /// 活跃流仪表：会话创建时 +1，`stop`/`Drop` 只减一次（swap 去重）。
     metrics_active: AtomicBool,
     /// 停止任务时随 session 一起释放，保证并发槽位不会泄漏。
@@ -124,6 +251,8 @@ struct ChannelRuntime {
     capture: Arc<Capture>,
     writer: Arc<AnnotatedHlsWriter>,
     raw: Option<Arc<RawHlsRecorder>>,
+    /// 低延迟观看（干净帧 → fMP4 → WS），失败时为 None（前端回退 HLS 直播窗口）。
+    live: Option<Arc<LiveMp4Stream>>,
     display_width: usize,
     display_height: usize,
 }
@@ -182,8 +311,9 @@ impl StreamSession {
         let width = engine.cfg.stream_frame_width as usize;
         let height = engine.cfg.stream_frame_height as usize;
 
-        // 观看通道默认开启原始流；显式 RECORD_RAW_HLS=0/false 时才回到“只录烧框流”的旧行为。
-        let record_raw = resolve_record_raw_hls(std::env::var("RECORD_RAW_HLS").ok().as_deref());
+        // 观看通道默认走烧框流：画面与检测框同源同帧，时间基一致，也不额外多拉一路源。
+        // 原始录制只在显式开启（RECORD_RAW_HLS=1）时启动，且只作为证据通道。
+        let record_raw = engine.cfg.record_raw_hls;
         let mut raw_started = false;
 
         let mut channels = Vec::new();
@@ -251,11 +381,32 @@ impl StreamSession {
                 Capture::spawn(&crate::media_config(&engine.cfg), source)
                     .context("启动采集失败")?,
             );
+            // 低延迟观看通道：干净帧（未烧框）→ 0.5s GOP 的 fMP4 → 前端 MSE + 叠框。
+            // 启动失败不影响录像与检测（前端会自动回退 HLS 直播窗口）。
+            let live = if live_low_latency_enabled() {
+                match LiveMp4Stream::start(
+                    &crate::media_config(&engine.cfg),
+                    raw_channel,
+                    width as i32,
+                    height as i32,
+                    engine.cfg.annotated_hls_fps,
+                    session_start_ms,
+                ) {
+                    Ok(stream) => Some(stream),
+                    Err(err) => {
+                        tracing::warn!("[Live] task={task_id} 通道 {raw_channel} 低延迟编码器启动失败，回退 HLS: {err:#}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
 
             channels.push(ChannelRuntime {
                 capture,
                 writer,
                 raw,
+                live,
                 display_width: width,
                 display_height: height,
             });
@@ -267,19 +418,27 @@ impl StreamSession {
 
         let initial = Arc::new(run_plans);
         let config_version = initial.config_version;
+        let dual_source = channels.len() > 1;
+        let registration = resolve_registration(&initial.detection_config, dual_source);
+        if registration.is_some() {
+            tracing::info!("[Dual] task={task_id} 已启用 IR→主路单应配准");
+        }
         let urls = stream_urls(&task_id, raw_started);
         let session = Arc::new(Self {
             bus_topic: format!("detections:{task_id}"),
-            urls,
+            urls: RwLock::new(urls),
             task_id: task_id.clone(),
             stop: Arc::new(AtomicBool::new(false)),
             channels,
             latest_frames,
-            latest_dets: Mutex::new(Vec::new()),
+            annotations: Mutex::new(AnnotationTimeline::new(ANNOTATION_BUFFER_CAPACITY)),
+            last_annotation_at: Mutex::new(Instant::now()),
             threads: Mutex::new(Vec::new()),
             engine,
             run_plans: Arc::new(RwLock::new(initial.clone())),
             alignment: alignment_from_env(),
+            ir_draw_boxes: parse_draw_ir_boxes(std::env::var("IR_DRAW_BOXES").ok().as_deref()),
+            registration: RwLock::new(registration),
             metrics_active: AtomicBool::new(false),
             _permit: permit,
         });
@@ -412,22 +571,92 @@ impl StreamSession {
             if !advance_slot(frame.pts_ms, &mut next_writer_pts, writer_interval_ms) {
                 continue;
             }
-            // 双光按"同轴已配准"处理：融合框统一在 RGB 坐标系里，
-            // IR 通道用同一份框直接绘制。未配准的设备需要在相机侧对齐。
-            // 以前这里只给 index==0 画框，导致"IR 标注流"只有原始画面、
-            // 完全没有检测目标。
-            {
-                let dets = self.latest_dets.lock();
-                if !dets.is_empty() {
-                    draw_detections(
-                        &mut frame.data,
-                        channel.display_width,
-                        channel.display_height,
-                        &dets,
-                    );
+            // 烧框必须与采集同节奏：编码器按墙钟恒定 fps 出帧（无新帧时重复上一帧），
+            // 这里不能等推理，否则帧到达速度会低于 fps，媒体时间落后墙钟 → 卡顿。
+            // 检测结果按 PTS 匹配；慢推理时用最近一条兜底，保证框连续而不是整段消失。
+            let tolerance_ms = detect_interval_ms.max(writer_interval_ms).max(1);
+            // 陈旧兜底只覆盖"推理比编码慢 1~2 帧"的间隔：旧值 2.5–3 秒会让已经消失的
+            // 目标在画面上继续挂几秒（幽灵框 / 延迟消失）。超过 ~0.8 秒匹配不到就不画。
+            let max_staleness_ms = (detect_interval_ms * 3).clamp(250, 800);
+            // 同一份融合框烧两路：双光通常同轴同视场，切到 IR 也要能看到目标。
+            // 视场不同/未配准的部署用 IR_DRAW_BOXES=0 关掉 IR 的绘制，
+            // 宁可热成像上没有框，也不把框指到错误的热源上。
+            // 低延迟观看通道拿干净帧（在烧框之前入队），前端按媒体时钟叠加检测框。
+            if let Some(live) = channel.live.as_ref() {
+                live.push_frame(frame.pts_ms, frame.data.clone());
+            }
+            let annotate = index == 0 || self.ir_draw_boxes;
+            if annotate {
+                // 检测停摆超过 0.8 秒就不再贴旧框：此时最新一批已不可信，宁可短暂无框。
+                let detection_alive =
+                    self.last_annotation_at.lock().elapsed() < Duration::from_millis(800);
+                let boxes = {
+                    let timeline = self.annotations.lock();
+                    pick_annotation(
+                        &timeline.entries,
+                        frame.pts_ms,
+                        tolerance_ms,
+                        max_staleness_ms,
+                    )
+                    .map(|boxes| boxes.to_vec())
+                    // 仅双光第二路（独立采集进程，PTS 起点可能与主路有偏移）在检测刚更新时
+                    // 允许用最新一批兜底；主路匹配不到就留空，不把旧框继续画到画面上。
+                    .or_else(|| {
+                        (index > 0 && detection_alive).then(|| {
+                            timeline
+                                .entries
+                                .back()
+                                .map(|(_, boxes)| boxes.clone())
+                                .unwrap_or_default()
+                        })
+                    })
+                };
+                if let Some(boxes) = boxes {
+                    // 双光配准：融合框在主路坐标系，画到 IR 通道前先经逆单应映射回 IR 坐标；
+                    // 未配置配准时保持历史行为（按同轴直接把主路框画到 IR）。
+                    let boxes = if index > 0 {
+                        match *self.registration.read() {
+                            Some(reg) => boxes
+                                .into_iter()
+                                .filter_map(|b| {
+                                    let xyxy = reg.primary_to_ir.map_bbox(
+                                        b.xyxy,
+                                        channel.display_width as i32,
+                                        channel.display_height as i32,
+                                    )?;
+                                    Some(AnnotationBox { xyxy, ..b })
+                                })
+                                .collect(),
+                            None => boxes,
+                        }
+                    } else {
+                        boxes
+                    };
+                    if !boxes.is_empty() {
+                        draw_detections(
+                            &mut frame.data,
+                            channel.display_width,
+                            channel.display_height,
+                            &boxes,
+                        );
+                    }
                 }
             }
             channel.writer.push_frame(frame.data);
+        }
+    }
+
+    /// 主通道编码器是否已重试耗尽；返回可展示给用户的失败原因。
+    fn main_encoder_failure(&self) -> Option<String> {
+        let channel = self.channels.first()?;
+        match channel.writer.state() {
+            EncoderState::Failed {
+                attempts,
+                last_error,
+            } => Some(format!(
+                "标注编码器异常退出（重试 {attempts} 次）: {last_error}"
+            )),
+            _ => None,
         }
     }
 
@@ -471,18 +700,39 @@ impl StreamSession {
         let track_log_interval = Duration::from_secs(30);
         // 编码队列累计丢帧：两次巡检的差值就是这段窗口内“编码跟不上采集”的帧数。
         let mut last_encoder_drops: u64 = 0;
+        // 主编码器健康巡检：失败后画面会静默冻结，2 秒内必须让任务转 failed。
+        let mut last_encoder_health = Instant::now();
 
         // 规则与告警状态按会话独立：求值、去抖、升级都在检测线程内同步完成，
         // 只有持久化与对外发布走 tokio，避免阻塞采集/推理。
         let mut rule_engine = RuleEngine::new(Vec::new());
-        let mut alert_manager = AlertManager::new(AlertConfig::default());
+        // 续存会话告警编号从历史最大值之后继续，避免与上一轮告警同 ID 覆盖证据。
+        let existing_alert_ids = self
+            .engine
+            .tokio
+            .block_on(
+                AlertRepository::from_database(self.engine.pool.clone())
+                    .alert_ids_for_task(&self.task_id),
+            )
+            .unwrap_or_default();
+        let alert_id_prefix = format!("alert-{}-", self.task_id);
+        let max_alert_seq = existing_alert_ids
+            .iter()
+            .filter_map(|id| id.strip_prefix(&alert_id_prefix))
+            .filter_map(|suffix| suffix.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        let mut alert_manager = AlertManager::with_next_id(AlertConfig::default(), max_alert_seq);
         // 目标首次出现时间：Enter 事件是权威来源，会话内 map 兜底跨帧保持。
         let mut first_seen: HashMap<u32, i64> = HashMap::new();
         let alert_tenant = self.alert_tenant();
-        let auto_resolve_ms = alert_auto_resolve_ms();
         let mut last_rule_load = Instant::now();
         let mut last_rules_version = initial.config_version;
         let mut last_alert_tick = Instant::now();
+        // 告警证据截图节流：同一规则同一目标每 `ALERT_SNAPSHOT_INTERVAL_SECS`（默认 5 秒）
+        // 存一张带框截图，既能看到事发过程又不至于逐秒写满磁盘。
+        let alert_shot_interval_ms = alert_snapshot_interval_ms();
+        let mut last_alert_shot: HashMap<(String, u32), i64> = HashMap::new();
         // 初始规则加载失败不影响检测与录像，只是暂时没有告警。
         match load_enabled_rules(&self.engine) {
             Ok(rules) => {
@@ -524,6 +774,8 @@ impl StreamSession {
                 // 保留 FusionEngine 实例（光照 EMA 不重置），只更新融合参数。
                 fusion.wbf_iou = snapshot.fusion_iou;
                 fusion.default_threshold = snapshot.fusion_threshold;
+                *self.registration.write() =
+                    resolve_registration(&snapshot.detection_config, self.channels.len() > 1);
                 generation = snapshot.generation;
                 tracing::info!(
                     "[HotReload] task={} 已应用新计划 version={} models={}",
@@ -534,6 +786,16 @@ impl StreamSession {
             }
             let observed_config_version = snapshot.config_version;
             drop(snapshot);
+
+            if last_encoder_health.elapsed() >= Duration::from_secs(2) {
+                last_encoder_health = Instant::now();
+                if let Some(message) = self.main_encoder_failure() {
+                    tracing::error!("[Stream] task={} {message}", self.task_id);
+                    self.engine.fail_task(&self.task_id, &message);
+                    self.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
 
             // 规则热加载：30s 周期或配置版本变化时重读；失败保留旧规则。
             if last_rule_load.elapsed() >= RULE_RELOAD_INTERVAL
@@ -570,11 +832,26 @@ impl StreamSession {
                 None
             };
 
+            // 双光配准：把 IR 帧 warp 到主路坐标系后再交给模型（RGBIR 双输入 / 纯 IR 单输入
+            // 模型拿到的都是与主路对齐的 IR 画面，输出框自然落在主路坐标系里）。
+            let registration = *self.registration.read();
+            let warped_ir: Option<Vec<u8>> = match (&ir_frame, registration) {
+                (Some(frame), Some(reg)) => {
+                    Some(reg.ir_to_primary.warp_bgr(&frame.data, width, height))
+                }
+                _ => None,
+            };
+            let ir_input: Option<(&[u8], usize, usize)> = match (&warped_ir, &ir_frame) {
+                (Some(buf), _) => Some((buf.as_slice(), width, height)),
+                (None, Some(frame)) => Some((frame.data.as_slice(), width, height)),
+                (None, None) => None,
+            };
+
             let infer_started = Instant::now();
             let outcomes = run_models(
                 &detectors,
                 &frame,
-                ir_frame.as_deref(),
+                ir_input,
                 width,
                 height,
                 crate::batching::batch_service(),
@@ -643,24 +920,29 @@ impl StreamSession {
                 } else {
                     rebuild_attempted[index] = true;
                     if let Some(plan) = plans.get(index) {
-                        let ir_arg = if self.latest_frames.len() > 1 {
-                            ir_frame
-                                .as_deref()
-                                .map(|f| (f.data.as_slice(), width, height))
-                        } else {
-                            None
-                        };
                         let frame_data = frame.data.as_slice();
                         let mut runtime = self.engine.runtime.lock();
                         let retry_started = Instant::now();
                         let retry =
                             runtime.infer_checked(&plan.model_path, plan.use_gpu, |detector| {
-                                let ir = if detector.is_rgbir { ir_arg } else { None };
+                                let ir_arg = if detector.is_rgbir { ir_input } else { None };
+                                if plan_uses_ir_only(plan, detector.is_rgbir) {
+                                    if let Some((bytes, iw, ih)) = ir_input {
+                                        return detector.detect_checked(
+                                            bytes,
+                                            iw,
+                                            ih,
+                                            None,
+                                            plan.threshold,
+                                            &plan.label_mapping,
+                                        );
+                                    }
+                                }
                                 detector.detect_checked(
                                     frame_data,
                                     width,
                                     height,
-                                    ir,
+                                    ir_arg,
                                     plan.threshold,
                                     &plan.label_mapping,
                                 )
@@ -677,11 +959,17 @@ impl StreamSession {
                                     frame.pts_ms,
                                     retry_ms,
                                 );
+                                let (rgbir, query_head) = detectors
+                                    .get(index)
+                                    .and_then(Option::as_ref)
+                                    .map(|(_, d)| (d.is_rgbir, d.is_query_head))
+                                    .unwrap_or((plan.is_rgbir, false));
                                 per_model.push(ModelDetection {
                                     model_weight: plan.weight,
                                     detections,
                                     input_types: plan.input_types.clone(),
-                                    is_rgbir: plan.is_rgbir,
+                                    is_rgbir: rgbir,
+                                    is_query_head: query_head,
                                     per_class_config: plan.per_class_config.clone(),
                                 });
                                 tracing::warn!(
@@ -713,12 +1001,16 @@ impl StreamSession {
                         if let Some(raw) = &channel.raw {
                             raw.stop();
                         }
+                        if let Some(live) = &channel.live {
+                            live.stop();
+                        }
                     }
                     break;
                 }
             }
 
-            let fused = fusion.fuse(per_model, Some(&frame.data));
+            // MCCF 门控需要知道当前帧是否有真实红外成像输入（IR 帧在时间窗内才可用）。
+            let fused = fusion.fuse(per_model, ir_input.is_some());
             crate::metrics::observe_detection(fused.len(), infer_elapsed_ms);
             let abs_ms = session_start_ms + frame.pts_ms;
             // 先更新跟踪得到 TrackedDetection，再推送实时框/落库，
@@ -744,49 +1036,43 @@ impl StreamSession {
             // 规则求值：只对确认后的当前目标建快照，命中进入告警闭环。
             if !rule_engine.rules().is_empty() {
                 let snapshot = build_snapshot(&self.task_id, abs_ms, &tracked, &first_seen);
-                for hit in rule_engine.evaluate(&snapshot) {
+                for mut hit in rule_engine.evaluate(&snapshot) {
+                    // 命中时先抓取/追加证据截图（按规则+目标节流），时间线与截图一起入库。
+                    let shot_added = self.attach_alert_snapshots(
+                        &mut hit,
+                        &snapshot,
+                        &tracked,
+                        &frame.data,
+                        width,
+                        height,
+                        abs_ms,
+                        &mut last_alert_shot,
+                        alert_shot_interval_ms,
+                    );
                     match alert_manager.ingest(&hit, abs_ms) {
                         AlertAction::Created(alert) | AlertAction::Escalated(alert) => {
                             self.publish_alert(&alert, &alert_tenant);
                             self.persist_alert_async(&alert);
                         }
-                        // 去重合并只更新内存，避免高频写库；升级时整体覆盖即可。
-                        AlertAction::Merged(_) => {}
+                        // 普通合并只更新内存；带新证据截图时定向落库统计/证据字段，
+                        // 不覆盖人工认领/进展/办结等状态。
+                        AlertAction::Merged(alert) => {
+                            if shot_added {
+                                self.persist_alert_merge_async(&alert);
+                            }
+                        }
                     }
                 }
             }
 
-            // 每 10s 升级未处理告警，并把“目标已消失超过 N 秒”的告警自动解决。
+            // 每 10s 升级未处理告警。告警不会因目标暂时消失而自动办结：
+            // 火情告警必须由值班员核实后选择处置结论并关闭，避免漏掉真实火情。
             if last_alert_tick.elapsed() >= ALERT_TICK_INTERVAL {
                 last_alert_tick = Instant::now();
                 for action in alert_manager.escalate(abs_ms) {
                     let alert = action.into_alert();
                     self.publish_alert(&alert, &alert_tenant);
                     self.persist_alert_async(&alert);
-                }
-                for open in alert_manager.list(&AlertFilter::default()) {
-                    if open.status == AlertStatus::Resolved {
-                        continue;
-                    }
-                    let absent_ms = abs_ms.saturating_sub(open.updated_at_ms);
-                    if absent_ms < auto_resolve_ms {
-                        continue;
-                    }
-                    match alert_manager.resolve_with_reason(
-                        &open.id,
-                        &format!("目标已消失 {}s", absent_ms / 1000),
-                        abs_ms,
-                    ) {
-                        Ok(resolved) => {
-                            self.publish_alert(&resolved, &alert_tenant);
-                            self.persist_alert_async(&resolved);
-                        }
-                        Err(err) => tracing::warn!(
-                            "[Alert] task={} 自动解决失败 id={}: {err}",
-                            self.task_id,
-                            open.id
-                        ),
-                    }
                 }
             }
 
@@ -821,9 +1107,40 @@ impl StreamSession {
                     );
                     last_encoder_drops = encoder_drops;
                 }
+                // 原始录制异常（重启耗尽）时把观看通道降级回烧框流，避免观看流跟着卡死。
+                // 先把读锁结果落到局部变量，确保进入分支前读锁已释放（downgrade 要拿写锁）。
+                let watch_is_raw = self.urls.read().watch_is_raw;
+                if watch_is_raw
+                    && self
+                        .channels
+                        .iter()
+                        .any(|channel| channel.raw.as_ref().is_some_and(|raw| !raw.is_alive()))
+                {
+                    self.downgrade_watch();
+                }
+                // 主通道编码器重试耗尽后画面会静默冻结；任务必须转 failed，
+                // 否则前端一直显示 running，用户只能看到不动的画面。
+                if let Some(message) = self.main_encoder_failure() {
+                    tracing::error!("[Stream] task={} {message}", self.task_id);
+                    self.engine.fail_task(&self.task_id, &message);
+                    self.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
                 last_track_log = Instant::now();
             }
-            *self.latest_dets.lock() = tracked.iter().map(annotation_from).collect();
+            // 烧框只取"当前帧命中"的已确认目标：跟踪器为防抖会把丢失目标保留 2.5 秒
+            // 才发 Leave 事件（`snapshot()` 包含这些丢失目标，但 bbox 停在最后位置），
+            // 直接拿来画框会让目标消失后框还残留 2–3 秒。这里只保留最近 ≤350ms
+            // 仍有命中的目标：快推理下允许漏检 1 帧不闪断，丢失后最多再停留一小拍。
+            const ANNOTATION_HOLD_MS: i64 = 350;
+            let annotations: Vec<AnnotationBox> = tracker
+                .snapshot()
+                .into_iter()
+                .filter(|track| abs_ms.saturating_sub(track.last_seen_ms) <= ANNOTATION_HOLD_MS)
+                .map(|track| annotation_from(&track))
+                .collect();
+            self.annotations.lock().push(frame.pts_ms, annotations);
+            *self.last_annotation_at.lock() = Instant::now();
             self.emit_live_detections(&provenance, &tracked, abs_ms, frame.pts_ms);
             if advance_slot(frame.pts_ms, &mut next_record_pts, record_interval_ms) {
                 self.persist_detections(&provenance, &tracked, abs_ms, frame.pts_ms);
@@ -1106,6 +1423,161 @@ impl StreamSession {
         );
     }
 
+    /// 为规则命中的目标截取带检测框的现场图，并把证据条目追加到 `hit.evidence`。
+    ///
+    /// 同一 `(规则, 目标轨迹)` 在间隔内只截一张；返回本次是否新增了截图条目
+    /// （调用方据此决定合并告警是否需要落库）。
+    #[allow(clippy::too_many_arguments)]
+    fn attach_alert_snapshots(
+        &self,
+        hit: &mut RuleHit,
+        snapshot: &DetectionSnapshot,
+        tracked: &[TrackedDetection],
+        bgr: &[u8],
+        width: usize,
+        height: usize,
+        abs_ms: i64,
+        last_shot: &mut HashMap<(String, u32), i64>,
+        interval_ms: i64,
+    ) -> bool {
+        let frame_len = width.saturating_mul(height).saturating_mul(3);
+        if width == 0 || height == 0 || bgr.len() < frame_len {
+            return false;
+        }
+        let due: Vec<&SnapshotTarget> = snapshot
+            .targets
+            .iter()
+            .filter(|target| {
+                hit.track_ids.contains(&target.track_id)
+                    && last_shot
+                        .get(&(hit.rule_id.clone(), target.track_id))
+                        .map(|last| abs_ms.saturating_sub(*last) >= interval_ms)
+                        .unwrap_or(true)
+            })
+            .collect();
+        if due.is_empty() {
+            let matched = snapshot
+                .targets
+                .iter()
+                .filter(|target| hit.track_ids.contains(&target.track_id))
+                .count();
+            if matched == 0 {
+                tracing::warn!(
+                    "[Alert] task={} 命中目标不在快照中 rule={} tracks={:?} snapshot_targets={}",
+                    self.task_id,
+                    hit.rule_id,
+                    hit.track_ids,
+                    snapshot.targets.len()
+                );
+            }
+            return false;
+        }
+
+        let dir = self
+            .engine
+            .cfg
+            .video_storage_dir
+            .join(&self.task_id)
+            .join("alert_snapshots");
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("[Alert] 创建告警截图目录失败 {}: {err}", dir.display());
+            return false;
+        }
+        let mut canvas = bgr[..frame_len].to_vec();
+        let boxes: Vec<AnnotationBox> = tracked
+            .iter()
+            .map(|item| AnnotationBox {
+                xyxy: item.detection.bbox,
+                class_name: item.detection.class_name.clone(),
+                confidence: item.detection.confidence,
+                track_id: Some(item.track_id),
+            })
+            .collect();
+        if !boxes.is_empty() {
+            draw_detections(&mut canvas, width, height, &boxes);
+        }
+        // BGR24 → RGB24 后再做 JPEG 编码（标注模块/采集管线都是 BGR 顺序）。
+        let rgb: Vec<u8> = canvas
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
+            .collect();
+        let Some(image_buf) = image::RgbImage::from_raw(width as u32, height as u32, rgb) else {
+            return false;
+        };
+        let mut encoded: Vec<u8> = Vec::new();
+        {
+            use image::ImageEncoder as _;
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 78);
+            if let Err(err) = encoder.write_image(
+                &image_buf,
+                width as u32,
+                height as u32,
+                image::ExtendedColorType::Rgb8,
+            ) {
+                tracing::warn!("[Alert] 告警截图编码失败: {err}");
+                return false;
+            }
+        }
+        let safe_rule: String = hit
+            .rule_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(40)
+            .collect();
+        let file = format!(
+            "{}_{}_t{}.jpg",
+            abs_ms,
+            if safe_rule.is_empty() {
+                "rule"
+            } else {
+                safe_rule.as_str()
+            },
+            due[0].track_id
+        );
+        let path = dir.join(&file);
+        if let Err(err) = std::fs::write(&path, &encoded) {
+            tracing::warn!("[Alert] 写入告警截图失败 {}: {err}", path.display());
+            return false;
+        }
+        for target in due.iter().take(8) {
+            let entry = serde_json::json!({
+                "at_ms": abs_ms,
+                "track_id": target.track_id,
+                "class_name": target.class_name,
+                "confidence": target.confidence,
+                "center": [target.bbox_center.0, target.bbox_center.1],
+                "file": file,
+            });
+            hit.evidence.push(format!("shot|{}", entry));
+            last_shot.insert((hit.rule_id.clone(), target.track_id), abs_ms);
+        }
+        // 长跑任务轨迹很多，定期清掉很久未再命中的节流记录。
+        if last_shot.len() > 1024 {
+            last_shot.retain(|_, last| abs_ms.saturating_sub(*last) < 600_000);
+        }
+        true
+    }
+
+    /// 异步持久化“去重合并”的统计与证据（不触碰人工处置状态）。
+    fn persist_alert_merge_async(&self, alert: &Alert) {
+        let id = alert.id.clone();
+        let severity = severity_text(alert.severity).to_string();
+        let escalation_level = i64::from(alert.escalation_level);
+        let hit_count = alert.hit_count as i64;
+        let evidence_json = serde_json::to_string(&alert.evidence).unwrap_or_else(|_| "[]".into());
+        let repo = AlertRepository::from_database(self.engine.pool.clone());
+        self.engine.tokio.spawn(async move {
+            if let Err(err) = repo
+                .update_merge_stats(&id, &severity, escalation_level, hit_count, &evidence_json)
+                .await
+            {
+                tracing::warn!("[Alert] 合并证据持久化失败 id={id}: {err}");
+            }
+        });
+    }
+
     /// 异步持久化告警，不阻塞检测线程；失败只告警不影响主链路。
     fn persist_alert_async(&self, alert: &Alert) {
         let record = alert_record(alert);
@@ -1117,6 +1589,19 @@ impl StreamSession {
         });
     }
 
+    /// 订阅某一路通道的低延迟直播（`channel`: 0=主路/RGB，1=IR）。
+    pub fn live_join(&self, channel: usize) -> Option<LiveJoin> {
+        let ch = self.channels.get(channel)?;
+        ch.live.as_ref().map(|live| live.join())
+    }
+
+    pub fn has_live(&self, channel: usize) -> bool {
+        self.channels
+            .get(channel)
+            .map(|ch| ch.live.is_some())
+            .unwrap_or(false)
+    }
+
     pub fn publish_status(&self, status: &str, message: &str) {
         let mut payload = serde_json::json!({
             "type": status,
@@ -1125,11 +1610,12 @@ impl StreamSession {
             "server_time": now_epoch_ms(),
         });
         if status == "running" {
-            // 旧字段 `hls_url` 指向观看流（原始流优先），新增 `annotated_hls_url` 给证据/回放。
+            // 旧字段 `hls_url` 指向观看流（烧框流优先），新增 `annotated_hls_url` 给证据/回放。
             // `watch_mode` 让前端判断是否需要自己叠框（raw）还是画面已烧框（annotated）。
-            payload["hls_url"] = serde_json::json!(self.urls.watch.clone());
-            payload["annotated_hls_url"] = serde_json::json!(self.urls.annotated.clone());
-            payload["watch_mode"] = serde_json::json!(if self.urls.watch_is_raw {
+            let urls = self.urls.read().clone();
+            payload["hls_url"] = serde_json::json!(urls.watch.clone());
+            payload["annotated_hls_url"] = serde_json::json!(urls.annotated.clone());
+            payload["watch_mode"] = serde_json::json!(if urls.watch_is_raw {
                 "raw"
             } else {
                 "annotated"
@@ -1151,6 +1637,24 @@ impl StreamSession {
         self.engine.bus.publish(&self.bus_topic, payload);
     }
 
+    /// 原始录制不可用时把观看通道降级回烧框流，并重新下发状态。
+    ///
+    /// 原始录制只是证据通道：它挂掉不应该让观看流跟着黑屏/卡死。
+    fn downgrade_watch(&self) {
+        let mut urls = self.urls.write();
+        if !urls.watch_is_raw {
+            return;
+        }
+        urls.watch = urls.annotated.clone();
+        urls.watch_is_raw = false;
+        drop(urls);
+        tracing::warn!(
+            "[Stream] task={} 原始录制不可用，观看通道降级为烧框流",
+            self.task_id
+        );
+        self.publish_status("running", "");
+    }
+
     pub fn stop(&self) {
         if self.metrics_active.swap(false, Ordering::Relaxed) {
             crate::metrics::dec_active_streams();
@@ -1166,6 +1670,9 @@ impl StreamSession {
             channel.writer.stop();
             if let Some(raw) = &channel.raw {
                 raw.stop();
+            }
+            if let Some(live) = &channel.live {
+                live.stop();
             }
         }
 
@@ -1290,23 +1797,22 @@ fn alert_status_text(status: AlertStatus) -> &'static str {
     }
 }
 
-/// 目标消失多久后自动解决告警；`ALERT_AUTO_RESOLVE_SECS` 默认 60 秒。
-fn alert_auto_resolve_ms() -> i64 {
-    let secs = std::env::var("ALERT_AUTO_RESOLVE_SECS")
+/// 同一规则同一目标两次告警证据截图的最小间隔；`ALERT_SNAPSHOT_INTERVAL_SECS` 默认 5 秒。
+fn alert_snapshot_interval_ms() -> i64 {
+    std::env::var("ALERT_SNAPSHOT_INTERVAL_SECS")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_ALERT_AUTO_RESOLVE_SECS);
-    secs * 1000
+        .map(|secs| secs.max(1).saturating_mul(1000))
+        .unwrap_or(5_000)
 }
 
 /// 把跟踪产物转成标注层输入：只在这里合并检测框与 track_id。
-fn annotation_from(tracked: &TrackedDetection) -> AnnotationBox {
+fn annotation_from(track: &Track) -> AnnotationBox {
     AnnotationBox {
-        xyxy: tracked.detection.bbox,
-        class_name: tracked.detection.class_name.clone(),
-        confidence: tracked.detection.confidence,
-        track_id: Some(tracked.track_id),
+        xyxy: track.bbox,
+        class_name: track.class_name.clone(),
+        confidence: track.max_confidence,
+        track_id: Some(track.id),
     }
 }
 
@@ -1387,7 +1893,7 @@ struct ModelOutcome {
 fn run_models(
     detectors: &[Option<(ModelPlan, Arc<fg_infer::detector::Detector>)>],
     frame: &CapturedFrame,
-    ir_frame: Option<&CapturedFrame>,
+    ir_input: Option<(&[u8], usize, usize)>,
     width: usize,
     height: usize,
     batch: Option<&BatchService>,
@@ -1396,28 +1902,36 @@ fn run_models(
     // 批处理要把帧交给 worker 线程，必须拥有数据；只在开启批处理时整帧拷一次，
     // 同一帧的所有模型请求共享同一个 `Arc`，不会按模型重复拷贝。
     let shared_rgb = batch.map(|_| Arc::new(frame.data.clone()));
-    // IR 帧只有双光模型会用到：没有 RGBIR 模型时不复制，避免每帧白拷一份。
+    // IR 帧只有双光模型 / 纯 IR 单输入模型会用到：没有这类模型时不复制，避免每帧白拷一份。
     let needs_ir = detectors
         .iter()
         .flatten()
-        .any(|(_, detector)| detector.is_rgbir);
+        .any(|(plan, detector)| detector.is_rgbir || plan_uses_ir_only(plan, detector.is_rgbir));
     let shared_ir = if batch.is_some() && needs_ir {
-        ir_frame.map(|f| (Arc::new(f.data.clone()), width, height))
+        ir_input.map(|(bytes, iw, ih)| (Arc::new(bytes.to_vec()), iw, ih))
     } else {
         None
     };
 
     let work = |plan: &ModelPlan, detector: &Arc<fg_infer::detector::Detector>| -> ModelOutcome {
         let started = Instant::now();
+        let ir_only = plan_uses_ir_only(plan, detector.is_rgbir);
         // 批服务不可用（队列满/预算拒绝/关闭）时回退直调；关闭时完全不进批路径。
         let (result, batch_error) = batch_or_direct(
             batch,
             |service| {
-                let rgb = shared_rgb
+                let primary = shared_rgb
                     .as_ref()
                     .ok_or_else(|| BatchCallError::Unavailable("缺少可共享的帧数据".to_string()))?;
-                let payload =
-                    build_batch_payload(plan, detector, rgb, shared_ir.as_ref(), width, height);
+                let payload = build_batch_payload(
+                    plan,
+                    detector,
+                    primary,
+                    shared_ir.as_ref(),
+                    ir_only,
+                    width,
+                    height,
+                );
                 let detections = service.infer_one(
                     (plan.model_path.clone(), plan.use_gpu),
                     Arc::clone(detector),
@@ -1427,7 +1941,7 @@ fn run_models(
                 )?;
                 Ok(Ok(model_detection(plan, detector, detections)))
             },
-            || direct_detect(plan, detector, frame, ir_frame, width, height),
+            || direct_detect(plan, detector, frame, ir_input, width, height),
         );
         if let (Some(error), Some(service)) = (&batch_error, batch) {
             let total = service.stats().fallbacks;
@@ -1466,15 +1980,21 @@ fn direct_detect(
     plan: &ModelPlan,
     detector: &fg_infer::detector::Detector,
     frame: &CapturedFrame,
-    ir_frame: Option<&CapturedFrame>,
+    ir_input: Option<(&[u8], usize, usize)>,
     width: usize,
     height: usize,
 ) -> Result<ModelDetection, String> {
-    let ir_arg = if detector.is_rgbir {
-        ir_frame.map(|f| (f.data.as_slice(), width, height))
-    } else {
-        None
-    };
+    // 纯 IR 单输入模型直接吃 IR 画面（已配准时为 warp 到主路坐标系的版本），
+    // 输出框落在主路坐标系，才能与其他主路模型做 WBF 融合。
+    if plan_uses_ir_only(plan, detector.is_rgbir) {
+        if let Some((bytes, iw, ih)) = ir_input {
+            return detector
+                .detect_checked(bytes, iw, ih, None, plan.threshold, &plan.label_mapping)
+                .map(|detections| model_detection(plan, detector, detections))
+                .map_err(|err| format!("{err:#}"));
+        }
+    }
+    let ir_arg = if detector.is_rgbir { ir_input } else { None };
     detector
         .detect_checked(
             &frame.data,
@@ -1498,6 +2018,7 @@ fn model_detection(
         detections,
         input_types: plan.input_types.clone(),
         is_rgbir: detector.is_rgbir,
+        is_query_head: detector.is_query_head,
         per_class_config: plan.per_class_config.clone(),
     }
 }
@@ -1506,12 +2027,13 @@ fn model_detection(
 fn build_batch_payload(
     plan: &ModelPlan,
     detector: &fg_infer::detector::Detector,
-    rgb: &Arc<Vec<u8>>,
+    primary: &Arc<Vec<u8>>,
     ir: Option<&(Arc<Vec<u8>>, usize, usize)>,
+    ir_only: bool,
     width: usize,
     height: usize,
 ) -> BatchPayload {
-    let ir = if detector.is_rgbir {
+    let ir_payload = if detector.is_rgbir {
         ir.map(|(bytes, ir_width, ir_height)| IrPayload {
             width: u32::try_from(*ir_width).unwrap_or(0),
             height: u32::try_from(*ir_height).unwrap_or(0),
@@ -1520,12 +2042,21 @@ fn build_batch_payload(
     } else {
         None
     };
+    // 纯 IR 单输入模型：主输入换成 IR 画面（已配准时是 warp 后的版本）。
+    let (bytes, in_w, in_h) = if ir_only {
+        match ir {
+            Some((bytes, ir_width, ir_height)) => (Arc::clone(bytes), *ir_width, *ir_height),
+            None => (Arc::clone(primary), width, height),
+        }
+    } else {
+        (Arc::clone(primary), width, height)
+    };
     BatchPayload {
-        width: u32::try_from(width).unwrap_or(0),
-        height: u32::try_from(height).unwrap_or(0),
+        width: u32::try_from(in_w).unwrap_or(0),
+        height: u32::try_from(in_h).unwrap_or(0),
         channels: 3,
-        bytes: Arc::clone(rgb),
-        ir,
+        bytes,
+        ir: ir_payload,
         conf: plan.threshold,
         label_mapping: Arc::new(plan.label_mapping.clone()),
     }
@@ -1559,13 +2090,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        advance_slot, alert_record, alert_status_text, build_snapshot, resolve_record_raw_hls,
-        severity_text, should_fail_task, stream_urls,
+        advance_slot, alert_record, alert_status_text, build_snapshot, parse_draw_ir_boxes,
+        pick_annotation, severity_text, should_fail_task, stream_urls, AnnotationTimeline,
+        ANNOTATION_BUFFER_CAPACITY,
     };
     use crate::alerts::{Alert, AlertStatus};
     use fg_contracts::events::Severity;
     use fg_domain::Detection;
     use fg_infer::tracking::TrackedDetection;
+    use fg_media::annotate::AnnotationBox;
+
+    fn boxes(n: usize) -> Vec<AnnotationBox> {
+        (0..n)
+            .map(|i| AnnotationBox {
+                xyxy: [i as i32, 0, 10, 10],
+                class_name: "fire".to_string(),
+                confidence: 0.9,
+                track_id: Some(i as u32),
+            })
+            .collect()
+    }
 
     fn tracked(
         track_id: u32,
@@ -1642,7 +2186,8 @@ mod tests {
     }
 
     #[test]
-    fn watch_stream_prefers_raw_and_evidence_stays_annotated() {
+    fn watch_stream_uses_raw_only_when_explicitly_enabled() {
+        // 原始通道显式开启且可用时观看才走原始流（前端叠框）。
         let urls = stream_urls("task-1", true);
         assert_eq!(urls.watch, "/storage/task-1/stream_rgb.m3u8");
         assert_eq!(urls.annotated, "/storage/task-1/stream_annotated.m3u8");
@@ -1651,7 +2196,7 @@ mod tests {
 
     #[test]
     fn watch_stream_falls_back_to_annotated_when_raw_unavailable() {
-        // 原始通道被关闭或启动失败：观看回退到烧框流，前端据此关闭叠框，避免双框。
+        // 原始通道被关闭、启动失败或运行中异常：观看回退到烧框流，前端据此关闭叠框，避免双框。
         let urls = stream_urls("task-2", false);
         assert_eq!(urls.watch, "/storage/task-2/stream_annotated.m3u8");
         assert_eq!(urls.watch, urls.annotated);
@@ -1659,14 +2204,86 @@ mod tests {
     }
 
     #[test]
-    fn raw_channel_defaults_on_unless_explicitly_disabled() {
-        assert!(resolve_record_raw_hls(None));
+    fn ir_boxes_default_on_unless_explicitly_disabled() {
+        // 默认两路都画：框只算一次，双光同轴设备切到 IR 仍能看到目标。
+        assert!(parse_draw_ir_boxes(None));
+        for on in ["1", "true", "yes", "on", " TRUE "] {
+            assert!(parse_draw_ir_boxes(Some(on)), "value={on}");
+        }
+        // 异视场/未配准部署显式关闭，避免框落到错误的热源上。
         for off in ["0", "false", "FALSE", " no ", "off"] {
-            assert!(!resolve_record_raw_hls(Some(off)), "value={off}");
+            assert!(!parse_draw_ir_boxes(Some(off)), "value={off}");
         }
-        for on in ["1", "true", "yes", "on"] {
-            assert!(resolve_record_raw_hls(Some(on)), "value={on}");
+    }
+
+    #[test]
+    fn annotation_picks_nearest_frame_within_tolerance() {
+        let mut timeline = AnnotationTimeline::new(ANNOTATION_BUFFER_CAPACITY);
+        timeline.push(1000, boxes(1));
+        timeline.push(1066, boxes(2));
+        timeline.push(1133, boxes(3));
+
+        let picked = pick_annotation(&timeline.entries, 1070, 100, 200).expect("容差内必须命中");
+        assert_eq!(picked.len(), 2, "应取到 1066ms 那一帧，而不是最新一帧");
+
+        // 容差外、陈旧度也在上限内：允许用上一条兜底（推理延迟场景）。
+        let fallback = pick_annotation(&timeline.entries, 1250, 100, 200).expect("应命中兜底");
+        assert_eq!(fallback.len(), 3, "兜底应取不晚于本帧的最新一条");
+
+        // 超出陈旧度上限：宁可不画，也不把明显滞后的框贴上去。
+        assert!(pick_annotation(&timeline.entries, 5000, 100, 200).is_none());
+    }
+
+    #[test]
+    fn annotation_never_matches_future_frames_beyond_tolerance() {
+        let mut timeline = AnnotationTimeline::new(ANNOTATION_BUFFER_CAPACITY);
+        timeline.push(2000, boxes(1));
+        // 编码帧比检测帧早很多（检测超前）：既不在容差内，也不满足"不晚于本帧"，不画。
+        assert!(pick_annotation(&timeline.entries, 1000, 100, 200).is_none());
+    }
+
+    #[test]
+    fn annotation_empty_batch_is_recorded_and_clears_boxes() {
+        let mut timeline = AnnotationTimeline::new(ANNOTATION_BUFFER_CAPACITY);
+        timeline.push(1000, boxes(2));
+        timeline.push(1066, Vec::new());
+        let picked = pick_annotation(&timeline.entries, 1066, 100, 200).expect("空批次也要能命中");
+        assert!(
+            picked.is_empty(),
+            "空批次代表此刻无目标，必须清框而不是沿用上一帧"
+        );
+    }
+
+    #[test]
+    fn annotation_timeline_is_bounded_and_monotonic() {
+        let mut timeline = AnnotationTimeline::new(4);
+        for i in 0..10 {
+            timeline.push(i * 100, boxes(1));
         }
+        assert_eq!(timeline.entries.len(), 4, "缓冲必须有界");
+        assert_eq!(timeline.entries.front().map(|(pts, _)| *pts), Some(600));
+
+        // 乱序（旧 PTS）直接丢弃，时间线不允许回退。
+        timeline.push(100, boxes(9));
+        assert_eq!(timeline.entries.back().map(|(pts, _)| *pts), Some(900));
+
+        // 同 PTS 重复推送覆盖而不是追加。
+        let before = timeline.entries.len();
+        timeline.push(900, boxes(3));
+        assert_eq!(timeline.entries.len(), before);
+        assert_eq!(timeline.entries.back().map(|(_, b)| b.len()), Some(3));
+    }
+
+    #[test]
+    fn slow_inference_does_not_shift_boxes_to_latest_detection() {
+        // 回归：旧实现把"最新检测"画到任意待编码帧，推理越慢框滞后越多。
+        let mut timeline = AnnotationTimeline::new(ANNOTATION_BUFFER_CAPACITY);
+        for (i, pts) in [1000i64, 1066, 1133, 1200].into_iter().enumerate() {
+            timeline.push(pts, boxes(i + 1));
+        }
+        // 编码帧在 1100ms：必须取最近邻 1133ms，而不是最新的 1200ms。
+        let picked = pick_annotation(&timeline.entries, 1100, 100, 200).expect("容差内命中");
+        assert_eq!(picked.len(), 3, "应取 1133ms 那一帧");
     }
 
     #[test]

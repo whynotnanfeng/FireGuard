@@ -85,15 +85,31 @@ fn iso_or_empty(ms: i64) -> String {
     }
 }
 
+/// 读取任务并做数据范围校验：属主本人、或按角色数据范围（全组织/子树/本组织）
+/// 可见该任务所属组织时放行；不可见统一返回 404（不泄露任务存在性）。
 pub(crate) async fn load_task(
     state: &AppState,
     task_id: &str,
     user_id: &str,
 ) -> ApiResult<TaskRow> {
-    TaskRepository::from_database(state.pool.clone())
-        .find_owned(task_id, user_id)
+    let row = TaskRepository::from_database(state.pool.clone())
+        .find(task_id)
         .await?
-        .ok_or_else(|| ApiError::not_found("Task not found"))
+        .ok_or_else(|| ApiError::not_found("Task not found"))?;
+    if row.user_id == user_id {
+        return Ok(row);
+    }
+    let user = fg_store::repo::UserRepository::from_database(state.pool.clone())
+        .find_by_id(user_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Task not found"))?;
+    let principal = crate::auth::AuthUser { user }.principal();
+    let policy = crate::routes::organizations::load_policy(state).await?;
+    if task_visible_to(&policy, &principal, &row) {
+        Ok(row)
+    } else {
+        Err(ApiError::not_found("Task not found"))
+    }
 }
 
 /// 数据范围落到“可见属主集合”。

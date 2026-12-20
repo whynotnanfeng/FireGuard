@@ -427,6 +427,10 @@ pub struct VideosQuery {
     pub limit: Option<usize>,
     #[serde(default)]
     pub include_segments: Option<bool>,
+    /// 汇总哪个通道；缺省按烧框证据流（`annotated`）。
+    /// 双光任务切到 IR 时必须按 `ir_annotated` 汇总，否则时长与会话映射都是 RGB 的。
+    #[serde(default)]
+    pub channel: Option<String>,
 }
 
 pub async fn videos(
@@ -436,9 +440,15 @@ pub async fn videos(
     Query(q): Query<VideosQuery>,
 ) -> ApiResult<Json<Value>> {
     let row = load_task(&state, &task_id, &user.id).await?;
+    let channel = q.channel.clone().unwrap_or_else(default_channel);
+    if !VOD_CHANNELS.contains(&channel.as_str()) {
+        return Err(ApiError::bad_request(format!(
+            "不支持的 channel 参数: {channel}（允许 rgb/ir/annotated/ir_annotated）"
+        )));
+    }
     let dir = state.cfg.video_storage_dir.join(&task_id);
     let base_ms = row.first_session_start_time.or(row.session_start_time);
-    let mut out = fg_media::vod::summarize(&dir, "annotated", base_ms);
+    let mut out = fg_media::vod::summarize(&dir, &channel, base_ms);
     // 默认只给摘要；需要明细时再按时间窗口/分页取，避免一次返回数万条。
     let want_segments = q.include_segments.unwrap_or(false)
         || q.limit.is_some()
@@ -447,7 +457,7 @@ pub async fn videos(
     if want_segments {
         let segments = fg_media::vod::segments_range(
             &dir,
-            "annotated",
+            &channel,
             q.start_sec,
             q.end_sec,
             q.offset.unwrap_or(0),
@@ -505,6 +515,48 @@ pub async fn vod_stream(
     }
     let dir = state.cfg.video_storage_dir.join(&task_id);
     let content = fg_media::vod::generate_snapshot(&dir, &q.channel, q.end_time)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+        content,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LiveWindowQuery {
+    #[serde(default = "default_channel")]
+    pub channel: String,
+    /// 窗口长度（秒）；默认 120，限制在 10–600 秒。
+    #[serde(default)]
+    pub window: Option<f64>,
+}
+
+/// 实时观看播放列表：只返回最近窗口内的分片。
+///
+/// 归档 `stream_*.m3u8` 按保留时长滚动（最长可达数万条），直播模式下 hls.js
+/// 每秒重载整条列表会拖垮前端。实时观看改用这个短窗口接口，历史回放仍走
+/// `/videos` 汇总 + `/vod-stream` 快照。
+pub async fn live_stream(
+    State(state): State<AppState>,
+    AuthUser { user }: AuthUser,
+    Path(task_id): Path<String>,
+    Query(q): Query<LiveWindowQuery>,
+) -> ApiResult<Response> {
+    let row = load_task(&state, &task_id, &user.id).await?;
+    if !VOD_CHANNELS.contains(&q.channel.as_str()) {
+        return Err(ApiError::bad_request(format!(
+            "不支持的 channel 参数: {}（允许 rgb/ir/annotated/ir_annotated）",
+            q.channel
+        )));
+    }
+    let dir = state.cfg.video_storage_dir.join(&task_id);
+    let window = q.window.unwrap_or(120.0).clamp(10.0, 600.0);
+    // 续存任务只取当前会话产生的分片：否则新一轮刚启动、首片未落盘时会回放上一轮的录像。
+    let since_ms = row.session_start_time;
+    // 尚未写出首个分片时返回 404，前端 hls.js 按清单 404 的重试策略等待。
+    let content = fg_media::vod::generate_live_window_since(&dir, &q.channel, window, since_ms)
+        .map_err(|_| ApiError::not_found("播放列表尚未生成"))?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
@@ -720,6 +772,45 @@ pub async fn download(
             (header::CONTENT_DISPOSITION, disposition),
         ],
         Body::from_stream(guarded),
+    )
+        .into_response())
+}
+
+/// `GET /api/tasks/{task_id}/alert-snapshots/{file}`：告警证据截图（带检测框的现场帧）。
+///
+/// 仅允许访问本任务可见的用户；文件名白名单校验，防止路径穿越。
+pub async fn alert_snapshot(
+    State(state): State<AppState>,
+    AuthUser { user }: AuthUser,
+    Path((task_id, file)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let _ = load_task(&state, &task_id, &user.id).await?;
+    let safe = !file.is_empty()
+        && file.len() <= 160
+        && file.ends_with(".jpg")
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !file.contains("..");
+    if !safe {
+        return Err(ApiError::bad_request("非法截图文件名"));
+    }
+    let path = state
+        .cfg
+        .video_storage_dir
+        .join(&task_id)
+        .join("alert_snapshots")
+        .join(&file);
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| ApiError::not_found("证据截图不存在或已被清理"))?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        bytes,
     )
         .into_response())
 }

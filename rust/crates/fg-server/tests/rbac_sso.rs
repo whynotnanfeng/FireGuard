@@ -432,6 +432,43 @@ async fn users_and_organizations_api() {
         .0,
         StatusCode::OK
     );
+    // 新建组织时 ID 留空由服务端生成；显式传入仍兼容。
+    let (status, _, auto_body) = call(
+        &router,
+        request(
+            "POST",
+            "/api/organizations",
+            Some(&admin),
+            Some(json!({"name": "自动编号分部", "parent_id": "org-root"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auto_body}");
+    let auto_org = json_body(&auto_body);
+    let auto_org_id = auto_org["id"]
+        .as_str()
+        .expect("自动生成的组织 ID")
+        .to_string();
+    assert!(
+        auto_org_id.starts_with("org_"),
+        "自动组织 ID 应带 org_ 前缀: {auto_org_id}"
+    );
+    assert_eq!(auto_org["parent_id"], "org-root");
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "DELETE",
+                &format!("/api/organizations/{auto_org_id}"),
+                Some(&admin),
+                None,
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
     // 更新走路径参数，ID 不可变。
     assert_eq!(
         call(
@@ -501,7 +538,7 @@ async fn users_and_organizations_api() {
         StatusCode::OK
     );
 
-    // 三员分立：系统管理员 + 审计管理员并存被拒绝。
+    // 超级管理员身份只能系统内置：任何接口分配 system_admin 都被拒绝。
     assert_eq!(
         call(
             &router,
@@ -509,7 +546,23 @@ async fn users_and_organizations_api() {
                 "PUT",
                 "/api/users/u-target/access",
                 Some(&admin),
-                Some(json!({"org_id": "org-root", "roles": ["system_admin", "audit_admin"]})),
+                Some(json!({"org_id": "org-root", "roles": ["system_admin"]})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // 三员分立：审计管理员与其他会写数据的角色并存被拒绝。
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "PUT",
+                "/api/users/u-target/access",
+                Some(&admin),
+                Some(json!({"org_id": "org-root", "roles": ["audit_admin", "operator"]})),
             )
         )
         .await
@@ -545,6 +598,299 @@ async fn users_and_organizations_api() {
         .await
         .0,
         StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn custom_roles_and_admin_delegation() {
+    let _gate = gate().await;
+    ratelimit::install(RatelimitPolicy::disabled());
+    let (_dir, state) = new_state().await;
+    let router = build_router(state.clone());
+
+    let super_token = seed_user(&state, "u-root", "rootadmin", "", "system_admin").await;
+    seed_org(&state, "org-root", "总部", "").await;
+    seed_org(&state, "org-b", "一分部", "org-root").await;
+    seed_org(&state, "org-c", "二分部", "org-root").await;
+    let org_admin = seed_user(&state, "u-orgadmin", "orgadmin", "org-b", "org_admin").await;
+    let operator = seed_user(&state, "u-op", "operator", "org-b", "operator").await;
+    let viewer = seed_user(&state, "u-viewer", "viewer", "org-c", "viewer").await;
+
+    // 超级管理员新建自定义角色（只能看任务与告警、不能管规则/用户）。
+    let (status, _, body) = call(
+        &router,
+        request(
+            "POST",
+            "/api/roles",
+            Some(&super_token),
+            Some(json!({
+                "code": "guard",
+                "name": "门岗值班",
+                "description": "只看任务与告警",
+                "actions": ["task_read", "alert_read", "alert_ack"],
+                "data_scope": "org_self"
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let role = json_body(&body);
+    assert_eq!(role["builtin"], false);
+    assert_eq!(role["code"], "guard");
+
+    // 新建角色不传 code 时由服务端生成 role_ 前缀代码。
+    let (status, _, body) = call(
+        &router,
+        request(
+            "POST",
+            "/api/roles",
+            Some(&super_token),
+            Some(json!({
+                "name": "自动编号角色",
+                "description": "不手填代码",
+                "actions": ["task_read"],
+                "data_scope": "org_self"
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let auto_role = json_body(&body);
+    let auto_role_code = auto_role["code"]
+        .as_str()
+        .expect("自动生成的角色代码")
+        .to_string();
+    assert!(
+        auto_role_code.starts_with("role_"),
+        "自动角色代码应带 role_ 前缀: {auto_role_code}"
+    );
+    assert_eq!(auto_role["builtin"], false);
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "DELETE",
+                &format!("/api/roles/{auto_role_code}"),
+                Some(&super_token),
+                None,
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // 内置角色只读：不能改、不能删。
+    let (status, _, _) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/roles/operator",
+            Some(&super_token),
+            Some(json!({"name": "改名", "actions": ["task_read"], "data_scope": "own"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &router,
+        request("DELETE", "/api/roles/viewer", Some(&super_token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 把自定义角色分配给 operator 账号。
+    let (status, _, body) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/u-op/access",
+            Some(&super_token),
+            Some(json!({"org_id": "org-b", "roles": ["guard"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // 只含自定义角色的账号按自定义权限生效（不再默认附带 viewer 的读取规则权限）。
+    assert_eq!(
+        call(&router, request("GET", "/api/tasks", Some(&operator), None))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&router, request("GET", "/api/rules", Some(&operator), None))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &router,
+            request("GET", "/api/alerts", Some(&operator), None)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // 角色仍被用户引用时不可删除；换回 viewer 后可删。
+    let (status, _, _) = call(
+        &router,
+        request("DELETE", "/api/roles/guard", Some(&super_token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/u-op/access",
+            Some(&super_token),
+            Some(json!({"org_id": "org-b", "roles": ["operator"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 组织管理员（UserManage）只能分配非管理员角色，且不能越权/跨组织/动管理员。
+    let (status, _, body) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/u-op/access",
+            Some(&org_admin),
+            Some(json!({"org_id": "org-b", "roles": ["viewer"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // 不能授予管理员角色（安全管理员）。
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "PUT",
+                "/api/users/u-op/access",
+                Some(&org_admin),
+                Some(json!({"org_id": "org-b", "roles": ["security_admin"]})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    // 不能授予系统管理员。
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "PUT",
+                "/api/users/u-op/access",
+                Some(&org_admin),
+                Some(json!({"org_id": "org-b", "roles": ["system_admin"]})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    // 不能修改其他组织用户。
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "PUT",
+                "/api/users/u-viewer/access",
+                Some(&org_admin),
+                Some(json!({"org_id": "org-c", "roles": ["viewer"]})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    // 不能修改管理员账号。
+    let _ = viewer;
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "PUT",
+                "/api/users/u-root/access",
+                Some(&org_admin),
+                Some(json!({"org_id": "org-b", "roles": ["viewer"]})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    // 内置超管角色固定为 system_admin：改角色被拒绝，但可设置所属组织。
+    fg_server::auth::ensure_builtin_admin(&state).await;
+    let (status, _, _) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/builtin-fireadmin/access",
+            Some(&super_token),
+            Some(json!({"org_id": "org-root", "roles": ["viewer"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 先以未归属组织状态创建任务，再把内置超管归入组织：历史游离任务随组织归位，
+    // 同组织操作员即可看到共享任务。
+    seed_task(&state, "task-fireadmin-orphan", "builtin-fireadmin", "").await;
+    let (status, _, body) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/builtin-fireadmin/access",
+            Some(&super_token),
+            Some(json!({"org_id": "org-b", "roles": ["system_admin"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let updated = json_body(&body);
+    assert_eq!(updated["org_id"], "org-b");
+    assert_eq!(updated["roles"], json!(["system_admin"]));
+    let claimed = TaskRepository::from_database(state.pool.clone())
+        .find("task-fireadmin-orphan")
+        .await
+        .expect("读取任务")
+        .expect("任务存在");
+    assert_eq!(claimed.org_id, "org-b");
+    let (status, _, body) =
+        call(&router, request("GET", "/api/tasks", Some(&operator), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tasks = json_body(&body);
+    assert!(
+        tasks["items"]
+            .as_array()
+            .map(|items| items
+                .iter()
+                .any(|item| item["id"] == "task-fireadmin-orphan"))
+            .unwrap_or(false),
+        "同组织操作员应能看到内置超管归属组织后的任务: {tasks}"
+    );
+
+    // 内置角色不可被非超管新建/删除/修改：组织管理员没有 SystemManage，接口直接 403。
+    assert_eq!(
+        call(
+            &router,
+            request(
+                "POST",
+                "/api/roles",
+                Some(&org_admin),
+                Some(json!({"code": "hack", "name": "越权", "actions": ["system_manage"]})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
     );
 }
 

@@ -84,6 +84,65 @@ pub async fn open_database(cfg: &Config) -> Result<Database> {
     Ok(database)
 }
 
+/// 运行时信息文件路径：记录当前实例的 pid/端口/本地退出令牌。
+///
+/// 供 `FireGuard.exe stop`、托盘脚本与启动时占用诊断读取；退出时删除。
+pub fn runtime_file_path(cfg: &Config) -> PathBuf {
+    cfg.data_dir.join("runtime.json")
+}
+
+/// 写入运行时信息并返回本次生成的本地退出令牌（启动时调用一次）。
+pub fn write_runtime_info(cfg: &Config) -> String {
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let value = serde_json::json!({
+        "pid": std::process::id(),
+        "host": cfg.host,
+        "port": cfg.port,
+        "profile": cfg.profile.as_str(),
+        "token": token,
+        "started_at_ms": fg_domain::time::now_epoch_ms(),
+    });
+    let path = runtime_file_path(cfg);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(err) = std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap_or_default()) {
+        tracing::warn!("写入 runtime.json 失败: {err}");
+    }
+    token
+}
+
+/// 读取运行时信息；文件缺失或损坏返回 None。
+pub fn read_runtime_info(cfg: &Config) -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(runtime_file_path(cfg)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 读取本地退出令牌（`/api/system/shutdown` 与 `FireGuard.exe stop` 共用）。
+pub fn read_local_token(cfg: &Config) -> Option<String> {
+    read_runtime_info(cfg)?
+        .get("token")?
+        .as_str()
+        .map(str::to_string)
+        .filter(|value| !value.is_empty())
+}
+
+/// 删除 runtime.json：只删除属于当前进程的那份，避免误删新实例刚写入的信息。
+pub fn remove_runtime_info(cfg: &Config) {
+    let path = runtime_file_path(cfg);
+    if let Some(info) = read_runtime_info(cfg) {
+        let owner_pid = info.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
+        if owner_pid != 0 && owner_pid != u64::from(std::process::id()) {
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
 /// 装配参数。默认值保持便携桌面版语义；中心版必须显式指定 profile。
 #[derive(Debug, Clone)]
 pub struct BootOptions {

@@ -26,6 +26,9 @@ pub async fn run(cli: Cli) -> Result<()> {
     .await?;
 
     let state = handles.state.clone();
+    // 内置超级管理员（fireadmin / fireadmin）：首次启动自动创建，已存在则跳过。
+    fg_server::auth::ensure_builtin_admin(&state).await;
+    fg_app::boot::write_runtime_info(&handles.cfg);
     let router = build_router(state);
     let addr = format!("{}:{}", handles.cfg.host, handles.cfg.port);
     let listener = TcpListener::bind((handles.cfg.host.as_str(), handles.cfg.port))
@@ -49,11 +52,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             tokio::select! {
                 _ = signal::terminate() => {}
                 _ = shutdown.notified() => tracing::info!("收到内部退出请求"),
+                _ = fg_app::state::wait_for_shutdown() => tracing::info!("收到显式退出请求"),
             }
         })
         .await
         .context("HTTP 服务异常退出")?;
 
     handles.stop();
+    fg_app::boot::remove_runtime_info(&handles.cfg);
     Ok(())
 }

@@ -366,6 +366,9 @@ fn supervise_capture(
 
         let run_stop = Arc::new(AtomicBool::new(false));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
+        // 首次连接允许更长的等待：RTSP 摄像机/中继要等首个关键帧，6 秒就重启
+        // 会反复打断即将成功的连接，表现为“初次进入要等很久”。
+        let seen_frame = Arc::new(AtomicBool::new(false));
         // 记录本轮见过的最大 PTS：循环/重启会让时间戳回退，必须取最大值延续时间轴。
         let max_pts = Arc::new(Mutex::new(base_ms));
         let pts_queue = PtsQueue::new();
@@ -379,6 +382,7 @@ fn supervise_capture(
             base_ms,
             last_activity.clone(),
             max_pts.clone(),
+            seen_frame.clone(),
             frame_len,
             cfg.capture_fps.max(1.0),
         );
@@ -398,8 +402,16 @@ fn supervise_capture(
                 tracing::warn!("[FFmpeg] 采集进程已退出，准备重启");
                 break;
             }
-            if last_activity.lock().elapsed() > Duration::from_secs(6) {
-                tracing::warn!("[FFmpeg] 采集 6 秒无新帧，重启采集进程");
+            let no_frame_timeout = if seen_frame.load(Ordering::Relaxed) {
+                Duration::from_secs(6)
+            } else {
+                Duration::from_secs(15)
+            };
+            if last_activity.lock().elapsed() > no_frame_timeout {
+                tracing::warn!(
+                    "[FFmpeg] 采集 {:.0} 秒无新帧，重启采集进程",
+                    no_frame_timeout.as_secs_f64()
+                );
                 break;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -460,6 +472,7 @@ fn spawn_frame_reader(
     base_ms: i64,
     last_activity: Arc<Mutex<Instant>>,
     max_pts: Arc<Mutex<i64>>,
+    seen_frame: Arc<AtomicBool>,
     frame_len: usize,
     fps: f64,
 ) {
@@ -489,6 +502,7 @@ fn spawn_frame_reader(
                         }
                     }
                     *last_activity.lock() = Instant::now();
+                    seen_frame.store(true, Ordering::Relaxed);
                     if tx
                         .send(CapturedFrame {
                             data: buf.clone(),
@@ -555,6 +569,23 @@ impl LatestQueue {
 
     fn dropped_frames(&self) -> u64 {
         self.dropped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 非阻塞取“最新一帧”，并丢弃队列里更旧的帧。
+    ///
+    /// 恒定墙钟节奏输出时必须用最新的帧：取 FIFO 会把积压的旧帧按 1/fps
+    /// 慢慢播出去，媒体时间持续落后墙钟，最终表现为直播越看越延迟、周期性卡顿。
+    fn pop_latest(&self) -> Option<Vec<u8>> {
+        let mut q = self.inner.lock();
+        let mut latest: Option<Vec<u8>> = None;
+        while let Some(frame) = q.pop_front() {
+            if latest.is_some() {
+                self.dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            latest = Some(frame);
+        }
+        latest
     }
 
     /// 带超时的取帧：编码器看门狗需要在没有新帧时也能发现子进程退出。
@@ -999,6 +1030,15 @@ fn supervise_encoder(
         let mut died = false;
 
         if let Some(stdin) = stdin.as_mut() {
+            // 恒定墙钟节奏输出：媒体时间必须严格按 fps 前进，不能跟着采集/推理的实际
+            // 到达速度走，否则 HLS 媒体时间会比墙钟慢，播放器越播越落后并周期性卡顿。
+            // 没有新帧时重复上一帧（与旧版 video_stream 的 annotated writer 一致），
+            // 源短暂停顿也保持播放列表持续增长。
+            let frame_interval = Duration::from_secs_f64(1.0 / spec.fps.max(1.0));
+            let mut next_write = Instant::now();
+            let mut last_frame: Option<Vec<u8>> = None;
+            let mut repeated: u64 = 0;
+
             loop {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -1020,19 +1060,51 @@ fn supervise_encoder(
                     died = true;
                     break;
                 }
-                match queue.pop_timeout(Duration::from_millis(200)) {
-                    QueuePop::Frame(frame) => {
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if let Err(err) = stdin.write_all(&frame) {
-                            last_error = format!("写入编码器 stdin 失败: {err}");
-                            died = true;
-                            break;
-                        }
+
+                // 还没有任何帧时用阻塞等待，避免空转；拿到第一帧后立即开播。
+                if last_frame.is_none() {
+                    match queue.pop_timeout(Duration::from_millis(200)) {
+                        QueuePop::Frame(frame) => last_frame = Some(frame),
+                        QueuePop::Timeout => continue,
+                        QueuePop::Closed => break,
                     }
-                    QueuePop::Timeout => continue,
-                    QueuePop::Closed => break,
+                    next_write = Instant::now();
+                }
+
+                let now = Instant::now();
+                if next_write > now {
+                    sleep_interruptible(next_write - now, &stop);
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+
+                // 每个 tick 只写最新帧：积压的旧帧直接丢弃，保证低延迟。
+                if let Some(frame) = queue.pop_latest() {
+                    last_frame = Some(frame);
+                } else {
+                    repeated += 1;
+                }
+                let Some(frame) = last_frame.as_ref() else {
+                    continue;
+                };
+                if let Err(err) = stdin.write_all(frame) {
+                    last_error = format!("写入编码器 stdin 失败: {err}");
+                    died = true;
+                    break;
+                }
+
+                next_write += frame_interval;
+                // 写入本身耗时超过 2 个周期（编码器吞吐不足）时重新对齐，避免补帧风暴。
+                if Instant::now() > next_write + frame_interval * 2 {
+                    next_write = Instant::now();
+                }
+                if repeated > 0 && repeated.is_multiple_of(300) {
+                    tracing::warn!(
+                        channel = %spec.channel,
+                        repeats = repeated,
+                        "[HLS] 采集帧不足，标注编码器持续重复上一帧"
+                    );
                 }
             }
         } else {
@@ -1133,24 +1205,21 @@ fn sleep_interruptible(duration: Duration, stop: &AtomicBool) {
 
 // ── 原始 HLS 录制 ────────────────────────────────────────────────────────────
 
-pub struct RawHlsRecorder {
-    child: Arc<Mutex<Option<Child>>>,
+/// 原始录制的一次性参数；重启时只需要重新读播放列表推导续写分片号。
+struct RawSpec {
+    cfg: Config,
+    source: String,
+    m3u8_path: PathBuf,
+    channel: String,
+    retention_hours: Option<f64>,
 }
 
-impl RawHlsRecorder {
-    pub fn start(
-        cfg: &Config,
-        source: &str,
-        output_dir: &Path,
-        channel: &str,
-        resume: bool,
-        retention_hours: Option<f64>,
-    ) -> Result<Self> {
-        std::fs::create_dir_all(output_dir)?;
-        let m3u8_path = output_dir.join(format!("stream_{channel}.m3u8"));
-        let mut cmd = ffmpeg_cmd(cfg);
+impl RawSpec {
+    /// 组装原始录制命令行。与 `spawn` 分开只是为了让参数能被单测断言。
+    fn command(&self) -> Command {
+        let mut cmd = ffmpeg_cmd(&self.cfg);
         cmd.args(["-hide_banner", "-loglevel", "warning"]);
-        if is_network_source(source) {
+        if is_network_source(&self.source) {
             // 与采集侧一致：RTSP 实时源不能用 nofillin，否则读到 0 帧，
             // 表现为录制进程一直运行但永远不产出分片。
             cmd.args([
@@ -1165,15 +1234,13 @@ impl RawHlsRecorder {
                 "-max_delay",
                 "0",
                 "-i",
-                source,
+                &self.source,
                 "-c:v",
                 "copy",
             ]);
         } else {
             // 本地文件循环播放时不能 `-c copy`：时间戳回绕会让 HLS 分片永不切换，
             // 单个 .ts 会无限增长（曾出现 700MB+/片）。这里改为转码保证时间轴单调。
-            // 默认只录标注流，此路径仅在显式开启 RECORD_RAW_HLS 时使用；
-            // 同样优先硬件编码，避免额外再开一路 CPU 编码。
             cmd.args([
                 "-fflags",
                 "+discardcorrupt+nofillin",
@@ -1181,9 +1248,9 @@ impl RawHlsRecorder {
                 "-1",
                 "-re",
                 "-i",
-                source,
+                &self.source,
             ]);
-            let (encoder, is_hw) = resolve_hls_encoder(cfg);
+            let (encoder, is_hw) = resolve_hls_encoder(&self.cfg);
             if is_hw && encoder.contains("nvenc") {
                 cmd.args([
                     "-c:v", &encoder, "-preset", "p1", "-tune", "ll", "-rc", "cbr", "-b:v", "2M",
@@ -1214,10 +1281,17 @@ impl RawHlsRecorder {
                 ]);
             }
         }
-        cmd.args(["-fflags", "+genpts", "-avoid_negative_ts", "make_zero"]);
+        // 只保留视频：原始通道只承担画面证据，音频默认转码会在部分源上拖垮分片节奏。
+        cmd.args([
+            "-fflags",
+            "+genpts",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-an",
+        ]);
 
-        let start_num = next_segment_number(&m3u8_path);
-        let (segment_secs, list_size) = hls_window(cfg, retention_hours);
+        let start_num = next_segment_number(&self.m3u8_path);
+        let (segment_secs, list_size) = hls_window(&self.cfg, self.retention_hours);
         cmd.args([
             "-flags2",
             "+fast",
@@ -1231,29 +1305,191 @@ impl RawHlsRecorder {
             "append_list+program_date_time+omit_endlist+independent_segments+delete_segments",
             "-hls_segment_type",
             "mpegts",
+            // FFmpeg 只认下划线的 start_number，写成 -start-number 会被判定为
+            // 未知选项并立即退出（看门狗会重启到耗尽，原始录制永远零分片）。
             "-start_number",
             &start_num.to_string(),
-            &m3u8_path.to_string_lossy(),
+            &self.m3u8_path.to_string_lossy(),
         ]);
+        cmd
+    }
+
+    fn spawn(&self) -> Result<Child> {
+        let mut cmd = self.command();
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().context("启动原始 HLS 录制失败")?;
         if let Some(stderr) = child.stderr.take() {
-            pipe_stderr_to_log(stderr, format!("{channel}-raw"));
+            pipe_stderr_to_log(stderr, format!("{}-raw", self.channel));
         }
+        Ok(child)
+    }
+}
+
+pub struct RawHlsRecorder {
+    child: Arc<Mutex<Option<Child>>>,
+    stop: Arc<AtomicBool>,
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    restarts: Arc<AtomicU32>,
+    alive: Arc<AtomicBool>,
+}
+
+impl RawHlsRecorder {
+    pub fn start(
+        cfg: &Config,
+        source: &str,
+        output_dir: &Path,
+        channel: &str,
+        resume: bool,
+        retention_hours: Option<f64>,
+    ) -> Result<Self> {
+        std::fs::create_dir_all(output_dir)?;
+        let spec = RawSpec {
+            cfg: cfg.clone(),
+            source: source.to_string(),
+            m3u8_path: output_dir.join(format!("stream_{channel}.m3u8")),
+            channel: channel.to_string(),
+            retention_hours,
+        };
+        let first = spec.spawn()?;
+        let child = Arc::new(Mutex::new(Some(first)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let restarts = Arc::new(AtomicU32::new(0));
+        let alive = Arc::new(AtomicBool::new(true));
+        let handle = {
+            let child = child.clone();
+            let stop = stop.clone();
+            let restarts = restarts.clone();
+            let alive = alive.clone();
+            std::thread::spawn(move || {
+                supervise_raw(spec, child, stop, restarts, alive, RestartPolicy::default())
+            })
+        };
         let _ = resume;
         Ok(Self {
-            child: Arc::new(Mutex::new(Some(child))),
+            child,
+            stop,
+            handle: Mutex::new(Some(handle)),
+            restarts,
+            alive,
         })
     }
 
+    /// 录制进程当前是否在产出分片（退避等待重启或已放弃时为 false）。
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    pub fn restart_count(&self) -> u32 {
+        self.restarts.load(Ordering::Relaxed)
+    }
+
     pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
         if let Some(mut child) = self.child.lock().take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        if let Some(handle) = self.handle.lock().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// 原始录制看门狗：进程退出后按退避策略重启；重试耗尽保持 `alive=false`，
+/// 上层据此把观看通道降级回烧框流（原始录制只承担证据，不能让观看流跟着死）。
+fn supervise_raw(
+    spec: RawSpec,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    stop: Arc<AtomicBool>,
+    restarts: Arc<AtomicU32>,
+    alive: Arc<AtomicBool>,
+    policy: RestartPolicy,
+) {
+    let mut attempts: u32 = 0;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let reason = loop {
+            if stop.load(Ordering::Relaxed) {
+                break None;
+            }
+            let exited = {
+                let mut slot = child_slot.lock();
+                match slot.as_mut() {
+                    Some(child) => match child.try_wait() {
+                        Ok(None) => None,
+                        Ok(Some(status)) => Some(format!("原始录制退出: {status}")),
+                        Err(err) => Some(format!("等待原始录制失败: {err}")),
+                    },
+                    None => Some("原始录制进程句柄丢失".to_string()),
+                }
+            };
+            if exited.is_some() {
+                break exited;
+            }
+            sleep_interruptible(Duration::from_millis(1000), &stop);
+        };
+
+        if let Some(mut child) = child_slot.lock().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        alive.store(false, Ordering::Relaxed);
+
+        let Some(reason) = reason else {
+            break;
+        };
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if attempts >= policy.max_restarts {
+            tracing::error!(
+                channel = %spec.channel,
+                attempts,
+                error = %reason,
+                "[HLS] 原始录制重试耗尽，停止重启"
+            );
+            break;
+        }
+        attempts += 1;
+        restarts.store(attempts, Ordering::Relaxed);
+        let delay = policy.delay(attempts - 1);
+        tracing::warn!(
+            channel = %spec.channel,
+            attempt = attempts,
+            delay_ms = delay.as_millis() as u64,
+            error = %reason,
+            "[HLS] 原始录制异常退出，准备重启"
+        );
+        sleep_interruptible(delay, &stop);
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        match spec.spawn() {
+            Ok(child) => {
+                *child_slot.lock() = Some(child);
+                alive.store(true, Ordering::Relaxed);
+                tracing::info!(
+                    channel = %spec.channel,
+                    attempt = attempts,
+                    "[HLS] 原始录制已重启"
+                );
+            }
+            Err(err) => tracing::warn!(
+                channel = %spec.channel,
+                attempt = attempts,
+                error = %err,
+                "[HLS] 原始录制重启失败"
+            ),
+        }
+    }
+    if let Some(mut child) = child_slot.lock().take() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -1322,6 +1558,72 @@ mod tests {
     }
 
     #[test]
+    fn latest_queue_pop_latest_drops_backlog() {
+        let queue = LatestQueue::new(8);
+        queue.push(vec![1]);
+        queue.push(vec![2]);
+        queue.push(vec![3]);
+        // 恒定节奏写入只允许取最新帧：积压帧全部丢弃，避免媒体时间追不上墙钟。
+        assert_eq!(queue.pop_latest(), Some(vec![3]));
+        assert_eq!(queue.dropped_frames(), 2);
+        assert_eq!(queue.pop_latest(), None);
+    }
+
+    #[test]
+    #[ignore = "需要本地 bin/ffmpeg.exe，手动执行 cargo test -p fg-media -- --ignored"]
+    fn annotated_writer_paces_media_time_to_wall_clock() {
+        let ffmpeg = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bin/ffmpeg.exe");
+        if !ffmpeg.exists() {
+            eprintln!("跳过：找不到 {}", ffmpeg.display());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "fg_hls_pacer_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut cfg = test_config();
+        cfg.ffmpeg_path = ffmpeg;
+        cfg.stream_frame_width = 320;
+        cfg.stream_frame_height = 180;
+        let writer =
+            AnnotatedHlsWriter::start(&cfg, &dir, "pacer", 320, 180, 10.0, false, Some(0.02))
+                .expect("启动标注编码器");
+
+        // 故意以 5fps（低于 10fps 输出）喂帧 4 秒：恒定节奏器应重复上一帧，
+        // 媒体时长仍然接近墙钟 4 秒，而不是只有 2 秒。
+        let frame = vec![32u8; 320 * 180 * 3];
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(4) {
+            writer.push_frame(frame.clone());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // 让编码器把最后一秒的分片写完。
+        std::thread::sleep(Duration::from_millis(1200));
+        writer.stop();
+
+        let playlist =
+            std::fs::read_to_string(dir.join("stream_pacer.m3u8")).expect("播放列表应存在");
+        let media_secs: f64 = playlist
+            .lines()
+            .filter_map(|line| line.strip_prefix("#EXTINF:"))
+            .filter_map(|rest| rest.split(',').next())
+            .filter_map(|value| value.trim().parse::<f64>().ok())
+            .sum();
+        assert!(
+            media_secs >= 3.0,
+            "媒体时长 {media_secs:.2}s 明显落后墙钟 4s，编码器没有按墙钟补帧"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn target_bitrate_follows_resolution_and_clamps() {
         assert_eq!(target_bitrate(1920, 1080, 30.0), 6_000_000);
         assert!(target_bitrate(320, 180, 10.0) >= 1_000_000);
@@ -1353,6 +1655,33 @@ mod tests {
         };
         assert!(flag_value("-hls_flags").contains("append_list"));
         assert_eq!(flag_value("-start_number"), "42");
+    }
+
+    /// 回归：原始录制也必须用下划线的 `-start_number`。FFmpeg 会把 `-start-number`
+    /// 判为未知选项并立即退出，看门狗重启耗尽后原始录制永远零分片（ffmpeg 6.1.1 实测）。
+    #[test]
+    fn raw_recorder_uses_underscored_start_number() {
+        let dir = std::env::temp_dir().join("fg-raw-command-test");
+        let spec = RawSpec {
+            cfg: test_config(),
+            source: "rtsp://127.0.0.1:8554/demo".to_string(),
+            m3u8_path: dir.join("stream_rgb.m3u8"),
+            channel: "rgb".to_string(),
+            retention_hours: None,
+        };
+        let args: Vec<String> = spec
+            .command()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter().any(|arg| arg == "-start_number"),
+            "原始录制必须用 -start_number"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "-start-number"),
+            "连字符写法会被 ffmpeg 判为未知选项"
+        );
     }
 
     #[cfg(windows)]
@@ -1620,7 +1949,12 @@ mod tests {
     fn raw_recorder_stop_without_start_is_safe() {
         let recorder = RawHlsRecorder {
             child: Arc::new(Mutex::new(None)),
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: Mutex::new(None),
+            restarts: Arc::new(AtomicU32::new(0)),
+            alive: Arc::new(AtomicBool::new(false)),
         };
+        assert!(!recorder.is_alive(), "未启动时不应报告存活");
         recorder.stop();
         recorder.stop();
     }

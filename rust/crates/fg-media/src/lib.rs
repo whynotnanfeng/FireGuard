@@ -5,6 +5,7 @@
 pub mod config;
 pub mod ffmpeg;
 pub mod gb28181;
+pub mod live_mp4;
 pub mod mediamtx;
 pub mod netguard;
 pub mod onvif;

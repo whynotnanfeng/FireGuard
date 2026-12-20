@@ -299,13 +299,22 @@ pub async fn run_file_task(
     let result_dir = engine.cfg.results_dir.join(&row.user_id).join(&task_id);
     std::fs::create_dir_all(&result_dir)?;
 
-    let rgb_dir = if source.join("rgb").is_dir() {
-        source.join("rgb")
-    } else {
-        source.clone()
-    };
+    // 输入目录：双光/单光 RGB 文件在 `rgb/`，纯 IR 单模态文件在 `ir/`；
+    // 创建任务时 `rgb/` 目录总会被建出来（可能为空），所以必须按“有文件的目录”选，
+    // 不能只看目录是否存在，否则纯 IR 任务会读到空的 rgb 目录。
     let is_image = row.task_type == "image";
-    let files = list_files(&rgb_dir, if is_image { &IMAGE_EXTS } else { &VIDEO_EXTS });
+    let exts: &[&str] = if is_image { &IMAGE_EXTS } else { &VIDEO_EXTS };
+    let mut files = if source.join("rgb").is_dir() {
+        list_files(&source.join("rgb"), exts)
+    } else {
+        Vec::new()
+    };
+    if files.is_empty() && source.join("ir").is_dir() {
+        files = list_files(&source.join("ir"), exts);
+    }
+    if files.is_empty() {
+        files = list_files(&source, exts);
+    }
 
     if files.is_empty() {
         anyhow::bail!("未找到可处理的媒体文件");
@@ -846,7 +855,8 @@ fn detect_frame(
                     model_weight: plan.weight,
                     detections: dets,
                     input_types: plan.input_types.clone(),
-                    is_rgbir: plan.is_rgbir,
+                    is_rgbir: detector.is_rgbir,
+                    is_query_head: detector.is_query_head,
                     per_class_config: plan.per_class_config.clone(),
                 })
             }
@@ -867,7 +877,8 @@ fn detect_frame(
                         model_weight: plan.weight,
                         detections: Vec::new(),
                         input_types: plan.input_types.clone(),
-                        is_rgbir: plan.is_rgbir,
+                        is_rgbir: detector.is_rgbir,
+                        is_query_head: detector.is_query_head,
                         per_class_config: plan.per_class_config.clone(),
                     })
                 }
@@ -882,7 +893,7 @@ fn detect_frame(
         fg_infer::runtime::model_pool()
             .install(|| loaded.par_iter().map(work).collect::<Result<Vec<_>>>())?
     };
-    Ok(fusion.fuse(per_model, Some(bgr)))
+    Ok(fusion.fuse(per_model, ir.is_some()))
 }
 
 fn probe_video(ffprobe: &Path, file: &Path) -> Result<(usize, usize, f64, f64)> {

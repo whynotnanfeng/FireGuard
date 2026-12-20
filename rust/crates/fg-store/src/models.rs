@@ -125,6 +125,18 @@ pub struct RuleRow {
     pub updated_at: i64,
 }
 
+/// 自定义角色定义行（内置角色由代码提供，不落本表）。
+#[derive(Debug, Clone, FromRow)]
+pub struct RoleRow {
+    pub code: String,
+    pub name: String,
+    pub description: String,
+    pub actions_json: String,
+    pub data_scope: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// 告警行。
 ///
 /// `severity` / `status` 存 snake_case 文本，`evidence_json` 是字符串数组的 JSON；
@@ -144,6 +156,11 @@ pub struct AlertRow {
     pub evidence_json: String,
     pub acked_by: String,
     pub resolved_at_ms: i64,
+    pub disposition: String,
+    pub resolution_note: String,
+    pub resolved_by: String,
+    pub ack_at_ms: i64,
+    pub timeline_json: String,
 }
 
 #[derive(Debug, Clone, FromRow)]

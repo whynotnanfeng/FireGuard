@@ -275,6 +275,41 @@ impl Role {
         }
     }
 
+    /// 内置角色中文名（角色管理/用户页共用，与前端标签一致）。
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Role::SystemAdmin => "超级管理员",
+            Role::SecurityAdmin => "安全管理员",
+            Role::AuditAdmin => "审计管理员",
+            Role::OrgAdmin => "组织管理员",
+            Role::Operator => "操作员",
+            Role::Viewer => "只读用户",
+        }
+    }
+
+    /// 内置角色职责说明。
+    pub fn description(self) -> &'static str {
+        match self {
+            Role::SystemAdmin => "内置超级管理员专属：全部权限，管理用户、组织与自定义角色。",
+            Role::SecurityAdmin => "安全策略负责人：管理告警规则，查看任务/模型/告警并处置告警。",
+            Role::AuditAdmin => "审计只读：查看审计日志并校验审计链，不能修改业务数据。",
+            Role::OrgAdmin => {
+                "管理本组织及下级组织的用户（仅可分配非管理员角色）、任务、模型与告警。"
+            }
+            Role::Operator => "一线值班：创建/执行/停止任务，查看模型与规则，认领与办结告警。",
+            Role::Viewer => "只读查看任务、模型、规则与告警，不能执行或修改。",
+        }
+    }
+
+    /// 内置角色默认数据范围。
+    pub fn default_data_scope(self) -> RoleDataScope {
+        match self {
+            Role::SystemAdmin | Role::SecurityAdmin | Role::AuditAdmin => RoleDataScope::All,
+            Role::OrgAdmin => RoleDataScope::OrgSubtree,
+            Role::Operator | Role::Viewer => RoleDataScope::OrgSelf,
+        }
+    }
+
     /// 解析角色代码；未知代码返回 `None`（调用方自行 warn 并忽略）。
     pub fn parse(code: &str) -> Option<Role> {
         match code.trim().to_ascii_lowercase().as_str() {
@@ -341,6 +376,14 @@ impl Action {
         )
     }
 
+    /// 解析动作代码（自定义角色权限勾选/JSON 反序列化）。
+    pub fn parse(code: &str) -> Option<Action> {
+        Action::ALL
+            .iter()
+            .copied()
+            .find(|action| action.code().eq_ignore_ascii_case(code.trim()))
+    }
+
     /// 动作代码（用于 403 响应与审计 detail）。
     pub fn code(self) -> &'static str {
         match self {
@@ -361,13 +404,72 @@ impl Action {
     }
 }
 
+/// 角色配置的数据范围（自定义角色可选；内置角色使用固定默认值）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleDataScope {
+    /// 全部组织数据。
+    All,
+    /// 所属组织及下级组织。
+    OrgSubtree,
+    /// 仅所属组织。
+    OrgSelf,
+    /// 仅本人创建的数据。
+    Own,
+}
+
+impl RoleDataScope {
+    pub const ALL: [RoleDataScope; 4] = [
+        RoleDataScope::All,
+        RoleDataScope::OrgSubtree,
+        RoleDataScope::OrgSelf,
+        RoleDataScope::Own,
+    ];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "org_subtree" => Some(Self::OrgSubtree),
+            "org_self" => Some(Self::OrgSelf),
+            "own" => Some(Self::Own),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::OrgSubtree => "org_subtree",
+            Self::OrgSelf => "org_self",
+            Self::Own => "own",
+        }
+    }
+}
+
+/// 自定义角色授权：权限集合 + 数据范围。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleGrant {
+    pub permissions: BTreeSet<Action>,
+    #[serde(default = "default_role_scope")]
+    pub data_scope: RoleDataScope,
+}
+
+fn default_role_scope() -> RoleDataScope {
+    RoleDataScope::OrgSelf
+}
+
 /// 已认证主体；`tenant_id` / `org_id` 为空表示未绑定租户或组织。
+///
+/// `roles` 只包含可解析的内置角色（供三员分立等特判）；`role_codes` 保留全部
+/// 角色代码（含自定义角色），权限求值时内置角色查默认矩阵、自定义角色查 `custom_roles`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Principal {
     pub user_id: String,
     pub tenant_id: Option<String>,
     pub org_id: Option<String>,
     pub roles: Vec<Role>,
+    #[serde(default)]
+    pub role_codes: Vec<String>,
 }
 
 /// 数据可见范围；多角色取最宽。
@@ -448,6 +550,9 @@ impl std::error::Error for SeparationViolation {}
 pub struct RbacPolicy {
     pub tree: OrgTree,
     pub role_permissions: BTreeMap<Role, BTreeSet<Action>>,
+    /// 自定义角色授权（key 为角色代码）。
+    #[serde(default)]
+    pub custom_roles: BTreeMap<String, RoleGrant>,
 }
 
 impl Default for RbacPolicy {
@@ -461,7 +566,14 @@ impl RbacPolicy {
         Self {
             tree,
             role_permissions: Self::default_role_permissions(),
+            custom_roles: BTreeMap::new(),
         }
+    }
+
+    /// 挂载自定义角色授权（由 API 层从 `role_definitions` 表加载）。
+    pub fn with_custom_roles(mut self, custom_roles: BTreeMap<String, RoleGrant>) -> Self {
+        self.custom_roles = custom_roles;
+        self
     }
 
     /// 最小权限默认矩阵。
@@ -474,6 +586,8 @@ impl RbacPolicy {
         matrix.insert(
             Role::SecurityAdmin,
             [
+                Action::TaskRead,
+                Action::ModelRead,
                 Action::RuleRead,
                 Action::RuleWrite,
                 Action::AlertRead,
@@ -492,8 +606,11 @@ impl RbacPolicy {
                 Action::TaskDelete,
                 Action::ModelRead,
                 Action::ModelWrite,
+                Action::RuleRead,
                 Action::AlertRead,
                 Action::AlertAck,
+                // 组织管理员可在本组织内管理用户，但只能分配非管理员角色（接口层限制）。
+                Action::UserManage,
             ]
             .into_iter()
             .collect(),
@@ -504,6 +621,7 @@ impl RbacPolicy {
                 Action::TaskRead,
                 Action::TaskWrite,
                 Action::ModelRead,
+                Action::RuleRead,
                 Action::AlertRead,
                 Action::AlertAck,
             ]
@@ -529,17 +647,41 @@ impl RbacPolicy {
         self.role_permissions.get(&role)
     }
 
-    /// 动作级授权：任一角色命中即放行；无角色或未配置权限一律拒绝。
-    pub fn authorize(&self, principal: &Principal, action: Action) -> AccessDecision {
-        if principal.roles.is_empty() {
-            return AccessDecision::Denied("主体没有任何角色".to_string());
-        }
+    /// 主体全部角色的有效动作权限并集（内置角色 + 自定义角色）。
+    pub fn effective_permissions(&self, principal: &Principal) -> BTreeSet<Action> {
+        let mut out = BTreeSet::new();
         for role in &principal.roles {
             if let Some(permissions) = self.role_permissions.get(role) {
-                if permissions.contains(&action) {
-                    return AccessDecision::Allowed;
-                }
+                out.extend(permissions.iter().copied());
             }
+        }
+        for code in self.effective_role_codes(principal) {
+            if let Some(grant) = self.custom_roles.get(code) {
+                out.extend(grant.permissions.iter().copied());
+            }
+        }
+        out
+    }
+
+    fn effective_role_codes<'a>(&self, principal: &'a Principal) -> Vec<&'a str> {
+        if principal.role_codes.is_empty() {
+            principal
+                .roles
+                .iter()
+                .map(|role| role.code())
+                .collect::<Vec<_>>()
+        } else {
+            principal.role_codes.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// 动作级授权：任一角色命中即放行；无角色或未配置权限一律拒绝。
+    pub fn authorize(&self, principal: &Principal, action: Action) -> AccessDecision {
+        if principal.roles.is_empty() && principal.role_codes.is_empty() {
+            return AccessDecision::Denied("主体没有任何角色".to_string());
+        }
+        if self.effective_permissions(principal).contains(&action) {
+            return AccessDecision::Allowed;
         }
         AccessDecision::Denied(format!("角色权限不足以执行 {action:?}"))
     }
@@ -549,6 +691,25 @@ impl RbacPolicy {
         let mut scope = DataScope::Own;
         for role in &principal.roles {
             scope = self.widen(scope, self.scope_for_role(*role, principal));
+        }
+        for code in self.effective_role_codes(principal) {
+            if let Some(grant) = self.custom_roles.get(code) {
+                let candidate = match grant.data_scope {
+                    RoleDataScope::All => DataScope::All,
+                    RoleDataScope::OrgSubtree => principal
+                        .org_id
+                        .clone()
+                        .map(DataScope::OrgSubtree)
+                        .unwrap_or(DataScope::Own),
+                    RoleDataScope::OrgSelf => principal
+                        .org_id
+                        .clone()
+                        .map(DataScope::OrgSelf)
+                        .unwrap_or(DataScope::Own),
+                    RoleDataScope::Own => DataScope::Own,
+                };
+                scope = self.widen(scope, candidate);
+            }
         }
         scope
     }
@@ -562,14 +723,18 @@ impl RbacPolicy {
         task_owner_id: &str,
         task_org_id: Option<&str>,
     ) -> bool {
+        // 自己创建的任务永远可见/可操作（即使任务未绑定组织或组织已变更）。
+        if task_owner_id == principal.user_id {
+            return true;
+        }
         match self.data_scope(principal) {
             DataScope::All => true,
             DataScope::OrgSubtree(_) => match task_org_id {
                 Some(org_id) => self.visible_org_ids(principal).contains(org_id),
-                None => task_owner_id == principal.user_id,
+                None => false,
             },
             DataScope::OrgSelf(org_id) => task_org_id == Some(org_id.as_str()),
-            DataScope::Own => task_owner_id == principal.user_id,
+            DataScope::Own => false,
         }
     }
 
@@ -624,6 +789,18 @@ impl RbacPolicy {
                         violations.push(SeparationViolation::AuditorHasWrite {
                             user_id: principal.user_id.clone(),
                             role: *role,
+                            action: *action,
+                        });
+                    }
+                }
+            }
+            // 自定义角色与审计管理员并存时同样不能授予写权限。
+            for code in self.effective_role_codes(principal) {
+                if let Some(grant) = self.custom_roles.get(code) {
+                    for action in grant.permissions.iter().filter(|action| action.is_write()) {
+                        violations.push(SeparationViolation::AuditorHasWrite {
+                            user_id: principal.user_id.clone(),
+                            role: Role::AuditAdmin,
                             action: *action,
                         });
                     }
@@ -725,11 +902,13 @@ mod tests {
     }
 
     fn principal(user: &str, org: Option<&str>, roles: Vec<Role>) -> Principal {
+        let role_codes = roles.iter().map(|role| role.code().to_string()).collect();
         Principal {
             user_id: user.to_string(),
             tenant_id: None,
             org_id: org.map(str::to_string),
             roles,
+            role_codes,
         }
     }
 
@@ -1061,6 +1240,7 @@ mod tests {
             tenant_id: Some("t1".into()),
             org_id: None,
             roles: vec![Role::SystemAdmin],
+            role_codes: vec!["system_admin".into()],
         };
         assert_eq!(
             policy.visible_org_ids(&admin),

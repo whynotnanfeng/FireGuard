@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use crate::auth::{decode_token, extract_access_token, AuthUser};
 use crate::error::ApiError;
 use crate::ratelimit;
-use fg_app::rbac::{Action, RbacPolicy};
+use fg_app::rbac::Action;
 use fg_app::state::AppState;
 use fg_store::repo::UserRepository;
 
@@ -36,6 +36,9 @@ const PUBLIC_PATHS: &[&str] = &[
     // OIDC 登录链路：start 需要匿名发起，callback 由 IdP 重定向回来（无本地 Cookie）。
     "/auth/oidc/start",
     "/auth/oidc/callback",
+    // 显式退出：处理器内部自行校验本地令牌 / 登录态 / 同源，不能要求预先登录
+    // （登录页与 `FireGuard.exe stop` 都要能调用）。
+    "/system/shutdown",
 ];
 
 pub async fn auth_guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
@@ -85,7 +88,14 @@ pub async fn auth_guard(State(state): State<AppState>, mut req: Request, next: N
     // 动作级授权：组织树只影响数据范围，不影响角色权限矩阵，因此这里用默认矩阵即可。
     if let Some(action) = action_for(&path, req.method()) {
         let principal = auth_user.principal();
-        let policy = RbacPolicy::default();
+        // 权限策略必须包含自定义角色与最新组织树（不能再用默认矩阵，否则自定义角色无权）。
+        let policy = match crate::routes::organizations::load_policy(&state).await {
+            Ok(policy) => policy,
+            Err(err) => {
+                tracing::error!("[RBAC] 加载权限策略失败: {err:?}");
+                return ApiError::internal("加载权限策略失败").into_response();
+            }
+        };
         if !policy.authorize(&principal, action).is_allowed() {
             crate::audit::record_actor(
                 &state,
@@ -112,6 +122,11 @@ pub async fn auth_guard(State(state): State<AppState>, mut req: Request, next: N
 /// 读请求映射只读动作（`GET`/`HEAD`），其余按写动作处理；任务删除单独映射
 /// `TaskDelete`。未列出的路由只要求登录态，便于渐进接入。
 pub fn action_for(path: &str, method: &Method) -> Option<Action> {
+    // 运行形态信息只读且所有登录用户都需要（前端据此决定是否展示 Worker 调度入口）；
+    // 退出接口在处理器内自行校验令牌/登录态/同源。
+    if path == "/system/info" || path == "/system/shutdown" {
+        return None;
+    }
     let head = path.trim_start_matches('/').split('/').next().unwrap_or("");
     let read = method == Method::GET || method == Method::HEAD;
     match head {
@@ -137,7 +152,15 @@ pub fn action_for(path: &str, method: &Method) -> Option<Action> {
         } else {
             Action::AlertAck
         }),
-        "users" | "organizations" => Some(Action::UserManage),
+        "users" => Some(Action::UserManage),
+        // 组织/角色读取供登录用户下拉与权限矩阵展示；写入仅系统管理员。
+        "organizations" | "roles" => {
+            if read {
+                None
+            } else {
+                Some(Action::SystemManage)
+            }
+        }
         "audit-logs" => Some(Action::AuditRead),
         "config" => Some(Action::ConfigWrite),
         "system" => Some(Action::SystemManage),
@@ -234,7 +257,8 @@ mod tests {
             ("/alerts", Method::GET, Action::AlertRead),
             ("/alerts/a1/ack", Method::POST, Action::AlertAck),
             ("/users", Method::GET, Action::UserManage),
-            ("/organizations", Method::PUT, Action::UserManage),
+            ("/organizations", Method::PUT, Action::SystemManage),
+            ("/roles", Method::PUT, Action::SystemManage),
             ("/audit-logs", Method::GET, Action::AuditRead),
             ("/audit-logs/verify", Method::GET, Action::AuditRead),
             ("/config", Method::PUT, Action::ConfigWrite),
@@ -246,6 +270,8 @@ mod tests {
         for (path, method, expected) in cases {
             assert_eq!(action_for(path, &method), Some(expected), "{method} {path}");
         }
+        assert_eq!(action_for("/organizations", &Method::GET), None);
+        assert_eq!(action_for("/roles", &Method::GET), None);
         assert_eq!(action_for("/health", &Method::GET), None);
         assert_eq!(action_for("/heartbeat", &Method::POST), None);
         assert_eq!(action_for("/metrics", &Method::GET), None);

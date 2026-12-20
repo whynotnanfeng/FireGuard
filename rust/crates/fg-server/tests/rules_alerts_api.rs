@@ -239,6 +239,34 @@ async fn rules_and_alerts_api_flow() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    // 新建时 id 留空由服务端生成，返回的规则带有不可变的 rule_ 前缀 ID。
+    let (status, body) = call(
+        &router,
+        request(
+            "POST",
+            "/api/rules",
+            Some(&token),
+            Some(json!([{ "id": "", "name": "自动编号规则", "severity": "warning" }])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = json_body(&body);
+    let auto_rule = body["rules"]
+        .as_array()
+        .expect("规则数组")
+        .iter()
+        .find(|rule| rule["name"] == "自动编号规则")
+        .expect("应返回新建的自动编号规则");
+    let auto_rule_id = auto_rule["id"]
+        .as_str()
+        .expect("自动生成的规则 ID")
+        .to_string();
+    assert!(
+        auto_rule_id.starts_with("rule_"),
+        "自动 ID 应带 rule_ 前缀: {auto_rule_id}"
+    );
+
     // 告警列表：按状态与任务过滤。
     let repo = AlertRepository::from_database(state.pool.clone());
     repo.insert(&alert_record("a1", "new", "t1"))
@@ -270,45 +298,139 @@ async fn rules_and_alerts_api_flow() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 处警状态机：new -> acked -> investigating -> resolved。
+    // 处警状态机：new -> acked -> investigating -> resolved，每步都要带处置信息。
+    // 未认领不能直接进入处置，也不能跳过认领直接办结。
+    let (status, _) = call(
+        &router,
+        request(
+            "POST",
+            "/api/alerts/a1/investigate",
+            Some(&token),
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(
+        &router,
+        request(
+            "POST",
+            "/api/alerts/a1/resolve",
+            Some(&token),
+            Some(json!({ "disposition": "false_alarm", "note": "跳过认领直接办结" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
     let (status, body) = call(
         &router,
-        request("POST", "/api/alerts/a1/ack", Some(&token), None),
+        request(
+            "POST",
+            "/api/alerts/a1/ack",
+            Some(&token),
+            Some(json!({ "note": "值班员已接警" })),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let body = json_body(&body);
     assert_eq!(body["status"], "acked");
     assert_eq!(body["acked_by"], "alice");
+    assert!(body["ack_at_ms"].is_number());
+    assert_eq!(body["timeline"].as_array().expect("处置时间线").len(), 1);
+
+    // 并发编辑保护：携带过期 updated_at_ms 的操作返回 409，不覆盖他人更新。
+    let stale = body["updated_at_ms"].as_i64().expect("updated_at_ms");
+    let (status, _) = call(
+        &router,
+        request(
+            "POST",
+            "/api/alerts/a1/investigate",
+            Some(&token),
+            Some(json!({ "note": "过期操作", "expected_updated_at_ms": stale - 1 })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, body) = call(
         &router,
-        request("POST", "/api/alerts/a1/investigate", Some(&token), None),
+        request(
+            "POST",
+            "/api/alerts/a1/investigate",
+            Some(&token),
+            Some(json!({ "note": "已通知现场核查", "expected_updated_at_ms": stale })),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_body(&body)["status"], "investigating");
+    let body = json_body(&body);
+    assert_eq!(body["status"], "investigating");
+    assert_eq!(body["timeline"].as_array().expect("处置时间线").len(), 2);
+    assert!(body["evidence_timeline"].is_array());
+
+    // 办结必须给处置结论与说明。
+    let (status, _) = call(
+        &router,
+        request(
+            "POST",
+            "/api/alerts/a1/resolve",
+            Some(&token),
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &router,
+        request(
+            "POST",
+            "/api/alerts/a1/resolve",
+            Some(&token),
+            Some(json!({ "disposition": "false_alarm" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (status, body) = call(
         &router,
-        request("POST", "/api/alerts/a1/resolve", Some(&token), None),
+        request(
+            "POST",
+            "/api/alerts/a1/resolve",
+            Some(&token),
+            Some(json!({ "disposition": "false_alarm", "note": "现场核查为焊接火花，误报" })),
+        ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{body}");
     let resolved = json_body(&body);
     assert_eq!(resolved["status"], "resolved");
+    assert_eq!(resolved["disposition"], "false_alarm");
+    assert_eq!(resolved["resolved_by"], "alice");
+    assert_eq!(resolved["resolution_note"], "现场核查为焊接火花，误报");
     assert!(resolved["resolved_at_ms"].is_number());
+    assert_eq!(
+        resolved["timeline"].as_array().expect("处置时间线").len(),
+        3
+    );
 
     // 已解决后不能再认领，且解决本身幂等。
     let (status, _) = call(
         &router,
-        request("POST", "/api/alerts/a1/ack", Some(&token), None),
+        request("POST", "/api/alerts/a1/ack", Some(&token), Some(json!({}))),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (status, body) = call(
         &router,
-        request("POST", "/api/alerts/a1/resolve", Some(&token), None),
+        request(
+            "POST",
+            "/api/alerts/a1/resolve",
+            Some(&token),
+            Some(json!({ "disposition": "false_alarm", "note": "重复提交" })),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -318,7 +440,7 @@ async fn rules_and_alerts_api_flow() {
     );
 
     // 删除规则后列表为空；重复删除 404。
-    for rule_id in ["r1", "r2"] {
+    for rule_id in ["r1", "r2", auto_rule_id.as_str()] {
         let (status, _) = call(
             &router,
             request(

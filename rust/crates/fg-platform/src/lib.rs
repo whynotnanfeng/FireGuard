@@ -8,3 +8,4 @@ pub mod paths;
 pub mod process;
 pub mod profile;
 pub mod secret;
+pub mod tray;

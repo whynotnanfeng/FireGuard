@@ -201,7 +201,7 @@ impl Heartbeat {
             keep_alive,
             profile,
             idle_timeout,
-            leave_grace: Duration::from_secs(15),
+            leave_grace: Duration::from_secs(10),
         })
     }
 
@@ -233,6 +233,46 @@ impl Heartbeat {
             return true;
         }
         matches!(*self.leaving.lock(), Some(at) if at.elapsed() > self.leave_grace && idle > self.leave_grace)
+    }
+}
+
+/// 进程级退出信号：HTTP 管理接口（`POST /api/system/shutdown`）与空闲看门狗共用。
+///
+/// 放在进程静态里而不是 `AppState` 字段，避免新增字段迫使所有测试/入口同步改结构体字面量。
+static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static SHUTDOWN_NOTIFY: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+
+fn shutdown_notify() -> Arc<tokio::sync::Notify> {
+    SHUTDOWN_NOTIFY
+        .get_or_init(|| Arc::new(tokio::sync::Notify::new()))
+        .clone()
+}
+
+/// 请求服务优雅退出（停止任务、关闭 MediaMTX、释放端口）。
+pub fn request_shutdown() {
+    SHUTDOWN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    shutdown_notify().notify_waiters();
+    // notify_waiters 不会给尚未开始等待的接收者留许可；补一次 notify_one 兜底。
+    shutdown_notify().notify_one();
+}
+
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 等待退出信号（可被多次/多任务等待；退出请求先到也会立即返回）。
+pub async fn wait_for_shutdown() {
+    loop {
+        if shutdown_requested() {
+            return;
+        }
+        let notify = shutdown_notify();
+        let notified = notify.notified();
+        if shutdown_requested() {
+            return;
+        }
+        notified.await;
     }
 }
 

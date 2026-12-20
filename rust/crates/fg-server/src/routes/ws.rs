@@ -1,6 +1,7 @@
 //! WebSocket：任务状态通知与实时检测推送。
 
-use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
@@ -193,6 +194,120 @@ pub async fn stream(
                         Some(Err(_)) => break,
                         _ => {}
                     }
+                }
+            }
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct LiveQuery {
+    pub ticket: String,
+    /// `rgb`（主路，默认）或 `ir`（热成像副路）。
+    #[serde(default)]
+    pub channel: Option<String>,
+}
+
+async fn send_live_fragment(
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    frag: &fg_media::live_mp4::LiveFragment,
+) -> Result<(), ()> {
+    // 先发元数据（媒体时间 → 采集绝对时间），再发二进制分片；WS 保序保证前端先记录映射。
+    let meta = json!({
+        "type": "meta",
+        "media_ms": frag.media_ms,
+        "abs_ms": frag.abs_ms,
+        "written_wall_ms": frag.written_wall_ms,
+        "bytes": frag.data.len(),
+    });
+    sender
+        .send(Message::Text(meta.to_string().into()))
+        .await
+        .map_err(|_| ())?;
+    sender
+        .send(Message::Binary(Bytes::from(frag.data.as_ref().clone())))
+        .await
+        .map_err(|_| ())
+}
+
+/// `/ws/live/{task_id}`：低延迟观看通道（fMP4 over WebSocket）。
+///
+/// 协议：服务端先发 init 段（二进制，`ftyp+moov`），随后每片先发一条文本
+/// `{"type":"meta","media_ms":..,"abs_ms":..}`，紧跟一条二进制 `moof+mdat`。
+/// 前端用 MSE 播放并按 `abs_ms` 对齐检测框；失败时回退 HLS 直播窗口。
+pub async fn live(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Query(q): Query<LiveQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let claims = decode_ws_ticket(&q.ticket, &state.cfg.secret_key)?;
+    let owner = fg_store::repo::TaskRepository::from_database(state.pool.clone())
+        .owner_id(&task_id)
+        .await?;
+    match owner {
+        Some(user_id) if user_id == claims.sub => {}
+        _ => return Err(ApiError::forbidden("Forbidden: Task unreachable")),
+    }
+    let channel_idx = match q.channel.as_deref().unwrap_or("rgb") {
+        "ir" => 1usize,
+        _ => 0usize,
+    };
+    let session = state.engine.streams.lock().get(&task_id).cloned();
+    let Some(session) = session else {
+        return Err(ApiError::not_found("任务未在运行，无法观看低延迟实时流"));
+    };
+    let Some(mut join) = session.live_join(channel_idx) else {
+        return Err(ApiError::not_found("低延迟观看通道不可用"));
+    };
+    Ok(ws.on_upgrade(move |socket| async move {
+        let (mut sender, mut receiver) = socket.split();
+        if let Some(init) = join.init.take() {
+            if sender
+                .send(Message::Binary(Bytes::from(init.as_ref().clone())))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        for frag in join.recent.drain(..) {
+            if send_live_fragment(&mut sender, &frag).await.is_err() {
+                return;
+            }
+        }
+        loop {
+            tokio::select! {
+                event = join.receiver.recv() => match event {
+                    Ok(fg_media::live_mp4::LiveEvent::Init(bytes)) => {
+                        if sender
+                            .send(Message::Binary(Bytes::from(bytes.as_ref().clone())))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(fg_media::live_mp4::LiveEvent::Fragment(frag)) => {
+                        if send_live_fragment(&mut sender, &frag).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::debug!("[Live] task={task_id} 订阅者落后 {skipped} 个分片，已跳过");
+                        continue;
+                    }
+                    Err(_) => break,
+                },
+                incoming = receiver.next() => match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Text(text))) => {
+                        if text == "ping" {
+                            let _ = sender.send(Message::Text("pong".into())).await;
+                        }
+                    }
+                    Some(Err(_)) => break,
+                    _ => {}
                 }
             }
         }

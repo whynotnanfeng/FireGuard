@@ -7,6 +7,7 @@ pub mod metrics;
 pub mod models;
 pub mod onvif;
 pub mod organizations;
+pub mod roles;
 pub mod rules;
 pub mod scheduler;
 pub mod system;
@@ -70,6 +71,11 @@ pub fn build_router(state: AppState) -> Router {
         // 用户/组织与审计链（M5-03/M5-04）。
         .route("/users", get(users::list))
         .route("/users/{user_id}/access", put(users::update_access))
+        .route("/roles", get(roles::list).post(roles::create))
+        .route(
+            "/roles/{code}",
+            axum::routing::put(roles::update).delete(roles::delete),
+        )
         .route(
             "/organizations",
             get(organizations::list).post(organizations::create),
@@ -99,6 +105,8 @@ pub fn build_router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
         )
         .route("/tasks/gpu/status", get(system::gpu_status))
+        .route("/system/info", get(system::info))
+        .route("/system/shutdown", post(system::shutdown))
         .route("/onvif/discover", post(onvif::discover))
         .route("/onvif/stream-uri", post(onvif::stream_uri))
         .route(
@@ -116,6 +124,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/{task_id}/pause", post(tasks::stop))
         .route("/tasks/{task_id}/stop", post(tasks::stop))
         .route("/tasks/{task_id}/snapshot", get(tasks::snapshot))
+        .route(
+            "/tasks/{task_id}/alert-snapshots/{file}",
+            get(task_media::alert_snapshot),
+        )
         .route("/tasks/{task_id}/result", get(task_media::result))
         .route("/tasks/{task_id}/detections", get(task_media::detections))
         .route(
@@ -132,6 +144,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/tasks/{task_id}/videos", get(task_media::videos))
         .route("/tasks/{task_id}/vod-stream", get(task_media::vod_stream))
+        // 实时观看只取最近窗口，避免长时间运行后 hls.js 每秒解析数万条分片。
+        .route("/tasks/{task_id}/live-stream", get(task_media::live_stream))
         .route(
             "/tasks/{task_id}/playback-log",
             post(task_media::playback_log),
@@ -155,6 +169,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/scheduler/pending", get(scheduler::pending))
         .route("/scheduler/failover", post(scheduler::failover))
         .route("/alerts", get(alerts::list))
+        .route("/alerts/summary", get(alerts::summary))
         .route("/alerts/{alert_id}/ack", post(alerts::ack))
         .route("/alerts/{alert_id}/investigate", post(alerts::investigate))
         .route("/alerts/{alert_id}/resolve", post(alerts::resolve))
@@ -193,6 +208,7 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api", api)
         .route("/ws/notifications", get(ws::notifications))
         .route("/ws/stream/{task_id}", get(ws::stream))
+        .route("/ws/live/{task_id}", get(ws::live))
         .merge(media)
         .fallback_service(spa)
         .layer(

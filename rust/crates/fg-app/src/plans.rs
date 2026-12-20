@@ -11,7 +11,7 @@
 //! - 每次变更让 `tasks.config_version` 自增；审计记录与 `[HotReload]` 日志都带
 //!   版本号，可回溯“某次检测用了哪一版计划”。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -107,23 +107,13 @@ pub async fn build_plans(
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
 
-        let mut per_class_config = HashMap::new();
-        for (idx, class_name) in class_names.iter().enumerate() {
-            let id_str = idx.to_string();
-            let is_enabled = enabled.is_empty() || enabled.contains(&id_str);
-            let threshold = thresholds
-                .get(&id_str)
-                .copied()
-                .map(|v| v as f32)
-                .unwrap_or(global_threshold);
-            per_class_config.insert(
-                class_name.clone(),
-                ClassConfig {
-                    enabled: is_enabled,
-                    threshold,
-                },
-            );
-        }
+        let per_class_config = build_per_class_config(
+            &class_names,
+            &label_mapping,
+            &thresholds,
+            &enabled,
+            global_threshold,
+        );
 
         let input_types: Vec<String> =
             serde_json::from_str(&model.input_types).unwrap_or_else(|_| vec!["rgb".into()]);
@@ -143,6 +133,50 @@ pub async fn build_plans(
         });
     }
     Ok(plans)
+}
+
+/// 构建逐类配置，键使用**检测输出实际使用的类名**。
+///
+/// 检测框的 `class_name` 是 `label_config` 映射后的显示名；如果用模型原始
+/// `class_names` 建键，映射过的模型逐类阈值/启用类别会全部落回全局默认值。
+/// 类别 id 仍来自 `enabled_classes` / `per_class_thresholds`（前端按索引保存）。
+fn build_per_class_config(
+    class_names: &[String],
+    label_mapping: &HashMap<String, String>,
+    thresholds: &HashMap<String, f64>,
+    enabled: &[String],
+    global_threshold: f32,
+) -> HashMap<String, ClassConfig> {
+    let mut class_ids: BTreeSet<usize> = (0..class_names.len()).collect();
+    for key in label_mapping.keys() {
+        if let Ok(id) = key.parse::<usize>() {
+            class_ids.insert(id);
+        }
+    }
+
+    let mut config = HashMap::with_capacity(class_ids.len());
+    for idx in class_ids {
+        let id_str = idx.to_string();
+        let display_name = label_mapping
+            .get(&id_str)
+            .cloned()
+            .or_else(|| class_names.get(idx).cloned())
+            .unwrap_or_else(|| format!("Class {idx}"));
+        let is_enabled = enabled.is_empty() || enabled.contains(&id_str);
+        let threshold = thresholds
+            .get(&id_str)
+            .copied()
+            .map(|v| v as f32)
+            .unwrap_or(global_threshold);
+        config.insert(
+            display_name,
+            ClassConfig {
+                enabled: is_enabled,
+                threshold,
+            },
+        );
+    }
+    config
 }
 
 /// 一轮检测使用的计划快照与溯源信息。
@@ -261,6 +295,40 @@ mod tests {
             fusion_iou: 0.55,
             use_gpu: false,
         }
+    }
+
+    #[test]
+    fn per_class_config_uses_mapped_display_name_as_key() {
+        let class_names = vec!["fire".to_string(), "smoke".to_string()];
+        let label_mapping = HashMap::from([("0".to_string(), "火焰".to_string())]);
+        let thresholds = HashMap::from([("0".to_string(), 0.7f64)]);
+        let enabled = vec!["0".to_string()];
+
+        let config =
+            build_per_class_config(&class_names, &label_mapping, &thresholds, &enabled, 0.6);
+
+        let fire = config.get("火焰").expect("映射后的类名必须有逐类配置");
+        assert!((fire.threshold - 0.7).abs() < 1e-6);
+        assert!(fire.enabled);
+        assert!(
+            !config.contains_key("fire"),
+            "原始类名不能作为键，否则阈值查不到"
+        );
+        // enabled 非空但未包含 id=1：smoke 应保持禁用，证明 id 仍按原始索引生效。
+        assert!(!config.get("smoke").expect("未映射类别保留原始名").enabled);
+    }
+
+    #[test]
+    fn per_class_config_falls_back_to_label_ids_without_class_names() {
+        // 旧模型/元数据缺失时 class_names 为空，但 label_config 仍能给出类别。
+        let label_mapping = HashMap::from([
+            ("0".to_string(), "fire".to_string()),
+            ("1".to_string(), "smoke".to_string()),
+        ]);
+        let config = build_per_class_config(&[], &label_mapping, &HashMap::new(), &[], 0.5);
+        assert_eq!(config.len(), 2);
+        assert!((config["fire"].threshold - 0.5).abs() < 1e-6);
+        assert!(config["smoke"].enabled);
     }
 
     #[test]
