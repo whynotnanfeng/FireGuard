@@ -410,21 +410,39 @@ function Run-StreamCase {
 }
 
 function Run-ImageCase {
-    param([string]$CaseId, [string]$Label, [string]$InputType, [string]$ModelKey, [string]$UploadField, [string]$ImagePath)
+    param(
+        [string]$CaseId,
+        [string]$Label,
+        [string[]]$InputTypes,
+        [string[]]$ModelKeys,
+        [string]$RgbImagePath,
+        [string]$IrImagePath = "",
+        [string]$Homography = ""
+    )
     Write-Host "`n[$CaseId] $Label" -ForegroundColor Cyan
-    $typeFile = Write-JsonFile "types_$CaseId.json" (To-JsonArray @($InputType))
+    $typeFile = Write-JsonFile "types_$CaseId.json" (To-JsonArray $InputTypes)
+    $modelBindings = @()
+    foreach ($k in $ModelKeys) {
+        $modelBindings += @{ model_id = (Get-ModelId $k); weight = 1.0; enabled_classes = @(); per_class_thresholds = @{} }
+    }
+    $modelIdsFile = Write-JsonFile "models_$CaseId.json" (ConvertTo-Json -InputObject $modelBindings -Depth 6 -Compress)
+    $fusionFile = Write-JsonFile "fusion_$CaseId.json" '{"wbf_iou_threshold":0.55}'
     $form = @(
         "-F", "name=$CaseId $Label $stamp",
         "-F", "task_type=image",
         "-F", "input_types=<$typeFile",
         "-F", "source_type=upload",
-        "-F", "model_id=$((Get-ModelId $ModelKey))",
+        "-F", "model_id=$((Get-ModelId $ModelKeys[0]))",
+        "-F", "model_ids=<$modelIdsFile",
+        "-F", "fusion_config=<$fusionFile",
         "-F", "threshold=$Threshold",
         "-F", "use_gpu=false",
         "-F", "record_retention_days=30",
-        "-F", "$UploadField=@$ImagePath;type=image/jpeg",
         "-F", "description=自动化验收 $CaseId"
     )
+    if ($RgbImagePath) { $form += @("-F", "rgb_files=@$RgbImagePath;type=image/jpeg") }
+    if ($IrImagePath) { $form += @("-F", "ir_files=@$IrImagePath;type=image/jpeg") }
+    if ($Homography) { $form += @("-F", "homography=$Homography") }
     try {
         $task = Invoke-Api "POST" "/api/tasks" $form | ConvertFrom-Json
     } catch {
@@ -434,7 +452,7 @@ function Run-ImageCase {
     $taskId = $task.id
     Add-Result $CaseId "图片任务创建" ([bool]$taskId) "id=$taskId"
     $null = Invoke-Api "POST" "/api/tasks/$taskId/execute" @() @(200)
-    $deadline = (Get-Date).AddSeconds(90)
+    $deadline = (Get-Date).AddSeconds(120)
     $status = ""
     do {
         Start-Sleep -Seconds 2
@@ -450,7 +468,84 @@ function Run-ImageCase {
         if ($res.detections) {
             foreach ($p in $res.detections.PSObject.Properties) { $detCount += @($p.Value).Count }
         }
-        Add-Result $CaseId "图片结果产出" $urlOk ("结果文件={0} 检测框总数={1}" -f @($res.urls).Count, $detCount)
+        Add-Result $CaseId "图片结果产出" $urlOk ("结果文件={0} IR结果={1} 检测框总数={2}" -f @($res.urls).Count, @($res.ir_urls).Count, $detCount)
+        if ($InputTypes -contains "ir" -and $InputTypes -contains "rgb") {
+            Add-Result $CaseId "图片双光 IR 标注结果产出" (@($res.ir_urls).Count -ge 1) ("ir_urls={0}" -f @($res.ir_urls).Count)
+        }
+        $recs = (Invoke-Api "GET" "/api/tasks/$taskId/detection-records?limit=300" | ConvertFrom-Json).records
+        Add-Result $CaseId "图片检测记录落库/溯源" (@($recs).Count -ge 1) ("记录={0}" -f @($recs).Count)
+        if ($ModelKeys.Count -gt 1) {
+            $multi = @($recs | Where-Object { $_.model_id -like "*,*" })
+            Add-Result $CaseId "图片多模型共同贡献（MCCF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
+        }
+    }
+}
+
+function Run-VideoCase {
+    param(
+        [string]$CaseId,
+        [string]$Label,
+        [string[]]$InputTypes,
+        [string[]]$ModelKeys,
+        [string]$RgbVideoPath,
+        [string]$IrVideoPath = "",
+        [string]$Homography = ""
+    )
+    Write-Host "`n[$CaseId] $Label" -ForegroundColor Cyan
+    $typeFile = Write-JsonFile "types_$CaseId.json" (To-JsonArray $InputTypes)
+    $modelBindings = @()
+    foreach ($k in $ModelKeys) {
+        $modelBindings += @{ model_id = (Get-ModelId $k); weight = 1.0; enabled_classes = @(); per_class_thresholds = @{} }
+    }
+    $modelIdsFile = Write-JsonFile "models_$CaseId.json" (ConvertTo-Json -InputObject $modelBindings -Depth 6 -Compress)
+    $fusionFile = Write-JsonFile "fusion_$CaseId.json" '{"wbf_iou_threshold":0.55}'
+    $form = @(
+        "-F", "name=$CaseId $Label $stamp",
+        "-F", "task_type=video",
+        "-F", "input_types=<$typeFile",
+        "-F", "source_type=upload",
+        "-F", "model_id=$((Get-ModelId $ModelKeys[0]))",
+        "-F", "model_ids=<$modelIdsFile",
+        "-F", "fusion_config=<$fusionFile",
+        "-F", "threshold=$Threshold",
+        "-F", "use_gpu=false",
+        "-F", "record_retention_days=30",
+        "-F", "description=自动化验收 $CaseId"
+    )
+    if ($RgbVideoPath) { $form += @("-F", "rgb_files=@$RgbVideoPath;type=video/mp4") }
+    if ($IrVideoPath) { $form += @("-F", "ir_files=@$IrVideoPath;type=video/mp4") }
+    if ($Homography) { $form += @("-F", "homography=$Homography") }
+    try {
+        $task = Invoke-Api "POST" "/api/tasks" $form | ConvertFrom-Json
+    } catch {
+        Add-Result $CaseId "视频任务创建" $false "$_"
+        return
+    }
+    $taskId = $task.id
+    Add-Result $CaseId "视频任务创建" ([bool]$taskId) "id=$taskId"
+    $null = Invoke-Api "POST" "/api/tasks/$taskId/execute" @() @(200)
+    $deadline = (Get-Date).AddSeconds(240)
+    $status = ""
+    do {
+        Start-Sleep -Seconds 3
+        $row = Invoke-Api "GET" "/api/tasks/$taskId" | ConvertFrom-Json
+        $status = $row.status
+        if ($status -eq "completed" -or $status -eq "failed" -or $status -eq "exception") { break }
+    } while ((Get-Date) -lt $deadline)
+    Add-Result $CaseId "视频任务完成" ($status -eq "completed") "status=$status err=$($row.error_msg)"
+    if ($status -eq "completed") {
+        $res = Invoke-Api "GET" "/api/tasks/$taskId/result" | ConvertFrom-Json
+        $urlOk = @($res.urls | Where-Object { $_ }).Count -ge 1
+        Add-Result $CaseId "视频结果产出" $urlOk ("结果文件={0} IR结果={1}" -f @($res.urls).Count, @($res.ir_urls).Count)
+        if ($InputTypes -contains "ir" -and $InputTypes -contains "rgb") {
+            Add-Result $CaseId "视频双光 IR 标注结果产出" (@($res.ir_urls).Count -ge 1) ("ir_urls={0}" -f @($res.ir_urls).Count)
+        }
+        $recs = (Invoke-Api "GET" "/api/tasks/$taskId/detection-records?limit=300" | ConvertFrom-Json).records
+        Add-Result $CaseId "视频检测记录落库/溯源" (@($recs).Count -ge 1) ("记录={0}" -f @($recs).Count)
+        if ($ModelKeys.Count -gt 1) {
+            $multi = @($recs | Where-Object { $_.model_id -like "*,*" })
+            Add-Result $CaseId "视频多模型共同贡献（MCCF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
+        }
     }
 }
 
@@ -613,8 +708,17 @@ try {
     Run-StreamCase -CaseId "S2" -Label "单模态 IR（yolo11ir）" -InputTypes @("ir") -ModelKeys @("ir") -Sources @("$rtspBase/tc_ir")
 
     # ---------- 图片用例 ----------
-    Run-ImageCase -CaseId "I1" -Label "单模态图片 RGB（yolo11rgb）" -InputType "rgb" -ModelKey "rgb" -UploadField "rgb_files" -ImagePath $RgbImage
-    Run-ImageCase -CaseId "I2" -Label "单模态图片 IR（yolo11ir）" -InputType "ir" -ModelKey "ir" -UploadField "ir_files" -ImagePath $IrImage
+    Run-ImageCase -CaseId "I1" -Label "单模态图片 RGB（yolo11rgb）" -InputTypes @("rgb") -ModelKeys @("rgb") -RgbImagePath $RgbImage
+    Run-ImageCase -CaseId "I2" -Label "单模态图片 IR（yolo11ir）" -InputTypes @("ir") -ModelKeys @("ir") -IrImagePath $IrImage
+    Run-ImageCase -CaseId "MI1" -Label "多模态图片三模型（MCCF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -RgbImagePath $RgbImage -IrImagePath $IrImage
+
+    # ---------- 视频用例（取 3 秒片段控制耗时；双光视频按 RGB+IR 成对输入） ----------
+    $vRgbClip = Join-Path $DataDir "video_rgb_3s.mp4"
+    $vIrClip = Join-Path $DataDir "video_ir_3s.mp4"
+    & $Ffmpeg -hide_banner -loglevel error -y -ss 9 -t 3 -i $RgbVideo -vf "scale=640:360" -r 15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an $vRgbClip
+    & $Ffmpeg -hide_banner -loglevel error -y -ss 9 -t 3 -i $IrVideo -vf "scale=640:360" -r 15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an $vIrClip
+    Run-VideoCase -CaseId "V1" -Label "单模态视频 RGB（yolo11rgb）" -InputTypes @("rgb") -ModelKeys @("rgb") -RgbVideoPath $vRgbClip
+    Run-VideoCase -CaseId "MV1" -Label "多模态视频三模型（MCCF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -RgbVideoPath $vRgbClip -IrVideoPath $vIrClip
 
     # ---------- 权限与组织共享 ----------
     Write-Host "`n[RBAC] 角色自动编号 / 组织共享任务" -ForegroundColor Cyan

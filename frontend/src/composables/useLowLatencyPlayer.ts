@@ -150,28 +150,26 @@ export function useLowLatencyPlayer(options: LowLatencyOptions) {
   /** 停止低延迟播放并清理 MSE/WS（切换历史、换任务、卸载时调用）。幂等。 */
   function stop() {
     sessionSeq++
-    const wasActive = state.value !== 'idle'
     clearTimers()
     closeSocket()
     resetMedia()
     state.value = 'idle'
-    if (wasActive) {
-      firstFrameFired = false
-      fallbackFired = false
-    }
+    firstFrameFired = false
+    fallbackFired = false
   }
 
   function triggerFallback(reason: string) {
     if (fallbackFired) return
-    fallbackFired = true
     logger.warn('stream', 'Low-latency live fallback to HLS', {
       taskId: options.getTaskId(),
       channel: currentChannel,
       reason,
     })
-    const seq = sessionSeq
+    // stop() 会递增 sessionSeq 并复位标志；必须在 stop 之后重新置位并直接通知回退，
+    // 不能再用 stop 之前的 seq 与原值比较（那样永远不相等，回退会被吞掉）。
     stop()
-    if (seq === sessionSeq && options.isActive()) {
+    fallbackFired = true
+    if (options.isActive()) {
       options.onFallback(reason)
     }
   }

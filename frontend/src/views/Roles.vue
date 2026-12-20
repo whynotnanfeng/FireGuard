@@ -85,7 +85,7 @@
               <tr class="scope-row">
                 <td class="perm-label scope-label">
                   <div class="perm-name">数据范围</div>
-                  <div class="perm-desc">决定该角色能查看和操作哪些组织的任务、告警与用户</div>
+                  <div class="perm-desc">决定该角色能查看和操作哪些组织的任务、告警与用户。管理员分配角色时，数据范围不能超过其自身可见范围</div>
                 </td>
                 <td v-for="role in roles" :key="role.code" class="scope-cell">
                   <a-select

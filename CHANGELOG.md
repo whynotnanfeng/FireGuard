@@ -1236,3 +1236,29 @@ V5.0 尝试客户端 Canvas overlay 渲染检测框，但因 hls.js 缓冲延迟
 - DetectionConfig component for per-category thresholding.
 - Real-time detection records with database persistence.
 - "Stability Edition" core protocol (5-3 Isolation).
+
+## [Unreleased] - 2026-12-20 "多模态文件任务 / 权限层级 / 界面与模拟器修复"
+
+### Added
+
+- **图片与视频任务支持双光多模型（MCCF）**：文件任务不再拒绝 RGBIR 双光模型与 RGB 配准；
+  `rgb_files` / `ir_files` 按序号成对读取（分辨率不一致或数量不匹配时明确失败），
+  双光图片输出 `ir_annotated_<name>.jpg`、双光视频输出 `ir_annotated_<name>.mp4`；
+  `detection_config.homography` / `IR_HOMOGRAPHY` 在文件任务同样生效。
+- **权限层级校验**：非超管管理员分配角色时，除功能动作不得超出自身权限外，
+  新增数据范围层级限制——不能授予 `all` 范围角色，数据范围大于自身可见范围
+  （如仅 `org_self` 的管理员授予 `org_subtree` 角色）返回 403。
+- **E2E 验收用例**：新增 `MI1` 多模态图片（rgbir + lhrf + vlfire）与 `MV1` 多模态视频
+  （rgbir + lhrf + vlfire）用例，断言 IR 标注结果产出、检测记录落库与多模型溯源；
+  `test_modalities.ps1` 全量 **82/82 通过**。
+
+### Fixed
+
+- **低延迟通道回退被吞导致卡"检测初始化中"**：`useLowLatencyPlayer.triggerFallback` 在 `stop()`
+  递增 `sessionSeq` 后仍用旧序号比较，回退回调永远不触发；修复后失败/超时会正常切回 HLS。
+- **筛选区展开样式不统一**：任务列表与模型列表「更多筛选」区域改为与主筛选同底色卡片，
+  仅保留分隔线；空数据时表格区域撑满可用高度（与有数据时同样大小）。
+- **模拟器离线图标丢失与复制地址**：`simulator/dashboard.html` 移除外部 Bootstrap Icons / Google Fonts
+  外链，改为本地内联 SVG 图标（19 个图标全部内置，加载后统一渲染）；RTSP 地址支持点击复制，
+  非安全上下文下回退 `execCommand('copy')`。
+- **角色/用户页面说明**：补充"可授予的功能权限与数据范围不能超过自身权限"提示。

@@ -692,9 +692,9 @@ async function saveModelUpdate() {
   flex-wrap: wrap;
   gap: 10px 14px;
   align-items: center;
-  padding: 10px 16px 12px;
-  background: var(--bg-secondary);
-  border-top: 1px dashed var(--border-color);
+  padding: 12px 16px;
+  background: var(--bg-card);
+  border-top: 1px solid var(--border-color);
 }
 .desc-input {
   width: 190px;
@@ -713,6 +713,36 @@ async function saveModelUpdate() {
   border-radius: 8px;
   box-shadow: var(--shadow-card);
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 表格区域始终撑满可用高度（无数据时也保持与有数据时一致的占位）。 */
+.model-table :deep(.ant-spin-nested-loading),
+.model-table :deep(.ant-spin-container),
+.model-table :deep(.ant-table),
+.model-table :deep(.ant-table-container) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.model-table :deep(.ant-table-content) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.model-table :deep(.ant-table-content > table) {
+  flex: 1;
+}
+
+.model-table :deep(.ant-table-tbody > tr.ant-table-placeholder > td) {
+  height: 100%;
+  vertical-align: middle;
 }
 .pagination-wrap {
   display: flex;

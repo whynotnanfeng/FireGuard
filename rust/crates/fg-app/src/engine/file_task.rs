@@ -17,6 +17,7 @@ use fg_domain::time::now_epoch_ms;
 use fg_domain::{BackendKind, Detection, Provenance};
 use fg_infer::breaker::BreakerState;
 use fg_infer::fusion::{FusionEngine, ModelDetection};
+use fg_infer::registration::{parse_env_homography, Homography};
 use fg_media::annotate::{draw_detections, AnnotationBox};
 use fg_media::ffmpeg::{bitrate_arg, resolve_hls_encoder, target_bitrate};
 use uuid::Uuid;
@@ -98,6 +99,20 @@ fn enqueue_detections(
     engine.enqueue_records(RecordJob::Detections(rows));
 }
 
+/// 解析双光配准矩阵（IR → RGB 主路），与流任务同一套配置口径：
+/// `homography` / `ir_homography` 字段或环境变量 `IR_HOMOGRAPHY`。恒等矩阵视同未配准。
+fn resolve_registration(config: &serde_json::Value) -> Option<Homography> {
+    let forward = std::env::var("IR_HOMOGRAPHY")
+        .ok()
+        .and_then(|raw| parse_env_homography(&raw))
+        .or_else(|| config.get("homography").and_then(Homography::from_json))
+        .or_else(|| config.get("ir_homography").and_then(Homography::from_json))?;
+    if forward.is_identity() {
+        return None;
+    }
+    Some(forward)
+}
+
 /// 融合参数必须来自任务配置；图片/视频/流三条链路共用同一来源。
 fn fusion_params(engine: &Engine, plans: &[ModelPlan]) -> (f32, f32) {
     let iou = plans.first().map(|p| p.fusion_iou).unwrap_or(0.55);
@@ -125,10 +140,7 @@ type FileRunOutput = (Vec<SidecarEntry>, Option<(i64, i64)>, bool);
 /// 文件任务输出帧率上限：高于 30fps 的源没有额外价值，只会翻倍解码/编码开销。
 const MAX_OUTPUT_FPS: f64 = 30.0;
 
-/// 双光模型必须同时拿到 RGB 与 IR 两路画面；文件任务只有单路输入。
-///
-/// 缺 IR 时推理层按设计返回空结果，任务会"完成"但零检测、零报错，所以这里
-/// 作为创建期拦截之外的第二道防线明确拒绝。
+/// 某个模型是否需要双光（RGB + IR）输入。
 fn plan_requires_dual_input(plan: &ModelPlan) -> bool {
     if plan.is_rgbir {
         return true;
@@ -144,14 +156,9 @@ fn plan_requires_dual_input(plan: &ModelPlan) -> bool {
     (has_rgb && has_ir) || plan.input_types.len() == 2
 }
 
-fn reject_rgbir_plans(plans: &[ModelPlan]) -> Result<()> {
-    if let Some(plan) = plans.iter().find(|p| plan_requires_dual_input(p)) {
-        anyhow::bail!(
-            "文件任务不支持双光模型（{}），请在创建任务时改用单光模型",
-            plan.model_path.display()
-        );
-    }
-    Ok(())
+/// 是否存在双光模型（需要 RGB 与 IR 成对输入）。
+fn has_dual_input_plan(plans: &[ModelPlan]) -> bool {
+    plans.iter().any(plan_requires_dual_input)
 }
 
 /// 连续推理失败达到熔断阈值后，单帧失败必须升级为任务终止，
@@ -287,9 +294,6 @@ pub async fn run_file_task(
     plans: Vec<ModelPlan>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
-    // 先做配置守卫：双光模型在文件任务里只会得到空结果，必须明确失败而不是"完成"。
-    reject_rgbir_plans(&plans)?;
-
     let row = fg_store::repo::TaskRepository::from_database(engine.pool.clone())
         .find(&task_id)
         .await?
@@ -298,26 +302,43 @@ pub async fn run_file_task(
     let source = PathBuf::from(&row.source_path);
     let result_dir = engine.cfg.results_dir.join(&row.user_id).join(&task_id);
     std::fs::create_dir_all(&result_dir)?;
+    let task_config: serde_json::Value =
+        serde_json::from_str(&row.detection_config).unwrap_or(serde_json::Value::Null);
+    let registration = resolve_registration(&task_config);
 
     // 输入目录：双光/单光 RGB 文件在 `rgb/`，纯 IR 单模态文件在 `ir/`；
     // 创建任务时 `rgb/` 目录总会被建出来（可能为空），所以必须按“有文件的目录”选，
     // 不能只看目录是否存在，否则纯 IR 任务会读到空的 rgb 目录。
     let is_image = row.task_type == "image";
     let exts: &[&str] = if is_image { &IMAGE_EXTS } else { &VIDEO_EXTS };
+    let dual_files = has_dual_input_plan(&plans);
     let mut files = if source.join("rgb").is_dir() {
         list_files(&source.join("rgb"), exts)
     } else {
         Vec::new()
     };
-    if files.is_empty() && source.join("ir").is_dir() {
-        files = list_files(&source.join("ir"), exts);
+    let ir_files = if source.join("ir").is_dir() {
+        list_files(&source.join("ir"), exts)
+    } else {
+        Vec::new()
+    };
+    if !dual_files && files.is_empty() && !ir_files.is_empty() {
+        files = ir_files.clone();
     }
-    if files.is_empty() {
+    if files.is_empty() && !dual_files {
         files = list_files(&source, exts);
     }
 
     if files.is_empty() {
         anyhow::bail!("未找到可处理的媒体文件");
+    }
+    // 双光模型必须有成对的 IR 素材；缺 IR 时明确失败，避免任务"完成"但零检测。
+    if dual_files && ir_files.len() != files.len() {
+        anyhow::bail!(
+            "双光模型需要 RGB 与 IR 成对文件（RGB {} 个，IR {} 个）",
+            files.len(),
+            ir_files.len()
+        );
     }
 
     // 排队阶段就被停止：不留空目录，也不改任务状态。
@@ -339,9 +360,22 @@ pub async fn run_file_task(
                 return Ok((entries, resolution, true));
             }
             let base_progress = (index as f64 / total as f64 * 100.0) as i64;
+            let ir_pair = if dual_files {
+                ir_files.get(index).map(|p| p.as_path())
+            } else {
+                None
+            };
             if is_image {
-                let entry =
-                    process_image(&engine2, &task_id2, &plans, &provenance, file, &result_dir2)?;
+                let entry = process_image(
+                    &engine2,
+                    &task_id2,
+                    &plans,
+                    &provenance,
+                    file,
+                    ir_pair,
+                    registration.as_ref(),
+                    &result_dir2,
+                )?;
                 entries.push(entry);
                 report(&engine2, &task_id2, base_progress.max(1));
             } else {
@@ -351,6 +385,8 @@ pub async fn run_file_task(
                     &plans,
                     &provenance,
                     file,
+                    ir_pair,
+                    registration.as_ref(),
                     &result_dir2,
                     base_progress,
                     &cancel2,
@@ -457,12 +493,42 @@ fn list_files(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     files
 }
 
+/// 读取图片（含 EXIF 方向）并转换成 BGR 平面。
+fn decode_image_bgr(file: &Path) -> Result<(Vec<u8>, usize, usize)> {
+    use image::ImageDecoder;
+    let reader = image::ImageReader::open(file)
+        .with_context(|| format!("无法打开图片 {}", file.display()))?
+        .with_guessed_format()
+        .with_context(|| format!("无法识别图片格式 {}", file.display()))?;
+    let mut decoder = reader
+        .into_decoder()
+        .with_context(|| format!("无法解码图片 {}", file.display()))?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder)
+        .with_context(|| format!("无法解码图片 {}", file.display()))?;
+    img.apply_orientation(orientation);
+    let rgb = img.to_rgb8();
+    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+    let mut bgr = vec![0u8; w * h * 3];
+    for (i, px) in rgb.pixels().enumerate() {
+        bgr[i * 3] = px[2];
+        bgr[i * 3 + 1] = px[1];
+        bgr[i * 3 + 2] = px[0];
+    }
+    Ok((bgr, w, h))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_image(
     engine: &Arc<Engine>,
     task_id: &str,
     plans: &[ModelPlan],
     provenance: &FileProvenance,
     file: &Path,
+    ir_file: Option<&Path>,
+    registration: Option<&Homography>,
     result_dir: &Path,
 ) -> Result<SidecarEntry> {
     // 手机照片常带 EXIF 方向：先按方向旋转，再做检测/标注，否则结果会躺着。
@@ -489,10 +555,29 @@ fn process_image(
         bgr[i * 3 + 2] = px[0];
     }
 
+    // 双光任务的 IR 素材：读成与会话相同的 BGR 平面并检查分辨率一致。
+    let mut ir_bgr: Option<(Vec<u8>, usize, usize)> = None;
+    if let Some(ir_path) = ir_file {
+        let (buf, iw, ih) = decode_image_bgr(ir_path)?;
+        if iw != w || ih != h {
+            anyhow::bail!("双光图片分辨率不一致：RGB {}x{}，IR {}x{}", w, h, iw, ih);
+        }
+        ir_bgr = Some((buf, iw, ih));
+    }
+
+    // 双光空间配准：与流任务一致，IR 先 warp 到 RGB 主路坐标系再交给模型。
+    let aligned_ir: Option<(Vec<u8>, usize, usize)> = match (&ir_bgr, registration) {
+        (Some((buf, iw, ih)), Some(reg)) => Some((reg.warp_bgr(buf, *iw, *ih), *iw, *ih)),
+        _ => None,
+    };
     let (fusion_iou, fusion_threshold) = fusion_params(engine, plans);
     let mut fusion = FusionEngine::new(fusion_iou, fusion_threshold);
     let detect_started = Instant::now();
-    let detections = detect_frame(engine, &mut fusion, plans, &bgr, w, h, None)?;
+    let ir_arg = aligned_ir
+        .as_ref()
+        .map(|(b, iw, ih)| (b.as_slice(), *iw, *ih))
+        .or_else(|| ir_bgr.as_ref().map(|(b, iw, ih)| (b.as_slice(), *iw, *ih)));
+    let detections = detect_frame(engine, &mut fusion, plans, &bgr, w, h, ir_arg)?;
     crate::metrics::observe_detection(
         detections.len(),
         detect_started.elapsed().as_millis() as u64,
@@ -512,6 +597,16 @@ fn process_image(
     let out_path = result_dir.join(format!("annotated_{stem}.jpg"));
     out.save(&out_path)
         .with_context(|| format!("保存结果失败 {}", out_path.display()))?;
+
+    // 双光结果：IR 画面也另存一份标注图，方便与 RGB 对照（失败不影响主结果）。
+    if let Some((mut ir_buf, iw, ih)) = ir_bgr {
+        draw_detections(&mut ir_buf, iw, ih, &annotations);
+        let mut ir_img = image::RgbImage::new(iw as u32, ih as u32);
+        for (i, px) in ir_img.pixels_mut().enumerate() {
+            *px = image::Rgb([ir_buf[i * 3 + 2], ir_buf[i * 3 + 1], ir_buf[i * 3]]);
+        }
+        let _ = ir_img.save(result_dir.join(format!("ir_annotated_{stem}.jpg")));
+    }
 
     let filename = out_path
         .file_name()
@@ -547,6 +642,117 @@ enum VideoOutcome {
     Cancelled,
 }
 
+/// 按当前硬件编码器探测结果构造标注视频编码命令（与流任务共用编码器选择）。
+#[allow(clippy::too_many_arguments)]
+fn build_video_encoder(
+    ffmpeg: &Path,
+    fps_arg: &str,
+    w: usize,
+    h: usize,
+    out_path: &Path,
+    file: &Path,
+    encoder_name: &str,
+    is_hw: bool,
+    bitrate: &str,
+) -> Result<std::process::Child> {
+    let mut encoder = Command::new(ffmpeg);
+    encoder.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        &format!("{w}x{h}"),
+        "-r",
+        fps_arg,
+        "-i",
+        "pipe:0",
+        // 第二路输入只取音频：标注后的视频保留原始声音，避免输出成无声 mp4。
+        "-i",
+        &file.to_string_lossy(),
+    ]);
+    if is_hw && encoder_name.contains("nvenc") {
+        encoder.args([
+            "-c:v",
+            encoder_name,
+            "-preset",
+            "p4",
+            "-tune",
+            "hq",
+            "-rc",
+            "vbr",
+            "-cq",
+            "23",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            bitrate,
+            "-bufsize",
+            bitrate,
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+        ]);
+    } else if is_hw && encoder_name.contains("qsv") {
+        encoder.args([
+            "-c:v",
+            encoder_name,
+            "-preset",
+            "medium",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            bitrate,
+            "-bufsize",
+            bitrate,
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+        ]);
+    } else if is_hw && encoder_name.contains("amf") {
+        encoder.args([
+            "-c:v",
+            encoder_name,
+            "-quality",
+            "balanced",
+            "-rc",
+            "cbr",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            bitrate,
+            "-bufsize",
+            bitrate,
+            "-pix_fmt",
+            "nv12",
+            "-bf",
+            "0",
+        ]);
+    } else {
+        encoder.args([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", bitrate,
+            "-bufsize", bitrate, "-pix_fmt", "yuv420p", "-bf", "0",
+        ]);
+    }
+    encoder.args([
+        "-map", "0:v:0", "-map", "1:a?", "-c:a", "aac", "-b:a", "128k",
+    ]);
+    encoder
+        .arg(out_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    fg_platform::process::hide_console(&mut encoder);
+    encoder.spawn().context("启动视频编码失败")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_video(
     engine: &Arc<Engine>,
@@ -554,6 +760,8 @@ fn process_video(
     plans: &[ModelPlan],
     provenance: &FileProvenance,
     file: &Path,
+    ir_file: Option<&Path>,
+    registration: Option<&Homography>,
     result_dir: &Path,
     base_progress: i64,
     cancel: &AtomicBool,
@@ -592,112 +800,112 @@ fn process_video(
     fg_platform::process::hide_console(&mut decoder);
     let mut decoder = decoder.spawn().context("启动视频解码失败")?;
 
+    // 双光视频：IR 用同一套 fps/尺寸解码成 bgr24 帧流，与 RGB 输出帧逐帧配对。
+    let mut ir_decoder = if let Some(ir_path) = ir_file {
+        let (iw, ih, ir_fps, _) = probe_video(&engine.cfg.ffprobe_path, ir_path)?;
+        if iw != w || ih != h {
+            anyhow::bail!("双光视频分辨率不一致：RGB {}x{}，IR {}x{}", w, h, iw, ih);
+        }
+        let ir_fps_arg = format!("{out_fps:.3}");
+        let _ = ir_fps;
+        let mut d = Command::new(&engine.cfg.ffmpeg_path);
+        d.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &ir_path.to_string_lossy(),
+            "-vf",
+            &format!("fps={ir_fps_arg}"),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        fg_platform::process::hide_console(&mut d);
+        Some(d.spawn().context("启动 IR 视频解码失败")?)
+    } else {
+        None
+    };
+
     // 与流任务共用同一套硬件编码器探测结果（nvenc/qsv/amf，失败回退 libx264），
     // 避免文件任务固定用 CPU 编码把整机打满。
     let (encoder_name, is_hw) = resolve_hls_encoder(&crate::media_config(&engine.cfg));
     let bitrate = bitrate_arg(target_bitrate(w as i32, h as i32, out_fps));
     tracing::info!("[FileTask] 输出编码器: {encoder_name} (硬件={is_hw}) 码率={bitrate}");
 
-    let mut encoder = Command::new(&engine.cfg.ffmpeg_path);
-    encoder.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "bgr24",
-        "-s",
-        &format!("{w}x{h}"),
-        "-r",
+    let mut encoder = build_video_encoder(
+        &engine.cfg.ffmpeg_path,
         &fps_arg,
-        "-i",
-        "pipe:0",
-        // 第二路输入只取音频：标注后的视频保留原始声音，避免输出成无声 mp4。
-        "-i",
-        &file.to_string_lossy(),
-    ]);
-    if is_hw && encoder_name.contains("nvenc") {
-        encoder.args([
-            "-c:v",
-            &encoder_name,
-            "-preset",
-            "p4",
-            "-tune",
-            "hq",
-            "-rc",
-            "vbr",
-            "-cq",
-            "23",
-            "-b:v",
-            &bitrate,
-            "-maxrate",
-            &bitrate,
-            "-bufsize",
-            &bitrate,
-            "-pix_fmt",
-            "nv12",
-            "-bf",
-            "0",
-        ]);
-    } else if is_hw && encoder_name.contains("qsv") {
-        encoder.args([
-            "-c:v",
-            &encoder_name,
-            "-preset",
-            "medium",
-            "-b:v",
-            &bitrate,
-            "-maxrate",
-            &bitrate,
-            "-bufsize",
-            &bitrate,
-            "-pix_fmt",
-            "nv12",
-            "-bf",
-            "0",
-        ]);
-    } else if is_hw && encoder_name.contains("amf") {
-        encoder.args([
-            "-c:v",
-            &encoder_name,
-            "-quality",
-            "balanced",
-            "-rc",
-            "cbr",
-            "-b:v",
-            &bitrate,
-            "-maxrate",
-            &bitrate,
-            "-bufsize",
-            &bitrate,
-            "-pix_fmt",
-            "nv12",
-            "-bf",
-            "0",
-        ]);
-    } else {
-        encoder.args([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", &bitrate,
-            "-bufsize", &bitrate, "-pix_fmt", "yuv420p", "-bf", "0",
-        ]);
-    }
-    encoder.args([
-        "-map", "0:v:0", "-map", "1:a?", "-c:a", "aac", "-b:a", "128k",
-    ]);
-    encoder
-        .arg(&out_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    fg_platform::process::hide_console(&mut encoder);
-    let mut encoder = encoder.spawn().context("启动视频编码失败")?;
+        w,
+        h,
+        &out_path,
+        file,
+        encoder_name.as_str(),
+        is_hw,
+        &bitrate,
+    )?;
+    // 双光视频的 IR 标注结果：与 RGB 同帧、同检测框（框位于 RGB 主路坐标，IR 未配准
+    // 或已配准的场景都以主路框为准，便于对照查看；无音频，避免混入 RGB 音轨）。
+    let ir_out_name = format!("ir_annotated_{stem}.mp4");
+    let mut ir_encoder: Option<(std::process::Child, Option<std::process::ChildStdin>)> =
+        if ir_file.is_some() {
+            let ir_out_path = result_dir.join(&ir_out_name);
+            let mut child = Command::new(&engine.cfg.ffmpeg_path);
+            child
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "bgr24",
+                    "-s",
+                    &format!("{w}x{h}"),
+                    "-r",
+                    &fps_arg,
+                    "-i",
+                    "pipe:0",
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-bf",
+                    "0",
+                    &ir_out_path.to_string_lossy(),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            fg_platform::process::hide_console(&mut child);
+            let mut c = child.spawn().context("启动 IR 视频编码失败")?;
+            let stdin = c.stdin.take();
+            Some((c, stdin))
+        } else {
+            None
+        };
 
     let stdout = decoder.stdout.take().context("解码器输出不可用")?;
     let mut stdin = Some(encoder.stdin.take().context("编码器输入不可用")?);
     let mut reader = BufReader::with_capacity(w * h * 3 * 2, stdout);
+    let mut ir_reader = ir_decoder
+        .as_mut()
+        .and_then(|d| d.stdout.take())
+        .map(|out| BufReader::with_capacity(w * h * 3 * 2, out));
+    let mut ir_frame = vec![0u8; w * h * 3];
     let mut frame = vec![0u8; w * h * 3];
     let mut dets: Vec<Detection> = Vec::new();
     let mut index: u64 = 0;
@@ -712,15 +920,38 @@ fn process_video(
     let mut sidecar = DetectionSidecar::create(result_dir, &out_name)?;
 
     while reader.read_exact(&mut frame).is_ok() {
+        // IR 帧按输出帧率同节奏读取；IR 素材比 RGB 短时停止双光配对（后面帧仅用 RGB）。
+        let has_ir_frame = if let Some(ref mut ir_r) = ir_reader {
+            if ir_r.read_exact(&mut ir_frame).is_ok() {
+                true
+            } else {
+                ir_reader = None;
+                false
+            }
+        } else {
+            false
+        };
         // 每个输出帧检查一次取消：延迟不超过一帧，停止后立即释放 CPU 与文件句柄。
         if cancel.load(Ordering::Relaxed) {
             kill_video_children(&mut stdin, &mut decoder, &mut encoder);
+            kill_optional_child(&mut ir_decoder);
+            kill_optional_encoder(&mut ir_encoder);
             return Ok(VideoOutcome::Cancelled);
         }
 
         if index.is_multiple_of(detect_every) {
             let detect_started = Instant::now();
-            match detect_frame(engine, &mut fusion, plans, &frame, w, h, None) {
+            let warped_ir: Option<Vec<u8>> = if has_ir_frame {
+                registration.map(|reg| reg.warp_bgr(&ir_frame, w, h))
+            } else {
+                None
+            };
+            let ir_arg = match (&warped_ir, has_ir_frame) {
+                (Some(buf), _) => Some((buf.as_slice(), w, h)),
+                (None, true) => Some((ir_frame.as_slice(), w, h)),
+                _ => None,
+            };
+            match detect_frame(engine, &mut fusion, plans, &frame, w, h, ir_arg) {
                 Ok(next) => {
                     crate::metrics::observe_detection(
                         next.len(),
@@ -738,6 +969,8 @@ fn process_video(
                             "frame": index,
                         })) {
                             kill_video_children(&mut stdin, &mut decoder, &mut encoder);
+                            kill_optional_child(&mut ir_decoder);
+                            kill_optional_encoder(&mut ir_encoder);
                             return Err(err);
                         }
                     }
@@ -745,13 +978,22 @@ fn process_video(
                 Err(err) => {
                     // 熔断或检测链路故障：终止任务，而不是继续写出一个"零检测"的结果。
                     kill_video_children(&mut stdin, &mut decoder, &mut encoder);
+                    kill_optional_child(&mut ir_decoder);
+                    kill_optional_encoder(&mut ir_encoder);
                     return Err(err);
                 }
             }
         }
+        let annotations: Vec<AnnotationBox> = dets.iter().map(AnnotationBox::from).collect();
         if !dets.is_empty() {
-            let annotations: Vec<AnnotationBox> = dets.iter().map(AnnotationBox::from).collect();
             draw_detections(&mut frame, w, h, &annotations);
+        }
+        if let Some((_, Some(ir_stdin))) = ir_encoder.as_mut() {
+            let mut ir_out = ir_frame.clone();
+            if !dets.is_empty() {
+                draw_detections(&mut ir_out, w, h, &annotations);
+            }
+            let _ = ir_stdin.write_all(&ir_out);
         }
         let write_failed = match stdin.as_mut() {
             Some(pipe) => pipe.write_all(&frame).is_err(),
@@ -772,6 +1014,16 @@ fn process_video(
     drop(stdin);
     let _ = encoder.wait();
     let _ = decoder.wait();
+    if let Some((mut c, stdin_ir)) = ir_encoder.take() {
+        drop(stdin_ir);
+        let _ = c.wait();
+    }
+    // IR 解码器若提前退出，drop reader 后再结束进程，避免残留 FFmpeg。
+    drop(ir_reader);
+    if let Some(mut d) = ir_decoder {
+        let _ = d.kill();
+        let _ = d.wait();
+    }
 
     let file_name = sidecar.file_name().to_string();
     sidecar.finish()?;
@@ -782,6 +1034,25 @@ fn process_video(
         },
         resolution: (w as i64, h as i64),
     })
+}
+
+/// 结束可选的 IR 编码子进程（双光视频专用）。
+fn kill_optional_encoder(
+    enc: &mut Option<(std::process::Child, Option<std::process::ChildStdin>)>,
+) {
+    if let Some((mut c, stdin)) = enc.take() {
+        drop(stdin);
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+/// 结束可选的 IR 解码子进程（双光视频专用）。
+fn kill_optional_child(child: &mut Option<std::process::Child>) {
+    if let Some(mut d) = child.take() {
+        let _ = d.kill();
+        let _ = d.wait();
+    }
 }
 
 /// 异常退出时结束子进程：只 drop `Child` 不会杀进程，FFmpeg 会残留并继续写盘。
@@ -958,24 +1229,30 @@ mod tests {
         }
     }
 
-    /// 双光模型必须让文件任务明确失败，不能静默产出零检测。
+    /// 文件任务支持双光模型：需要成对 RGB+IR 输入，单光模型保持单路。
     #[test]
-    fn rejects_rgbir_file_task_plans() {
-        let err = reject_rgbir_plans(&[plan("rgbir.onnx", &["rgb", "ir"], false)])
-            .expect_err("双光输入必须被拒绝");
-        assert!(err.to_string().contains("双光"), "{err}");
-        assert!(err.to_string().contains("文件任务不支持"), "{err}");
-
-        // 模型元数据声明为双光时同样拒绝。
-        assert!(reject_rgbir_plans(&[plan("dual.onnx", &["rgb", "ir"], true)]).is_err());
-        // 即便输入命名不同，长度 2 也按「需要两路输入」处理。
-        assert!(reject_rgbir_plans(&[plan("dual.onnx", &["rgb", "thermal"], false)]).is_err());
+    fn dual_input_detection_for_file_plans() {
+        assert!(has_dual_input_plan(&[plan(
+            "rgbir.onnx",
+            &["rgb", "ir"],
+            false
+        )]));
+        assert!(has_dual_input_plan(&[plan(
+            "dual.onnx",
+            &["rgb", "ir"],
+            true
+        )]));
+        assert!(has_dual_input_plan(&[plan(
+            "dual.onnx",
+            &["rgb", "thermal"],
+            false
+        )]));
     }
 
     #[test]
-    fn allows_single_input_plans() {
-        assert!(reject_rgbir_plans(&[plan("rgb.onnx", &["rgb"], false)]).is_ok());
-        assert!(reject_rgbir_plans(&[plan("any.onnx", &[], false)]).is_ok());
+    fn single_input_plans_not_dual() {
+        assert!(!has_dual_input_plan(&[plan("rgb.onnx", &["rgb"], false)]));
+        assert!(!has_dual_input_plan(&[plan("any.onnx", &[], false)]));
     }
 
     #[test]

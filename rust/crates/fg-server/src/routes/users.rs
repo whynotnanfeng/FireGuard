@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::auth::{org_id_of, role_codes, AuthUser};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::roles::{self, RoleEntry};
-use fg_app::rbac::{Action, DataScope, Principal, Role};
+use fg_app::rbac::{Action, DataScope, Principal, Role, RoleDataScope};
 use fg_app::state::AppState;
 use fg_domain::time::ms_to_iso;
 use fg_store::models::UserRow;
@@ -245,7 +245,8 @@ pub async fn update_access(
                 "只能修改非管理员账号；管理员账号仅超级管理员可调整",
             ));
         }
-        // 只能分配非管理员角色，且不能超过自身权限。
+        // 只能分配非管理员角色，且不能超过自身功能权限与数据范围：
+        // 低层级管理者不能通过分配更高数据范围的角色来变相越权。
         for code in &codes {
             let entry = by_code.get(code.as_str()).copied();
             if is_admin_role(entry, code) {
@@ -263,6 +264,27 @@ pub async fn update_access(
                         "不能分配超出自身权限的角色: {}（{}）",
                         entry.name, code
                     )));
+                }
+                // 数据范围层级：被授予角色的范围不得宽于操作者自己的可见范围。
+                // all 仅超级管理员可授予；org_subtree 仅能看到子树范围的人可授予；
+                // own 任何人都可授予。
+                let actor_scope = policy.data_scope(&actor_principal);
+                match entry.data_scope {
+                    RoleDataScope::All => {
+                        return Err(ApiError::forbidden(format!(
+                            "不能分配数据范围为「全部组织」的角色: {}（{}）",
+                            entry.name, code
+                        )));
+                    }
+                    RoleDataScope::OrgSubtree
+                        if !matches!(actor_scope, DataScope::All | DataScope::OrgSubtree(_)) =>
+                    {
+                        return Err(ApiError::forbidden(format!(
+                            "不能分配数据范围超出自身范围（本组织及下级）的角色: {}（{}）",
+                            entry.name, code
+                        )));
+                    }
+                    _ => {}
                 }
             }
         }

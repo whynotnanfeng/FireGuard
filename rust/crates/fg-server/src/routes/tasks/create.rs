@@ -86,22 +86,6 @@ fn validate_model_inputs(supported: &[String], selected: &[String]) -> ApiResult
     Ok(())
 }
 
-/// 模型是否要求双光（RGB+IR）输入。文件任务没有配对的 IR 源，选了这类模型
-/// 会“创建成功、执行完成、零检测”，因此在创建期直接拒绝。
-fn requires_rgbir(input_types: &[String]) -> bool {
-    input_types.iter().any(|t| t == "rgb") && input_types.iter().any(|t| t == "ir")
-}
-
-/// 文件任务（图片/视频）的诚实降级：明确告诉用户改用视频流任务或单光模型。
-fn reject_rgbir_for_file_task(task_type: &str, supported: &[String]) -> ApiResult<()> {
-    if task_type != "stream" && requires_rgbir(supported) {
-        return Err(ApiError::bad_request(
-            "文件任务不支持双光（RGBIR）模型：请改用视频流任务，或选择单光 RGB 模型",
-        ));
-    }
-    Ok(())
-}
-
 /// 任务源地址的 SSRF 校验：内网摄像机与本地 RTSP/RTMP 模拟器放行；
 /// HTTP(S) 的 loopback、link-local / 元数据地址拒绝。
 /// DNS 解析放在阻塞线程池，避免拖住 async worker。
@@ -163,7 +147,6 @@ pub async fn create(
             .ok_or_else(|| ApiError::not_found("Model not found"))?;
         let supported: Vec<String> = serde_json::from_str(&model.input_types).unwrap_or_default();
         validate_model_inputs(&supported, &types_list)?;
-        reject_rgbir_for_file_task(&task_type, &supported)?;
         for t in &types_list {
             if !supported.contains(t) {
                 return Err(ApiError::bad_request(format!(
@@ -186,7 +169,6 @@ pub async fn create(
             let supported: Vec<String> =
                 serde_json::from_str(&model.input_types).unwrap_or_default();
             validate_model_inputs(&supported, &types_list)?;
-            reject_rgbir_for_file_task(&task_type, &supported)?;
             for t in &supported {
                 if !all_types.contains(t) {
                     all_types.push(t.clone());
@@ -503,21 +485,10 @@ mod tests {
     }
 
     #[test]
-    fn detects_rgbir_models() {
-        assert!(requires_rgbir(&types(&["rgb", "ir"])));
-        assert!(requires_rgbir(&types(&["ir", "rgb"])));
-        assert!(!requires_rgbir(&types(&["rgb"])));
-        assert!(!requires_rgbir(&types(&["ir"])));
-    }
-
-    #[test]
-    fn file_tasks_reject_rgbir_models() {
+    fn dual_input_models_require_both_rgb_and_ir() {
         let rgbir = types(&["rgb", "ir"]);
-        assert!(reject_rgbir_for_file_task("image", &rgbir).is_err());
-        assert!(reject_rgbir_for_file_task("video", &rgbir).is_err());
-        // 视频流任务仍然支持双光模型。
-        assert!(reject_rgbir_for_file_task("stream", &rgbir).is_ok());
-        assert!(reject_rgbir_for_file_task("video", &types(&["rgb"])).is_ok());
+        assert!(validate_model_inputs(&rgbir, &types(&["rgb"])).is_err());
+        assert!(validate_model_inputs(&rgbir, &types(&["rgb", "ir"])).is_ok());
     }
 
     #[test]

@@ -892,6 +892,52 @@ async fn custom_roles_and_admin_delegation() {
         .0,
         StatusCode::FORBIDDEN
     );
+
+    // 数据范围层级：超级管理员建两个同动作、不同数据范围的自定义角色，
+    // 组织管理员（org_subtree）只能授予自己的可见范围（org_self/own），
+    // 不能授予不高于自身的 org_subtree 之外的范围（all）或超出范围的角色。
+    for (code, scope) in [("scope_all", "all"), ("scope_sub", "org_subtree")] {
+        let (status, _, body) = call(
+            &router,
+            request(
+                "POST",
+                "/api/roles",
+                Some(&super_token),
+                Some(json!({
+                    "code": code,
+                    "name": code,
+                    "actions": ["task_read"],
+                    "data_scope": scope
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // org_admin 授予 org_self 角色（与操作员同范围）：允许。
+    let (status, _, body) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/u-op/access",
+            Some(&org_admin),
+            Some(json!({"org_id": "org-b", "roles": ["scope_sub"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // org_admin 不能授予 all 范围角色（越权）。
+    let (status, _, _) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/u-op/access",
+            Some(&org_admin),
+            Some(json!({"org_id": "org-b", "roles": ["scope_all"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 // -------------------------------------------------------------- 审计链校验
