@@ -6,6 +6,7 @@ export interface Organization {
   name: string
   parent_id: string | null
   tenant_id: string | null
+  member_count?: number
   created_at: string
 }
 
@@ -14,7 +15,8 @@ export interface OrgListRes {
 }
 
 export interface OrgInput {
-  id: string
+  /** 新建时可省略，由服务端自动生成不可变 ID；更新时以路径 ID 为准。 */
+  id?: string
   name: string
   parent_id?: string | null
   tenant_id?: string | null

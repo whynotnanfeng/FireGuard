@@ -11,42 +11,12 @@
         </div>
       </div>
       <nav class="nav-menu">
-        <router-link to="/monitor" class="nav-item" active-class="active">
-          <span class="nav-icon"><DashboardOutlined /></span>
-          <span class="nav-label">监控看板</span>
-        </router-link>
-        <router-link to="/tasks" class="nav-item" active-class="active">
-          <span class="nav-icon"><UnorderedListOutlined /></span>
-          <span class="nav-label">任务管理</span>
-        </router-link>
-        <router-link to="/models" class="nav-item" active-class="active">
-          <span class="nav-icon"><AppstoreOutlined /></span>
-          <span class="nav-label">模型库</span>
-        </router-link>
-        <router-link to="/alerts" class="nav-item" active-class="active">
-          <span class="nav-icon"><AlertOutlined /></span>
-          <span class="nav-label">告警中心</span>
-        </router-link>
-        <router-link to="/rules" class="nav-item" active-class="active">
-          <span class="nav-icon"><SafetyOutlined /></span>
-          <span class="nav-label">规则管理</span>
-        </router-link>
-        <router-link to="/users" class="nav-item" active-class="active">
-          <span class="nav-icon"><TeamOutlined /></span>
-          <span class="nav-label">用户管理</span>
-        </router-link>
-        <router-link to="/organizations" class="nav-item" active-class="active">
-          <span class="nav-icon"><ApartmentOutlined /></span>
-          <span class="nav-label">组织架构</span>
-        </router-link>
-        <router-link to="/audit-logs" class="nav-item" active-class="active">
-          <span class="nav-icon"><AuditOutlined /></span>
-          <span class="nav-label">审计日志</span>
-        </router-link>
-        <router-link to="/workers" class="nav-item" active-class="active">
-          <span class="nav-icon"><ClusterOutlined /></span>
-          <span class="nav-label">Worker 调度</span>
-        </router-link>
+        <template v-for="item in visibleNav" :key="item.path">
+          <router-link :to="item.path" class="nav-item" active-class="active">
+            <span class="nav-icon"><component :is="item.icon" /></span>
+            <span class="nav-label">{{ item.label }}</span>
+          </router-link>
+        </template>
       </nav>
       <div class="sidebar-footer">
         <div class="version-info">v3.0.0</div>
@@ -60,9 +30,13 @@
           <a-dropdown :trigger="['click']">
             <span class="dropdown-link" @click.prevent>
               <UserOutlined /> {{ authStore.user?.username || '用户' }}
+              <span v-if="roleLabel" class="user-role-tag">{{ roleLabel }}</span>
             </span>
             <template #overlay>
               <a-menu>
+                <a-menu-item v-if="authStore.systemInfo?.portable" key="shutdown" danger @click="handleCommand('shutdown')">
+                  退出后台服务
+                </a-menu-item>
                 <a-menu-item key="logout" @click="handleCommand('logout')">退出登录</a-menu-item>
               </a-menu>
             </template>
@@ -78,50 +52,38 @@
       </main>
 
       <nav class="mobile-nav">
-        <router-link to="/monitor" class="mobile-nav-item" active-class="active">
-          <DashboardOutlined />
-          <span>监控</span>
-        </router-link>
-        <router-link to="/tasks" class="mobile-nav-item" active-class="active">
-          <UnorderedListOutlined />
-          <span>任务</span>
-        </router-link>
-        <router-link to="/models" class="mobile-nav-item" active-class="active">
-          <AppstoreOutlined />
-          <span>模型</span>
-        </router-link>
-        <router-link to="/alerts" class="mobile-nav-item" active-class="active">
-          <AlertOutlined />
-          <span>告警</span>
-        </router-link>
-        <router-link to="/rules" class="mobile-nav-item" active-class="active">
-          <SafetyOutlined />
-          <span>规则</span>
-        </router-link>
-        <router-link to="/users" class="mobile-nav-item" active-class="active">
-          <TeamOutlined />
-          <span>用户</span>
-        </router-link>
-        <router-link to="/organizations" class="mobile-nav-item" active-class="active">
-          <ApartmentOutlined />
-          <span>组织</span>
-        </router-link>
-        <router-link to="/audit-logs" class="mobile-nav-item" active-class="active">
-          <AuditOutlined />
-          <span>审计</span>
-        </router-link>
-        <router-link to="/workers" class="mobile-nav-item" active-class="active">
-          <ClusterOutlined />
-          <span>调度</span>
-        </router-link>
+        <template v-for="item in visibleNav" :key="item.path">
+          <router-link :to="item.path" class="mobile-nav-item" active-class="active">
+            <component :is="item.icon" />
+            <span>{{ item.short }}</span>
+          </router-link>
+        </template>
       </nav>
+    </div>
+
+    <!-- 显式退出后的兜底界面：服务已停止，提示用户关闭页面 -->
+    <div v-if="shutdownDone" class="shutdown-overlay">
+      <div class="shutdown-card">
+        <div class="shutdown-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M12 3v9" />
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+          </svg>
+        </div>
+        <h2>FireGuard 已退出</h2>
+        <p>后台服务已停止，所有检测任务已结束，端口已释放。现在可以安全关闭此页面。</p>
+        <a-button type="primary" size="large" @click="closePage">关闭页面</a-button>
+        <div class="shutdown-hint">若浏览器不允许脚本关闭标签页，页面会自动切换为空白页，按 Ctrl+W 关闭即可。</div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { Modal, message } from 'ant-design-vue'
 import { useAuthStore } from '@/stores/auth'
+import { systemApi } from '@/api/system'
 import { useRoute } from 'vue-router'
 import {
   DashboardOutlined,
@@ -135,10 +97,27 @@ import {
   ApartmentOutlined,
   AuditOutlined,
   ClusterOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons-vue'
 
 const authStore = useAuthStore()
 const route = useRoute()
+
+const ALL_NAV = [
+  { path: '/monitor', label: '监控看板', short: '监控', icon: DashboardOutlined },
+  { path: '/tasks', label: '任务管理', short: '任务', icon: UnorderedListOutlined },
+  { path: '/models', label: '模型库', short: '模型', icon: AppstoreOutlined },
+  { path: '/alerts', label: '告警中心', short: '告警', icon: AlertOutlined },
+  { path: '/rules', label: '规则管理', short: '规则', icon: SafetyOutlined },
+  { path: '/users', label: '用户管理', short: '用户', icon: TeamOutlined },
+  { path: '/roles', label: '角色权限', short: '角色', icon: SafetyCertificateOutlined },
+  { path: '/organizations', label: '组织架构', short: '组织', icon: ApartmentOutlined },
+  { path: '/audit-logs', label: '审计日志', short: '审计', icon: AuditOutlined },
+  { path: '/workers', label: 'Worker 调度', short: '调度', icon: ClusterOutlined },
+]
+
+/** 菜单按当前角色权限过滤：没有权限的页面不再展示，避免点进去只见 403。 */
+const visibleNav = computed(() => ALL_NAV.filter((item) => authStore.canVisit(item.path)))
 
 const PAGE_TITLES: Record<string, string> = {
   '/monitor': '监控看板',
@@ -147,16 +126,67 @@ const PAGE_TITLES: Record<string, string> = {
   '/alerts': '告警中心',
   '/rules': '规则管理',
   '/users': '用户管理',
+  '/roles': '角色权限',
   '/organizations': '组织架构',
   '/audit-logs': '审计日志',
   '/workers': 'Worker 调度',
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  system_admin: '超级管理员',
+  security_admin: '安全管理员',
+  audit_admin: '审计管理员',
+  org_admin: '组织管理员',
+  operator: '操作员',
+  viewer: '只读用户',
+}
+
+const roleLabel = computed(() =>
+  authStore.roles
+    .map((role) => authStore.roleNames[role] ?? ROLE_LABELS[role] ?? role)
+    .join(' / '),
+)
+
 const pageTitle = computed(() => PAGE_TITLES[route.path] ?? '任务管理')
+
+const shutdownDone = ref(false)
+
+function closePage() {
+  // 部分浏览器允许关闭当前标签页；不允许时（非脚本打开的页面）会在短暂延迟后
+  // 切到空白页，避免停留在已停止服务的旧界面上。
+  window.close()
+  window.setTimeout(() => {
+    if (!document.hidden) {
+      window.open('', '_self')
+      window.close()
+      window.setTimeout(() => {
+        if (!document.hidden) window.location.replace('about:blank')
+      }, 120)
+    }
+  }, 120)
+}
 
 function handleCommand(cmd: string) {
   if (cmd === 'logout') {
     authStore.logout()
+    return
+  }
+  if (cmd === 'shutdown') {
+    Modal.confirm({
+      title: '退出后台服务',
+      content: '退出后会停止所有正在运行的检测任务并关闭后台服务，需要重新双击 FireGuard 才能再次使用。确定退出吗？',
+      okText: '退出服务',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await systemApi.shutdown()
+          shutdownDone.value = true
+        } catch (err: any) {
+          message.error(err?.response?.data?.detail || '退出服务失败，请尝试运行 StopFireGuard.bat 或执行 FireGuard.exe stop')
+        }
+      },
+    })
   }
 }
 </script>
@@ -403,5 +433,72 @@ function handleCommand(cmd: string) {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+.shutdown-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.shutdown-card {
+  width: min(420px, 90vw);
+  padding: 28px 28px 24px;
+  background: #fff;
+  border-radius: 14px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+}
+
+.shutdown-icon {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  background: rgba(82, 196, 26, 0.12);
+  color: #389e0d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.shutdown-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.shutdown-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #94a3b8;
+}
+
+.shutdown-card h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  color: #1e293b;
+}
+
+.shutdown-card p {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #64748b;
+}
+
+.user-role-tag {
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary-blue, #4a90d9);
+  background: rgba(74, 144, 217, 0.1);
+  border-radius: 10px;
 }
 </style>

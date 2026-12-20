@@ -83,36 +83,6 @@
         </div>
       </div>
 
-      <div class="config-section">
-        <div class="section-header">
-          <span class="section-title">数据保留策略</span>
-        </div>
-        <div class="retention-row">
-          <span class="threshold-label">检测记录保留:</span>
-          <a-select v-model:value="recordRetentionDays" size="small" style="width: 170px">
-            <a-select-option :value="7">7 天</a-select-option>
-            <a-select-option :value="30">30 天（推荐）</a-select-option>
-            <a-select-option :value="90">90 天</a-select-option>
-            <a-select-option :value="180">180 天</a-select-option>
-            <a-select-option :value="365">365 天</a-select-option>
-          </a-select>
-        </div>
-        <div v-if="taskType === 'stream'" class="retention-row">
-          <span class="threshold-label">录像保留:</span>
-          <a-select v-model:value="videoRetentionHours" size="small" style="width: 170px">
-            <a-select-option :value="6">6 小时</a-select-option>
-            <a-select-option :value="12">12 小时（推荐）</a-select-option>
-            <a-select-option :value="24">24 小时</a-select-option>
-            <a-select-option :value="72">72 小时</a-select-option>
-          </a-select>
-        </div>
-        <div class="config-explanation">
-          <InfoCircleOutlined class="info-icon" />
-          <div class="explanation-text">
-            <p>超过保留期的检测记录与录像分片会由后台保洁自动删除，默认 30 天 / 12 小时。</p>
-          </div>
-        </div>
-      </div>
     </div>
 
     <template #footer>
@@ -138,8 +108,6 @@ const props = defineProps<{
   modelId: string
   initialCategories?: Array<{ id: string; name: string; selected: boolean; threshold: number | null }>
   initialGlobalThreshold?: number
-  initialRecordRetentionDays?: number
-  initialVideoRetentionHours?: number
 }>()
 
 const emit = defineEmits(['close', 'success'])
@@ -158,8 +126,6 @@ const submitting = ref(false)
 const searchText = ref('')
 const taskType = ref('')
 const existingConfig = ref<any>(null)
-const recordRetentionDays = ref(30)
-const videoRetentionHours = ref(12)
 
 const filteredCategories = computed(() => {
   if (!searchText.value.trim()) return categories.value
@@ -201,17 +167,6 @@ onMounted(async () => {
       }
     }
     existingConfig.value = existingConfig
-    if (existingConfig?.record_retention_days != null) {
-      recordRetentionDays.value = Number(existingConfig.record_retention_days) || 30
-    } else if (props.initialRecordRetentionDays != null) {
-      recordRetentionDays.value = props.initialRecordRetentionDays
-    }
-    if (existingConfig?.video_retention_hours != null) {
-      videoRetentionHours.value = Number(existingConfig.video_retention_hours) || 12
-    } else if (props.initialVideoRetentionHours != null) {
-      videoRetentionHours.value = props.initialVideoRetentionHours
-    }
-    
     categories.value = classList.map((cat: any) => {
       let selected = true
       let threshold: number | null = null
@@ -279,9 +234,7 @@ async function submit() {
         name: cat.name,
         selected: cat.selected,
         threshold: cat.selected ? cat.threshold : null
-      })),
-      record_retention_days: recordRetentionDays.value,
-      video_retention_hours: videoRetentionHours.value
+      }))
     }
     
     if (props.taskId) {
@@ -293,9 +246,7 @@ async function submit() {
     message.success('配置保存成功')
     emit('success', {
       categories: categories.value,
-      globalThreshold: globalThreshold.value,
-      recordRetentionDays: recordRetentionDays.value,
-      videoRetentionHours: videoRetentionHours.value
+      globalThreshold: globalThreshold.value
     })
   } catch (e) {
     console.error('Failed to save detection config:', e)
@@ -437,10 +388,4 @@ async function submit() {
   border: 1px solid var(--border-color);
 }
 
-.retention-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
 </style>

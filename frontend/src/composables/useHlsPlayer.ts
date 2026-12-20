@@ -36,7 +36,9 @@ const HLS_CONFIG = {
   backBufferLength: 10,
   maxBufferLength: 20,
   maxMaxBufferLength: 40,
-  liveSyncDurationCount: 3.0,
+  // 标注流的时间基现在由编码器按墙钟恒定节奏推进，2 个分片的启动缓冲足够；
+  // 之前为掩盖“媒体时间落后墙钟”把启动缓冲加到 3–5 个分片，首屏会白等数秒。
+  liveSyncDurationCount: 2.0,
   liveMaxLatencyDurationCount: 6.0,
   maxLiveSyncPlaybackRate: 1.2,
   highBufferWatchdogPeriod: 5,

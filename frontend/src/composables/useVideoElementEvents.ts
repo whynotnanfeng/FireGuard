@@ -26,6 +26,14 @@ export interface VideoElementOptions {
   frozenDuration: Ref<number>
   currentGlobalTime: Ref<number>
   isUserSeeking: Ref<boolean>
+  /** seek 完成后把进度条显示交还给 video。 */
+  setSeekTarget: (seconds: number | null) => void
+  /** 直接同步当前显示位置（解锁前先对齐到实际落点）。 */
+  setCurrentTime: (seconds: number) => void
+  /** 当前定位目标（秒）；seeked 只有落到目标附近才算完成。 */
+  getSeekTarget: () => number | null
+  /** HLS 换源定位是否仍在重试（期间不能解锁进度条）。 */
+  isSeekPending: () => boolean
   isSwitching: () => boolean
   setSwitching: (value: boolean) => void
   detectionBuffer: { value: unknown[] }
@@ -75,6 +83,25 @@ export function useVideoElementEvents(options: VideoElementOptions) {
   }
 
   function onVideoSeeked() {
+    // 换源/定位过程中浏览器可能先发一次 currentTime=0 的 seeked。
+    // 定位重试未结束时不解锁，否则进度点会先回退再跳回。
+    if (options.isSeekPending()) {
+      return
+    }
+    const video = options.getVideo()
+    const target = options.getSeekTarget()
+    // 换源过程中（isSwitching）可能先收到旧时间线 0 位置的 seeked，此时继续锁定；
+    // 一旦定位稳定，即使浏览器把落点对齐到了别处（如分片边界），也以实际落点为准解锁，
+    // 否则滑块会永久锁在点击位置、与画面脱节。
+    if (target !== null && video && Math.abs(video.currentTime - target) > 1.5) {
+      if (options.isSwitching()) return
+    }
+    // 解锁前先同步到实际落点：否则滑块会用旧位置渲染一帧再跳回来。
+    if (video && Number.isFinite(video.currentTime)) {
+      options.setCurrentTime(video.currentTime)
+    }
+    // seek 真正完成后才把显示交还给 video。
+    options.setSeekTarget(null)
     if (options.isSwitching()) {
       options.setSwitching(false)
       options.detectionBuffer.value = []
@@ -110,28 +137,18 @@ export function useVideoElementEvents(options: VideoElementOptions) {
   function onTimeUpdate(e: Event) {
     const video = e.target as HTMLVideoElement
 
-    // 先同步播放位置再判断是否到末端：以前的顺序会让“已到末端”的
-    // 每次 timeupdate 都提前 return，左侧时间和滑块从此不再更新。
+    // 播放位置的唯一写者：正常播放时以 video.currentTime 为准。
+    // 拖拽/定位/换源期间不写：此时 currentTime 可能仍是旧位置或 0，
+    // 写进去会让进度点先回退再跳回（旧实现同样有这层守卫）。
     if (!options.isUserSeeking.value && !options.isSwitching()) {
       options.currentGlobalTime.value = video.currentTime
     }
 
-    // 历史模式播放到快照末端就停住，不越界播到未加载的区间。
-    if (options.playMode.value === 'history' && options.frozenDuration.value > 0) {
-      const cap = isFinite(video.duration) && video.duration > 0
-        ? Math.min(options.frozenDuration.value, video.duration)
-        : options.frozenDuration.value
-      if (video.currentTime >= cap - 0.2) {
-        video.pause()
-        return
-      }
-    }
-
     // totalDuration 由运行时长计时器维护（已录制总时长），
-    // 这里不再用 video.duration 覆盖它——那会把时间轴右端锁死在快照长度。
+    // 历史模式的时间轴右端用播放列表时长，都不能用 video.duration 覆盖。
 
     // 【滑动窗口机制】：历史模式下接近已加载数据边缘时，后台继续拉下一段。
-    if (options.playMode.value === 'history' && !options.isSwitching()) {
+    if (options.playMode.value === 'history' && !options.isSwitching() && !options.isUserSeeking.value) {
       const currentPhysicalTimeMs = options.offsetToAbsTime(video.currentTime)
       if (options.getLastFetchTime() - currentPhysicalTimeMs < 5000) {
         options.loadHistoricalBoxes(options.getLastFetchTime(), options.getLastFetchTime() + 30000)

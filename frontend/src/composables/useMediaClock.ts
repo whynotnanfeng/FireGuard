@@ -25,6 +25,10 @@ export interface MediaClockContext {
   getSessionStartTime: () => number
   getFirstSessionStartTime: () => number | null
   getSessionMap: () => SessionSlice[]
+  /** 实时观看通道：`ll` = 低延迟 MSE（WS-fMP4），`hls` = 原 HLS 直播窗口。 */
+  getLiveTransport?: () => 'll' | 'hls'
+  /** 低延迟通道当前画面的采集绝对时间（由 MSE 媒体时间经分片 meta 映射）。 */
+  getLowLatencyAbsTime?: () => number
 }
 
 const HLS_FIXED_LATENCY_MS = 3000
@@ -59,6 +63,32 @@ export function useMediaClock(ctx: MediaClockContext) {
     return matched.start_abs_time_ms + offsetWithinSession * 1000
   }
 
+  /**
+   * 绝对时间 → 当前播放列表偏移（秒），`offsetToAbsTime` 的逆运算。
+   *
+   * 双光两条通道各自录制、播放列表窗口不同；切换模态必须先把旧通道位置换成
+   * 绝对时间，再用新通道的 session_map 换算，否则直接套旧 currentTime 会跳到
+   * 任意位置（表现为“切换模态后时间错乱”）。
+   */
+  function absToOffsetTime(absMs: number): number {
+    const sessionMap = ctx.getSessionMap()
+    if (sessionMap.length === 0) {
+      const first = ctx.getFirstSessionStartTime()
+      return first ? Math.max(0, (absMs - first) / 1000) : 0
+    }
+    let matched = sessionMap[0]
+    for (let i = sessionMap.length - 1; i >= 0; i--) {
+      if (absMs >= sessionMap[i].start_abs_time_ms) {
+        matched = sessionMap[i]
+        break
+      }
+    }
+    return Math.max(
+      0,
+      matched.start_offset_sec + (absMs - matched.start_abs_time_ms) / 1000,
+    )
+  }
+
   function rememberAbsTime(t: number, source: string) {
     lastVideoAbsTime = t
     lastVideoAbsTimeTs = Date.now()
@@ -72,6 +102,16 @@ export function useMediaClock(ctx: MediaClockContext) {
 
     if (ctx.isSwitching() && ctx.getFrozenRealTime()) {
       return ctx.getFrozenRealTime()
+    }
+
+    // 低延迟实时观看：画面时间由前端 MSE 播放位置经分片元数据映射回采集绝对时间，
+    // 与检测批次的 timestamp_ms 同一时基，无须 HLS PDT / 会话起点推算。
+    if (ctx.getPlayMode() === 'live' && ctx.getLiveTransport?.() === 'll') {
+      const abs = ctx.getLowLatencyAbsTime?.() ?? 0
+      if (abs > 0) {
+        rememberAbsTime(abs, 'low_latency')
+        return abs
+      }
     }
 
     if (ctx.getPlaybackMode() === 'webrtc' && ctx.getPlayMode() === 'live') {
@@ -141,7 +181,9 @@ export function useMediaClock(ctx: MediaClockContext) {
     }
     if (ctx.getFirstSessionStartTime() || ctx.getSessionMap().length > 0) {
       lastSource = 'session'
-      return offsetToAbsTime(currentTime) - HLS_FIXED_LATENCY_MS
+      // 不再叠加固定延迟补偿：VOD 快照保留 EXT-X-PROGRAM-DATE-TIME 后，
+      // 历史回放能直接拿到绝对时间；再减一个魔法常数只会让回放时刻整体偏移。
+      return offsetToAbsTime(currentTime)
     }
     if (lastVideoAbsTime > 0 && (Date.now() - lastVideoAbsTimeTs) < EXTRAPOLATION_MAX_MS) {
       const t = lastVideoAbsTime + (Date.now() - lastVideoAbsTimeTs)
@@ -180,5 +222,5 @@ export function useMediaClock(ctx: MediaClockContext) {
     lastSource = ''
   }
 
-  return { offsetToAbsTime, getVideoAbsTime, cachedBufferDelay, lastAbsTimeSource, reset }
+  return { offsetToAbsTime, absToOffsetTime, getVideoAbsTime, cachedBufferDelay, lastAbsTimeSource, reset }
 }

@@ -1,103 +1,105 @@
 <template>
   <div class="task-list-page fade-in">
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <span class="filter-label">任务名称</span>
-        <a-input-search
-          v-model:value="filters.search"
-          placeholder="搜索..."
-          class="filter-item search-input"
-          allow-clear
-          @search="applyFilters"
-          @change="onSearchChange"
-        />
-        
-        <span class="filter-label">类型</span>
-        <a-select 
-          v-model:value="filters.task_type" 
-          placeholder="全部" 
-          allow-clear 
-          class="filter-item"
-          @change="applyFilters" 
-        >
-          <a-select-option value="image">图片</a-select-option>
-          <a-select-option value="video">视频</a-select-option>
-          <a-select-option value="stream">流媒体</a-select-option>
-        </a-select>
-        
-        <span class="filter-label">状态</span>
-        <a-select 
-          v-model:value="filters.status" 
-          placeholder="全部" 
-          allow-clear 
-          class="filter-item"
-          @change="applyFilters" 
-        >
-          <a-select-option value="creating">创建中</a-select-option>
-          <a-select-option value="pending">待执行</a-select-option>
-          <a-select-option value="queued">排队中</a-select-option>
-          <a-select-option value="initializing">初始化中</a-select-option>
-          <a-select-option value="running">执行中</a-select-option>
-          <a-select-option value="completed">已完成</a-select-option>
-          <a-select-option value="failed">失败</a-select-option>
-        </a-select>
+    <div class="filter-panel">
+      <div class="filter-row">
+        <div class="filter-fields">
+          <span class="filter-label">任务名称</span>
+          <a-input-search
+            v-model:value="filters.search"
+            placeholder="搜索..."
+            class="filter-item search-input"
+            allow-clear
+            @search="applyFilters"
+            @change="onSearchChange"
+          />
 
-        <a-button class="filter-item reset-btn" @click="resetFilters">
-           <template #icon><ReloadOutlined /></template>
-           重置
-        </a-button>
+          <span class="filter-label">类型</span>
+          <a-select
+            v-model:value="filters.task_type"
+            placeholder="全部"
+            allow-clear
+            class="filter-item"
+            @change="applyFilters"
+          >
+            <a-select-option value="image">图片</a-select-option>
+            <a-select-option value="video">视频</a-select-option>
+            <a-select-option value="stream">流媒体</a-select-option>
+          </a-select>
 
-        <a-button 
-          type="link" 
-          class="expand-toggle"
-          @click="filtersExpanded = !filtersExpanded"
-        >
-          <template #icon>
-            <DownOutlined v-if="!filtersExpanded" />
-            <UpOutlined v-else />
-          </template>
-          {{ filtersExpanded ? '收起' : '更多筛选' }}
+          <span class="filter-label">状态</span>
+          <a-select
+            v-model:value="filters.status"
+            placeholder="全部"
+            allow-clear
+            class="filter-item"
+            @change="applyFilters"
+          >
+            <a-select-option value="creating">创建中</a-select-option>
+            <a-select-option value="pending">待执行</a-select-option>
+            <a-select-option value="queued">排队中</a-select-option>
+            <a-select-option value="initializing">初始化中</a-select-option>
+            <a-select-option value="running">执行中</a-select-option>
+            <a-select-option value="completed">已完成</a-select-option>
+            <a-select-option value="failed">失败</a-select-option>
+          </a-select>
+
+          <a-button class="filter-item reset-btn" @click="resetFilters">
+            <template #icon><ReloadOutlined /></template>
+            重置
+          </a-button>
+
+          <a-button
+            type="link"
+            class="expand-toggle"
+            @click="filtersExpanded = !filtersExpanded"
+          >
+            <template #icon>
+              <DownOutlined v-if="!filtersExpanded" />
+              <UpOutlined v-else />
+            </template>
+            {{ filtersExpanded ? '收起' : '更多筛选' }}
+          </a-button>
+        </div>
+
+        <a-button type="primary" @click="showCreate = true">
+          <template #icon><PlusOutlined /></template>
+          新建任务
         </a-button>
       </div>
-      
-      <a-button type="primary" @click="showCreate = true">
-         <template #icon><PlusOutlined /></template>
-         新建任务
-      </a-button>
+
+      <div v-show="filtersExpanded" class="filter-advanced">
+        <span class="filter-label">模型</span>
+        <a-select
+          v-model:value="filters.model_id"
+          placeholder="全部"
+          allow-clear
+          class="filter-item"
+          @change="applyFilters"
+        >
+          <a-select-option v-for="m in modelOptions" :key="m.id" :value="m.id">
+            {{ m.name }}
+          </a-select-option>
+        </a-select>
+
+        <span class="filter-label">描述</span>
+        <a-input
+          v-model:value="filters.description"
+          placeholder="关键词..."
+          class="filter-item desc-input"
+          allow-clear
+          @change="applyFilters"
+        />
+
+        <span class="filter-label">创建时间</span>
+        <a-range-picker
+          v-model:value="filters.dateRange"
+          class="filter-item date-picker"
+          @change="applyFilters"
+        />
+      </div>
     </div>
 
-    <div v-show="filtersExpanded" class="advanced-filters">
-      <span class="filter-label">模型</span>
-      <a-select 
-        v-model:value="filters.model_id" 
-        placeholder="全部" 
-        allow-clear 
-        class="filter-item"
-        @change="applyFilters" 
-      >
-        <a-select-option v-for="m in modelOptions" :key="m.id" :value="m.id">
-          {{ m.name }}
-        </a-select-option>
-      </a-select>
-
-      <span class="filter-label">描述</span>
-      <a-input
-        v-model:value="filters.description"
-        placeholder="关键词..."
-        class="filter-item desc-input"
-        allow-clear
-        @change="applyFilters"
-      />
-
-      <span class="filter-label">创建时间</span>
-      <a-range-picker
-        v-model:value="filters.dateRange"
-        class="filter-item date-picker"
-        @change="applyFilters"
-      />
-    </div>
-
-    <div class="table-wrapper">
+    <div class="table-wrapper" ref="tableWrap">
       <a-table 
          :loading="taskStore.loading" 
          :dataSource="taskStore.tasks" 
@@ -105,7 +107,7 @@
          :pagination="false"
          rowKey="id"
          class="task-table"
-         :scroll="{ x: 860 }"
+         :scroll="{ x: 1230 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -240,6 +242,7 @@ import { authApi } from '@/api/auth'
 import { modelsApi, type DetectionModel } from '@/api/models'
 import { parseTaskStatusNotification } from '@/api/ws'
 import { formatDateTime } from '@/utils/time'
+import { useColumnResize } from '@/composables/useColumnResize'
 import TaskStatus from '@/components/TaskStatus.vue'
 import TaskCreate from './TaskCreate.vue'
 import DetectionConfig from '@/components/DetectionConfig.vue'
@@ -281,15 +284,19 @@ watch(showResult, (val) => {
 const typeMap: Record<string, string> = { image: '图片', video: '视频', stream: '流媒体' }
 
 
-const columns = [
+const columns = reactive([
   { title: '任务名称', dataIndex: 'name', key: 'name', width: 180, ellipsis: true },
   { title: '类型', key: 'task_type', width: 90 },
   { title: '模型', dataIndex: 'model_name', key: 'model_name', width: 240, ellipsis: true },
   { title: '描述', dataIndex: 'description', key: 'description', width: 150, ellipsis: true },
   { title: '状态', key: 'status', width: 100 },
   { title: '创建时间', key: 'created_at', width: 170 },
-  { title: '操作', key: 'action', width: 300, fixed: 'right' }
-]
+  { title: '操作', key: 'action', width: 300, fixed: 'right' },
+])
+
+// 表头列可拖动调整宽度；重新打开页面恢复这里的默认列宽。
+const tableWrap = ref<HTMLElement | null>(null)
+useColumnResize(tableWrap, columns)
 
 function canView(record: Task): boolean {
   if (record.task_type === 'stream') {
@@ -504,45 +511,47 @@ function handleConfig(row: Task) {
   height: calc(100vh - 120px);
 }
 
-.toolbar {
+.filter-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.filter-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  row-gap: 12px;
-  background: var(--bg-card);
+  gap: 12px;
   padding: 12px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  row-gap: 10px;
 }
 
-.toolbar-left {
+.filter-fields {
   display: flex;
-  gap: 16px;
+  gap: 10px 14px;
   align-items: center;
   flex: 1;
+  min-width: 0;
   flex-wrap: wrap;
-  row-gap: 12px;
+  row-gap: 10px;
 }
 
 .filter-label {
-  font-size: 14px;
-  color: var(--text-primary);
+  font-size: 13px;
+  color: var(--text-secondary);
   white-space: nowrap;
   font-weight: 500;
 }
 
 .filter-item {
-  min-width: 120px;
+  min-width: 116px;
 }
 
 .search-input {
-  width: 200px;
-}
-
-.reset-btn {
+  width: 190px;
 }
 
 .expand-toggle {
@@ -555,24 +564,22 @@ function handleConfig(row: Task) {
   color: var(--primary-blue);
 }
 
-.advanced-filters {
+.filter-advanced {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 10px 14px;
   align-items: center;
-  padding: 12px 16px;
-  background: var(--bg-card);
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  flex-shrink: 0;
+  padding: 10px 16px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px dashed var(--border-color);
 }
 
 .date-picker {
-  width: 260px;
+  width: 250px;
 }
 
 .desc-input {
-  width: 200px;
+  width: 190px;
 }
 
 .table-wrapper {

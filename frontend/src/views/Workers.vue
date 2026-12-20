@@ -6,10 +6,19 @@
       title="权限不足"
       sub-title="Worker 调度属于系统运维动作（需要 SystemManage），请联系管理员分配角色。"
     />
+    <a-result
+      v-else-if="!schedulingEnabled"
+      status="info"
+      title="便携版无需 Worker 调度"
+      sub-title="便携版 / 边缘版由本机进程直接执行全部任务（单机调度），不需要注册远程 Worker。只有平台版在启用远程分发（FIREGUARD_DISPATCH_MODE=worker）时，本页才用于查看 Worker 注册表、容量分配、排水与故障转移。"
+    >
+      <template #extra>
+        <a-button type="primary" @click="$router.push('/tasks')">返回任务管理</a-button>
+      </template>
+    </a-result>
     <template v-else>
       <div class="toolbar">
         <div class="toolbar-left">
-          <span class="hint">调度决策在服务端完成；这里只展示注册表与分配结果，并可发起排水/故障巡检。</span>
         </div>
         <div class="toolbar-right">
           <a-button :loading="loading" @click="loadAll">
@@ -30,7 +39,7 @@
           :columns="workerColumns"
           row-key="worker_id"
           :pagination="false"
-          :scroll="{ x: 1200 }"
+          :scroll="{ x: 1290 }"
           size="middle"
         >
           <template #bodyCell="{ column, record }">
@@ -141,8 +150,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
+import { useAuthStore } from '@/stores/auth'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 import {
   workersApi,
@@ -200,6 +210,10 @@ function stateLabel(value: WorkerState): string {
 function stateColor(value: WorkerState): string {
   return STATE_COLORS[value] ?? 'default'
 }
+
+const authStore = useAuthStore()
+/** 只有平台版且显式启用远程分发时，Worker 调度才有意义；便携版展示说明页。 */
+const schedulingEnabled = computed(() => authStore.systemInfo?.worker_scheduling ?? false)
 
 const workers = ref<WorkerView[]>([])
 const assignments = ref<Assignment[]>([])
@@ -287,7 +301,9 @@ async function handleFailover() {
   }
 }
 
-onMounted(loadAll)
+onMounted(() => {
+  if (schedulingEnabled.value) void loadAll()
+})
 </script>
 
 <style scoped>

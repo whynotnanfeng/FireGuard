@@ -26,6 +26,7 @@ export const zhCN = {
       buffering: '画面加载中，请稍候...',
       reconnecting: '网络不稳定，尝试重连中...',
       detectionRecovering: '检测恢复中',
+      detectionInitializing: '检测初始化中',
       disconnected: '连接中断',
       hintWithError: '请根据提示检查环境配置',
       hintNoError: '请检查网络或查看历史录像',

@@ -1,6 +1,5 @@
 <template>
-  <div class="form-section">
-    <div class="section-title">模型配置</div>
+  <div class="model-config-body">
 
     <div v-for="(sm, idx) in selectedModels" :key="idx" class="multi-model-row">
       <div class="model-row-header">
@@ -74,7 +73,7 @@
       <div class="config-header">
         <span class="config-title">融合配置</span>
       </div>
-      <a-form-item label="WBF IoU 阈值">
+      <a-form-item label="融合 IoU 阈值">
         <div class="slider-with-value">
           <a-slider v-model:value="fusionConfig.wbf_iou_threshold" :min="0.3" :max="0.8" :step="0.05" />
           <a-input-number
@@ -87,7 +86,7 @@
             class="slider-value-input"
           />
         </div>
-        <div class="config-hint">同类别检测框 IoU 超过此值时融合（默认 0.55）</div>
+        <div class="config-hint">不同模型的同类检测框 IoU 达到此值时归为同一目标（MCCF 默认 0.55）</div>
       </a-form-item>
     </div>
   </div>
@@ -121,36 +120,44 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
-.form-section {
-  margin-bottom: 16px;
-  padding: 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-}
-
-.section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color);
+.model-config-body {
+  display: flex;
+  flex-direction: column;
 }
 
 .multi-model-row {
-  padding: 14px;
-  margin-bottom: 12px;
-  border: 1px solid var(--border-color);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-color, #e2e8f0);
   border-radius: 10px;
-  background: var(--bg-input);
+  background: var(--bg-secondary, #f8fafc);
+}
+
+.model-row-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.model-row-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary, #64748b);
+  letter-spacing: 0.3px;
+}
+
+.add-model-btn {
+  margin-bottom: 4px;
 }
 
 .form-row {
   display: flex;
-  gap: 16px;
+  gap: 14px;
+}
+
+@media (max-width: 700px) {
+  .form-row { flex-direction: column; gap: 0; }
 }
 
 .form-col-1 {

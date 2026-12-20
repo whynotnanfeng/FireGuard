@@ -11,6 +11,9 @@ const request = axios.create({
   timeout: 60000,
 })
 
+// 相同错误在短时间内只弹一次：轮询请求同时失败时避免堆叠多个相同的错误提示。
+let lastErrorToast = { message: '', at: 0 }
+
 // ── V1.2.66: Global Circuit Breaker for Robust Cleanup ────────────────────────
 export const terminatingTasks = new Set<string>()
 
@@ -60,9 +63,15 @@ request.interceptors.response.use(
         ? detail.map((e: ValidationErrorItem) => e.msg).join('; ')
         : err.message || '请求失败'
 
-    // 409 and canceled errors are handled by the caller
-    if (status !== 409 && !axios.isCancel(err) && err.message !== 'canceled') {
-      message.error(errorMsg)
+    // 409 and canceled errors are handled by the caller；上传等需要自定义重试的请求可带
+    // skipErrorToast 由调用方统一提示。
+    const skipToast = Boolean((err.config as { skipErrorToast?: boolean } | undefined)?.skipErrorToast)
+    const now = Date.now()
+    if (status !== 409 && !axios.isCancel(err) && err.message !== 'canceled' && !skipToast) {
+      if (errorMsg !== lastErrorToast.message || now - lastErrorToast.at > 1500) {
+        message.error(errorMsg)
+        lastErrorToast = { message: errorMsg, at: now }
+      }
     }
     return Promise.reject(err)
   }

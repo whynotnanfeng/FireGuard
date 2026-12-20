@@ -8,9 +8,7 @@
     />
     <template v-else>
       <div class="toolbar">
-        <div class="toolbar-left">
-          <span class="hint">组织树用于数据范围（All / 子树 / 本组织）判定，整棵树必须恰好一个根。</span>
-        </div>
+        <div class="toolbar-left"></div>
         <div class="toolbar-right">
           <a-button :loading="loading" @click="loadOrgs">
             <template #icon><ReloadOutlined /></template>
@@ -23,19 +21,23 @@
         </div>
       </div>
 
-      <div class="table-card">
+      <div class="table-card" ref="tableWrap">
         <a-table
           :loading="loading"
           :data-source="treeData"
           :columns="columns"
           row-key="id"
           :pagination="false"
-          :scroll="{ x: 900 }"
+          :scroll="{ x: 1050 }"
           size="middle"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
               <span>{{ record.name }}</span>
+            </template>
+
+            <template v-else-if="column.key === 'member_count'">
+              {{ record.member_count ?? 0 }} 人
             </template>
 
             <template v-else-if="column.key === 'tenant_id'">
@@ -75,8 +77,8 @@
         @ok="saveOrg"
       >
         <a-form layout="vertical">
-          <a-form-item label="组织 ID" required>
-            <a-input v-model:value="form.id" :disabled="editingId !== null" placeholder="如 plant-a / area-1" />
+          <a-form-item v-if="editingId !== null" label="组织 ID">
+            <a-input :value="editingId" disabled />
           </a-form-item>
           <a-form-item label="组织名称" required>
             <a-input v-model:value="form.name" placeholder="如 一号厂区" />
@@ -102,6 +104,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useColumnResize } from '@/composables/useColumnResize'
 import { message } from 'ant-design-vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { organizationsApi, type Organization, type OrgInput } from '@/api/organizations'
@@ -111,13 +114,18 @@ interface OrgTreeNode extends Organization {
   children?: OrgTreeNode[]
 }
 
-const columns = [
-  { title: '组织名称', key: 'name', width: 260 },
-  { title: '组织 ID', dataIndex: 'id', key: 'id', width: 180, ellipsis: true },
-  { title: '租户 ID', key: 'tenant_id', width: 180 },
+const columns = reactive([
+  { title: '组织名称', key: 'name', width: 240 },
+  { title: '组织 ID', dataIndex: 'id', key: 'id', width: 170, ellipsis: true },
+  { title: '成员数', key: 'member_count', width: 100 },
+  { title: '租户 ID', key: 'tenant_id', width: 140 },
   { title: '创建时间', key: 'created_at', width: 170 },
-  { title: '操作', key: 'action', width: 240, fixed: 'right' as const },
-]
+  { title: '操作', key: 'action', width: 230, fixed: 'right' as const },
+])
+
+// 表头列可拖动调整宽度；重新打开页面恢复默认列宽。
+const tableWrap = ref<HTMLElement | null>(null)
+useColumnResize(tableWrap, columns)
 
 const orgs = ref<Organization[]>([])
 const loading = ref(false)
@@ -142,7 +150,7 @@ const treeData = computed<OrgTreeNode[]>(() => buildTree(orgs.value))
 const parentOptions = computed(() =>
   orgs.value
     .filter((org) => org.id !== editingId.value)
-    .map((org) => ({ value: org.id, label: `${org.name}（${org.id}）` })),
+    .map((org) => ({ value: org.id, label: org.name })),
 )
 
 function buildTree(items: Organization[]): OrgTreeNode[] {
@@ -207,18 +215,12 @@ function openEdit(node: Organization) {
 }
 
 async function saveOrg() {
-  const id = form.id.trim()
   const name = form.name.trim()
-  if (!id) {
-    message.error('组织 ID 不能为空')
-    return
-  }
   if (!name) {
     message.error('组织名称不能为空')
     return
   }
   const body: OrgInput = {
-    id,
     name,
     parent_id: form.parent_id ?? null,
     tenant_id: form.tenant_id.trim() || null,
@@ -226,7 +228,7 @@ async function saveOrg() {
   saving.value = true
   try {
     if (editingId.value) {
-      await organizationsApi.update(editingId.value, body)
+      await organizationsApi.update(editingId.value, { ...body, id: editingId.value })
     } else {
       await organizationsApi.create(body)
     }
@@ -284,11 +286,6 @@ onMounted(loadOrgs)
 .toolbar-right {
   display: flex;
   gap: 12px;
-}
-
-.hint {
-  font-size: 13px;
-  color: var(--text-secondary);
 }
 
 .table-card {

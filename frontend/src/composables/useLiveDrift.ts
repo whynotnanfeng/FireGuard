@@ -18,6 +18,8 @@ export interface LiveDriftOptions {
 
 export function useLiveDrift(options: LiveDriftOptions) {
   let timer: number | null = null
+  // 换源后 liveSyncPosition 要等第一个分片解析完才有值；这里用序号丢弃过期重试。
+  let seekSeq = 0
 
   function seekToLiveAndPlay() {
     const video = options.videoRef.value
@@ -25,17 +27,32 @@ export function useLiveDrift(options: LiveDriftOptions) {
     if (!video || !hls) return
     // 用户主动暂停时不要被直播追帧逻辑重新播放。
     if (options.isVideoPaused.value) return
-    const pos = hls.liveSyncPosition
-    if (pos !== null && pos !== undefined && Number.isFinite(pos)) {
-      // 冷启动时 HLS 可能只有 1–2 个分片，liveSyncPosition 为 null，浏览器会从 0 开始播；
-      // 后续必须主动追到直播边缘，否则会越播越落后（曾累计到 90 秒以上）。
-      const diff = pos - video.currentTime
-      if (Math.abs(diff) > 0.75) {
-        video.currentTime = Math.max(0, pos)
+
+    const seq = ++seekSeq
+    let attempts = 0
+    const trySeek = () => {
+      if (seq !== seekSeq || options.playMode.value !== 'live') return
+      const target = options.videoRef.value
+      const player = options.getHls()
+      if (!target || !player) return
+      const pos = player.liveSyncPosition
+      if (pos !== null && pos !== undefined && Number.isFinite(pos)) {
+        // 冷启动时 HLS 可能只有 1–2 个分片，liveSyncPosition 为 null，浏览器会从 0 开始播；
+        // 后续必须主动追到直播边缘，否则会越播越落后（曾累计到 90 秒以上）。
+        const diff = pos - target.currentTime
+        if (Math.abs(diff) > 0.75) {
+          target.currentTime = Math.max(0, pos)
+        }
+        target.play().catch(() => {})
+        startLiveDriftCorrection()
+        return
+      }
+      // 清单已解析但直播边缘还没算出来：短轮询等待，避免停在第 0 秒播旧画面。
+      if (attempts++ < 25) {
+        window.setTimeout(trySeek, 200)
       }
     }
-    video.play().catch(() => {})
-    startLiveDriftCorrection()
+    trySeek()
   }
 
   function correctLiveDrift() {

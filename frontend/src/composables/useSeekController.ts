@@ -1,8 +1,18 @@
 /**
  * 进度条与“实时 ↔ 历史”切换状态机。
  *
- * 所有跳转都带一个自增序号：异步流程（拉历史、重建播放器）返回后若序号已变，
- * 说明用户又点了别处或已返回实时，本次结果必须丢弃，否则会互相抢播放位置。
+ * 约束（都是踩过的坑，改动时务必保持）：
+ * - **点击位置按百分比传递**。实时模式的时间轴右端是墙钟累计时长，历史模式右端是
+ *   播放列表实际时长，两者可能不等（长跑裁剪、续存累计）。如果在实时模式下先按
+ *   墙钟算出秒数再带进历史，滑块会落在点击位置之前/之后。所以实时 → 历史只记
+ *   `percent`，等 `loadHistory()` 拿到历史时长后再换算成秒数，保证滑块停在点击处。
+ * - **历史模式内跳转只改 `video.currentTime`，不重建播放器**。重建会把 currentTime
+ *   先打回 0，表现就是"进度条回退一段然后才到定位位置"。
+ * - **seek 期间由 `setSeekTarget` 锁定滑块显示**，`seeked` 之后才交还给 `video.currentTime`；
+ *   松手就放开会让 timeupdate 用"还在路上的位置"覆盖目标，滑块先回退再跳回。
+ * - 只有用户明确拖到最右端（≥99.5%）且任务仍在录制时，才扩展一次快照；快照没变长
+ *   时绝不重建播放源。
+ * - 所有异步流程带自增序号：返回后序号已变说明用户又操作了，本次结果必须丢弃。
  */
 import { type Ref } from 'vue'
 import { message } from 'ant-design-vue'
@@ -19,14 +29,15 @@ export interface SeekControllerOptions {
   getTaskId: () => string
   getVideo: () => HTMLVideoElement | null
   playMode: Ref<'live' | 'history'>
+  /** 历史模式可播时长（播放列表实际时长），时间轴右端的唯一来源。 */
   frozenDuration: Ref<number>
   frozenRealTime: Ref<number>
   totalDuration: Ref<number>
-  currentGlobalTime: Ref<number>
-  isUserSeeking: Ref<boolean>
-  pendingSeekSeconds: Ref<number | null>
-  lastSeekTarget: Ref<number | null>
   timelineMax: Ref<number>
+  /** seek 期间锁定滑块显示目标；传 null 交还给 video。 */
+  setSeekTarget: (seconds: number | null) => void
+  /** 直接同步当前显示位置（避免解锁瞬间闪回旧位置）。 */
+  setCurrentTime: (seconds: number) => void
   detectionBuffer: Ref<DetectionBufferEntry[]>
   lastValidRecord: Ref<SeekValidator | null>
   userPaused: Ref<boolean>
@@ -48,174 +59,196 @@ export interface SeekControllerOptions {
   resetEmittedAbsoluteTime: () => void
   setSkipPlayModeWatchInit: (value: boolean) => void
   sendDebugLog: (eventType: string, details?: Record<string, unknown>) => void
+  /** 进入历史前停掉低延迟直播（MSE/WS），避免与 HLS 播放器争用同一 video 元素。 */
+  stopLowLatency?: () => void
 }
 
 export function useSeekController(options: SeekControllerOptions) {
   // 每次跳转递增，异步结果据此判定是否已过期。
   let switchSeq = 0
+  // 最近一次点击/拖拽的百分比（松手后据此决定是否扩展快照）。
+  let lastPercent: number | null = null
+  // 实时 → 历史的防抖：拖拽期间不反复重建播放源。
+  let liveSeekTimer: number | null = null
 
   function invalidate() {
     switchSeq++
   }
 
-  const executeStreamSwitch = async (targetSeconds: number) => {
+  function cancelPendingSeek() {
+    if (liveSeekTimer !== null) {
+      clearTimeout(liveSeekTimer)
+      liveSeekTimer = null
+    }
+  }
+
+  /** 目标不能超出当前快照末端；否则播放器会被拉回可播边界，滑块与画面脱节。 */
+  function clampToSnapshot(target: number): number {
+    const max = options.frozenDuration.value
+    if (!(max > 0)) return Math.max(0, target)
+    return Math.min(Math.max(0, target), Math.max(0, max - 0.2))
+  }
+
+  /** 当前快照下某百分比对应的可播秒数（同时受 video.duration 约束）。 */
+  function percentToSeconds(percent: number): number {
+    const pct = Math.max(0, Math.min(100, percent))
+    let target = clampToSnapshot((pct / 100) * options.frozenDuration.value)
+    const video = options.getVideo()
+    if (video && video.duration && Number.isFinite(video.duration) && video.duration > 0) {
+      target = Math.min(target, Math.max(0, video.duration - 0.1))
+    }
+    return Math.max(0, target)
+  }
+
+  /** 实时 → 历史：先按当前通道汇总播放列表，再重建播放源并跳到目标百分比对应的位置。 */
+  async function enterHistoryByPercent(percent: number) {
     const seq = ++switchSeq
+    options.stopLowLatency?.()
     options.setSwitching(true)
     options.resetDetectionStale()
+    options.setSkipPlayModeWatchInit(true)
+    options.playMode.value = 'history'
+    options.userPaused.value = false
+    options.pausedAtSeconds.value = null
 
-    const targetPhysicalTimeMs = Math.floor(options.offsetToAbsTime(targetSeconds))
+    const video = options.getVideo()
+    if (video) video.pause()
+
+    logger.info('playback', 'Entering history mode from live', {
+      taskId: options.getTaskId(),
+      percent,
+    })
+
+    // 历史右端与可播范围都来自播放列表汇总，必须先拿它再换算目标秒数。
+    await options.loadHistory()
+    if (seq !== switchSeq) return
+
+    const target = percentToSeconds(percent)
+    options.setSeekTarget(target)
+    options.setCurrentTime(target)
+    options.frozenRealTime.value = options.offsetToAbsTime(target)
+
+    const targetPhysicalTimeMs = Math.floor(options.frozenRealTime.value)
     // 三层 fallback 确保 historyStartMs 始终有效。
     const historyStartMs = options.getFirstSessionStartTime()
       || (options.getCurrentTask()?.session_start_time ? new Date(options.getCurrentTask()!.session_start_time!).getTime() : null)
       || (targetPhysicalTimeMs - options.frozenDuration.value * 1000)
       || (targetPhysicalTimeMs - 3600000)
 
-    if (options.playMode.value === 'live') {
-      logger.info('playback', 'Freezing live timeline, entering history mode', { taskId: options.getTaskId() })
-      options.setSkipPlayModeWatchInit(true)
-      options.playMode.value = 'history'
+    // 旧通道/旧会话的框不能带到新位置：先清空再按区间重拉。
+    options.detectionBuffer.value = []
+    options.lastValidRecord.value = null
+    // 历史框并行拉取，不阻塞首帧：旧实现 await 它之后才 initHls，
+    // 网络稍慢就会出现"点完进度条画面卡住才动"。
+    void options.loadHistoricalBoxes(historyStartMs, options.frozenRealTime.value)
 
-      // 快照末端取点击那一刻的已录制时长；总时长本身继续增长（见 timelineMax），
-      // 因此暂停后“当前位置/总时长”的比例会随时间相对变化。
-      options.frozenDuration.value = Math.max(options.frozenDuration.value, options.totalDuration.value)
-      options.pendingSeekSeconds.value = null
-      options.frozenRealTime.value = options.offsetToAbsTime(targetSeconds)
-      options.userPaused.value = false
+    await options.initHls(target)
+    // 兜底：换源后若 12 秒仍没收到定位完成的 seeked（分片迟迟未就绪），放开显示，
+    // 否则滑块会永久停在目标位置、与画面脱节。
+    window.setTimeout(() => {
+      if (seq === switchSeq) options.setSeekTarget(null)
+    }, 12000)
+  }
 
-      // 保留切换时刻的实时检测数据作为历史数据基底，标记为 history。
-      options.detectionBuffer.value.forEach(d => d.is_history = true)
-      options.lastValidRecord.value = null
-
-      const video = options.getVideo()
-      if (video) video.pause()
-
-      await options.loadHistoricalBoxes(historyStartMs, options.frozenRealTime.value)
-      if (seq !== switchSeq) return
-
-      await options.loadHistory()
-      if (seq !== switchSeq) return
-
-      options.initHls(targetSeconds)
-    } else {
-      const video = options.getVideo()
-      if (video) {
-        video.currentTime = targetSeconds
-        if (!options.userPaused.value) video.play().catch(() => {})
-      }
-
-      options.detectionBuffer.value = []
-      options.lastValidRecord.value = null
-      await options.loadHistoricalBoxes(targetPhysicalTimeMs - 30000, targetPhysicalTimeMs + 60000)
+  /** 历史模式内跳转：只改播放位置，不重建播放器。 */
+  function seekInHistoryByPercent(percent: number) {
+    const target = percentToSeconds(percent)
+    const video = options.getVideo()
+    options.setSeekTarget(target)
+    options.setCurrentTime(target)
+    if (video) {
+      video.currentTime = target
+      if (!options.userPaused.value) video.play().catch(() => {})
     }
+    options.detectionBuffer.value = []
+    options.lastValidRecord.value = null
+    const targetMs = Math.floor(options.offsetToAbsTime(target))
+    void options.loadHistoricalBoxes(targetMs - 10000, targetMs + 60000)
   }
 
-  function debounce<F extends (...args: any[]) => any>(fn: F, delay: number): F & { cancel: () => void } {
-    let timer: any = null
-    const wrapped = ((...args: any[]) => {
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(() => {
-        timer = null
-        fn(...args)
-      }, delay)
-    }) as F & { cancel: () => void }
-    wrapped.cancel = () => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
-    }
-    return wrapped
-  }
-
-  // 暴露给进度条的防抖处理器（延迟 400ms，拖拽滑块期间不发请求）
-  const debouncedSeek = debounce((targetSeconds: number) => {
-    executeStreamSwitch(targetSeconds)
-  }, 400)
-
-  function cancelPendingSeek() {
-    debouncedSeek.cancel()
-  }
-
-  // 历史模式下目标超出当前快照末端时，重新读盘拉一条更长的播放列表。
-  // 不做这件事的话，右端永远停在进入历史那一刻，用户拖不过去只能看到滑块回弹。
-  async function refreshSnapshotAndSeek(targetSeconds: number) {
-    options.setSwitching(true)
+  /**
+   * 用户把滑块拖到了最右端且任务仍在录制：重新汇总一次播放列表。
+   * 只有播放列表真的变长（有新分片落盘）才重建播放源；没变长就保持当前位置，
+   * 避免"拖到末端→整源重载→进度点跳一下"的抖动。
+   */
+  async function extendSnapshot(percent: number) {
     const seq = ++switchSeq
-    try {
-      await options.loadHistory()
-      if (seq !== switchSeq) return
-      options.frozenDuration.value = Math.max(options.totalDuration.value, targetSeconds + 1)
-      await options.initHls(targetSeconds)
-    } finally {
-      window.setTimeout(() => {
-        if (seq === switchSeq) options.setSwitching(false)
-      }, 2000)
-    }
-  }
+    const before = options.frozenDuration.value
+    const video = options.getVideo()
+    if (video) video.pause()
 
-  // afterChange 在某些点击路径下不触发，卡住会让左侧时间再也不更新。
-  // 每次 change 复位同一个定时器，避免拖拽期间堆一串待触发的回调。
-  let seekReleaseTimer: number | null = null
-  function scheduleSeekRelease() {
-    if (seekReleaseTimer) clearTimeout(seekReleaseTimer)
-    seekReleaseTimer = window.setTimeout(() => {
-      seekReleaseTimer = null
-      options.isUserSeeking.value = false
-    }, 2000)
-  }
+    await options.loadHistory()
+    if (seq !== switchSeq) return
 
-  function releaseSeeking() {
-    if (seekReleaseTimer) {
-      clearTimeout(seekReleaseTimer)
-      seekReleaseTimer = null
-    }
-    options.isUserSeeking.value = false
-  }
-
-  function handleGlobalSeek(targetPercent: number) {
-    if (!options.getVideo() || isNaN(targetPercent)) return
-
-    // 实时模式下点在最右端 = 本来就在直播边缘，不该切成历史再卡住。
-    if (options.playMode.value === 'live' && targetPercent >= 99.5) {
-      options.pendingSeekSeconds.value = null
-      options.lastSeekTarget.value = null
+    const after = options.frozenDuration.value
+    if (!(after > before + 0.3)) {
+      // 没有新录像：退回当前快照末端继续播放，不重建源。
+      seekInHistoryByPercent(Math.min(percent, 99.5))
       return
     }
 
-    const max = options.timelineMax.value
-    const targetSeconds = (targetPercent / 100) * max
-
-    options.isUserSeeking.value = true
-    scheduleSeekRelease()
-    options.currentGlobalTime.value = targetSeconds
-    options.lastSeekTarget.value = targetSeconds
-
-    if (options.playMode.value === 'history') {
-      // 拖拽过程先限制在已有快照内，松手后再决定是否扩大快照重新加载。
-      const playable = options.frozenDuration.value > 0
-        ? Math.min(targetSeconds, options.frozenDuration.value - 0.2)
-        : targetSeconds
-      const video = options.getVideo()
-      if (video) video.currentTime = playable
-      // 滑块跟着实际能播到的位置走，避免"点了右边却停在左边界"的割裂感。
-      if (playable < targetSeconds) options.currentGlobalTime.value = playable
-      const targetMs = Math.floor(options.offsetToAbsTime(playable))
-      options.loadHistoricalBoxes(targetMs - 10000, targetMs + 60000)
-    } else {
-      // 让滑块立即停在点击位置（存秒数，总时长变化时不漂移）。
-      options.pendingSeekSeconds.value = targetSeconds
-      debouncedSeek(targetSeconds)
+    options.setSwitching(true)
+    const target = percentToSeconds(percent)
+    options.setSeekTarget(target)
+    options.setCurrentTime(target)
+    try {
+      await options.initHls(target)
+      window.setTimeout(() => {
+        if (seq === switchSeq) options.setSeekTarget(null)
+      }, 12000)
+    } finally {
+      window.setTimeout(() => {
+        if (seq === switchSeq) options.setSwitching(false)
+      }, 1500)
     }
   }
 
+  function handleGlobalSeek(targetPercent: number) {
+    const video = options.getVideo()
+    if (!video || !Number.isFinite(targetPercent)) return
+
+    const max = options.timelineMax.value
+    if (!(max > 0)) return
+    const percent = Math.max(0, Math.min(100, targetPercent))
+
+    if (options.playMode.value === 'live') {
+      // 实时模式下点在最右端 = 本来就在直播边缘，不该切成历史再卡住。
+      if (percent >= 99.5) return
+      lastPercent = percent
+      // 滑块立刻停在点击百分比上（用当前实时时间轴），随后由切换流程接手。
+      options.setSeekTarget((percent / 100) * max)
+      cancelPendingSeek()
+      liveSeekTimer = window.setTimeout(() => {
+        liveSeekTimer = null
+        void enterHistoryByPercent(percent)
+      }, 260)
+      return
+    }
+
+    lastPercent = percent
+    seekInHistoryByPercent(percent)
+  }
+
   function handleSeekAfterChange() {
-    releaseSeeking()
-    const target = options.lastSeekTarget.value
-    options.lastSeekTarget.value = null
-    if (target === null || options.playMode.value !== 'history') return
-    // 只有录像仍在增长时才值得重建快照；已停止的任务拖到末端也没有新内容。
-    if (options.isRunningSeconds() && options.frozenDuration.value > 0 && target > options.frozenDuration.value - 1) {
-      void refreshSnapshotAndSeek(target)
+    // 松手：实时切换立即执行，不再等防抖。
+    if (liveSeekTimer !== null) {
+      cancelPendingSeek()
+      const pending = lastPercent
+      lastPercent = null
+      if (pending !== null && options.playMode.value === 'live') {
+        void enterHistoryByPercent(pending)
+      }
+      return
+    }
+
+    const percent = lastPercent
+    lastPercent = null
+    if (percent === null || options.playMode.value !== 'history') return
+    // 只有拖到最右端且录像仍在增长时才尝试扩展快照；已停止的任务没有新内容。
+    if (percent >= 99.5
+      && options.isRunningSeconds()
+      && options.frozenDuration.value > 0) {
+      void extendSnapshot(percent)
     }
   }
 
@@ -227,16 +260,17 @@ export function useSeekController(options: SeekControllerOptions) {
     }
 
     // 取消尚未执行的跳转并让在途的异步切换作废：
-    // 否则回到实时 400ms 后，那次迟到的 seek 会把画面又拽回历史位置。
-    debouncedSeek.cancel()
+    // 否则回到实时之后，那次迟到的 seek 会把画面又拽回历史位置。
+    cancelPendingSeek()
     switchSeq++
-    options.lastSeekTarget.value = null
+    lastPercent = null
 
     options.setSwitching(true)
     options.resetDetectionStale()
 
     options.playMode.value = 'live'
-    options.isUserSeeking.value = false
+    options.setSeekTarget(null)
+    options.setCurrentTime(0)
     options.frozenDuration.value = 0
     options.frozenRealTime.value = 0
     options.resetMediaClock()
@@ -244,7 +278,6 @@ export function useSeekController(options: SeekControllerOptions) {
 
     options.detectionBuffer.value = []
     options.lastValidRecord.value = null
-    options.pendingSeekSeconds.value = null
     options.pausedAtSeconds.value = null
     options.userPaused.value = false
     options.resetEmittedAbsoluteTime()
@@ -271,7 +304,7 @@ export function useSeekController(options: SeekControllerOptions) {
     })
 
     void options.refreshRecords()
-    options.initHls()
+    void options.initHls()
   }
 
   return {

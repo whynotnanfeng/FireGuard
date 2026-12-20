@@ -110,3 +110,41 @@ body {
   justify-content: center;
   margin-top: 24px;
 }
+
+
+/* 表头列宽拖动（useColumnResize）：数据表格列宽可拖动调整，页面重开恢复默认 */
+.ant-table-thead > tr > th.col-resizable {
+  position: relative;
+}
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  z-index: 12;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+.col-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 24%;
+  bottom: 24%;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.col-resize-handle:hover::after {
+  background: var(--primary-blue, #4a90d9);
+}
+body.col-resizing,
+body.col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+body.col-resizing .col-resize-handle::after {
+  background: var(--primary-blue, #4a90d9);
+}

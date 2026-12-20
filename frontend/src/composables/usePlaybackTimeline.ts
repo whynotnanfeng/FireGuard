@@ -1,12 +1,15 @@
 /**
- * 播放时间轴状态机：已录制总时长、当前播放位置、实时/历史模式与滑块比例。
+ * 播放时间轴状态机。
  *
- * 关键约束（与五位一体同步相关）：
- * - totalDuration 代表“已录制总时长”，不受 playMode 影响，持续递增；
- *   历史模式靠它让“当前位置/总时长”的比例随时间相对变化。
- * - 时间轴右端在实时模式等于 totalDuration，在历史模式取 max(totalDuration, frozenDuration)，
- *   任务仍在录像时继续增长，而不是被进入历史那一刻永久冻结。
- * - 用户主动暂停时停在暂停位置；总时长继续增长，比例自然从 1/1 变成 1/3、1/4。
+ * 设计约束（改过一次，务必保持）：
+ * - **时间轴右端只有一个事实源**。实时模式右端 = 已录制时长（墙钟累计，只用于显示）；
+ *   历史模式右端 = 当前 VOD 播放列表的实际时长（`frozenDuration`，由 `/videos` 汇总给出）。
+ *   旧实现用 `max(墙钟, 快照)`，任务跑久了播放列表窗口滚动，两者能差出整个保留窗口，
+ *   表现为进度条与可播范围对不上、点右边却播不到。
+ * - **播放位置只有一个写者**：`currentGlobalTime` 只由 `<video>` 的 timeupdate 写，
+ *   定时器不再参与；seek 期间由 `seekTarget` 接管显示，`seeked` 之后交还给 video。
+ *   多个写者互相覆盖是"进度点左右跳动"的直接原因。
+ * - 实时模式滑块恒为 100%（本来就在直播边缘），不参与任何比例计算。
  */
 import { computed, ref } from 'vue'
 import type { PollerLike } from './usePlayerPoller'
@@ -24,51 +27,41 @@ export interface PlaybackTimelineOptions {
 
 export function usePlaybackTimeline(options: PlaybackTimelineOptions) {
   const playMode = ref<'live' | 'history'>('live')
-  // 历史模式下“当前快照末端”（可播放的最大位置）。进入历史时冻结，
-  // 需要拖到更新的录像时由 refreshSnapshotAndSeek() 扩大。
+  /**
+   * 历史模式可播时长（秒）：当前 VOD 快照覆盖的播放列表总时长。
+   * 进入历史、换通道、扩展快照时由 `loadHistory()` 刷新。
+   */
   const frozenDuration = ref(0)
+  /** 进入历史那一刻对应的绝对时间（epoch ms），供媒体时钟在换源期间保持稳定。 */
   const frozenRealTime = ref(0)
 
+  /** 已录制总时长（墙钟累计）：只用于实时显示与"已运行"，不参与历史进度计算。 */
   const totalDuration = ref(0)
+  /** 当前播放位置（秒）：只由 timeupdate 写。 */
   const currentGlobalTime = ref(0)
+  /** seek 期间锁定的显示目标（秒）；非空时滑块显示它，`seeked` 后清空。 */
+  const seekTarget = ref<number | null>(null)
   const isUserSeeking = ref(false)
-
-  // 从实时切历史时，用户点击的位置要立刻反映在滑块上。
-  // 存秒数而不是百分比：历史模式下总时长（已录制时长）还在增长，
-  // 按百分比回算会让滑块慢慢漂移，观感像“先跳一下再回去”。
-  const pendingSeekSeconds = ref<number | null>(null)
-  // 最近一次点击/拖拽的目标秒数，松手后用它决定是否需要扩大历史快照。
-  const lastSeekTarget = ref<number | null>(null)
 
   let runningBase: number | null = null
   let runningStartTime = 0
 
-  const timelineMax = computed(() => {
-    if (playMode.value === 'live') return totalDuration.value
-    return Math.max(totalDuration.value, frozenDuration.value)
-  })
+  const timelineMax = computed(() =>
+    playMode.value === 'live' ? totalDuration.value : frozenDuration.value,
+  )
 
   const sliderValue = computed(() => {
-    if (pendingSeekSeconds.value !== null && timelineMax.value > 0) {
-      return Math.min(100, (pendingSeekSeconds.value / timelineMax.value) * 100)
-    }
-    if (playMode.value === 'live') {
-      if (options.isUserPaused() && options.getPausedAtSeconds() !== null && totalDuration.value > 0) {
-        return Math.min(100, (options.getPausedAtSeconds()! / totalDuration.value) * 100)
-      }
-      return 100
-    }
     const max = timelineMax.value
-    return max > 0 ? Math.min(100, (currentGlobalTime.value / max) * 100) : 0
+    if (seekTarget.value !== null && max > 0) {
+      return Math.min(100, Math.max(0, (seekTarget.value / max) * 100))
+    }
+    if (playMode.value === 'live') return 100
+    return max > 0 ? Math.min(100, Math.max(0, (currentGlobalTime.value / max) * 100)) : 0
   })
 
   const displayCurrentTimeStr = computed(() => {
-    if (playMode.value === 'live') {
-      if (options.isUserPaused() && options.getPausedAtSeconds() !== null) {
-        return formatDuration(options.getPausedAtSeconds()!)
-      }
-      return formatDuration(totalDuration.value)
-    }
+    if (seekTarget.value !== null) return formatDuration(seekTarget.value)
+    if (playMode.value === 'live') return formatDuration(totalDuration.value)
     return formatDuration(currentGlobalTime.value)
   })
 
@@ -79,14 +72,24 @@ export function usePlaybackTimeline(options: PlaybackTimelineOptions) {
     const elapsed = (Date.now() - runningStartTime) / 1000
     totalDuration.value = runningBase + elapsed
     options.onTimeUpdate(totalDuration.value)
-    const video = options.getVideo()
-    const pausedAt = options.getPausedAtSeconds()
-    if (playMode.value === 'live' && video && !isUserSeeking.value && !options.isSwitching()) {
-      currentGlobalTime.value = options.isUserPaused() && pausedAt !== null ? pausedAt : video.currentTime
-    }
   }
 
   options.poller.register({ name: 'running-clock', intervalMs: 200, run: tick })
+
+  // 历史模式下 hls.js 的延迟控制可能抑制 timeupdate，进度点会“卡住再跳”。
+  // 用同一 poller 低频兜底读 currentTime；定位/换源期间让位给 seekTarget。
+  options.poller.register({
+    name: 'position-sync',
+    intervalMs: 200,
+    enabled: () => playMode.value === 'history',
+    run: () => {
+      if (seekTarget.value !== null || options.isSwitching()) return
+      const video = options.getVideo()
+      if (video && Number.isFinite(video.currentTime)) {
+        currentGlobalTime.value = video.currentTime
+      }
+    },
+  })
 
   function startRunningSecondsCounter(baseSeconds: number) {
     runningBase = baseSeconds
@@ -109,6 +112,22 @@ export function usePlaybackTimeline(options: PlaybackTimelineOptions) {
     options.onFreezeRecording()
   }
 
+  /** seek 期间锁定显示目标；传 null 交还给 video.currentTime。 */
+  function setSeekTarget(seconds: number | null) {
+    seekTarget.value = seconds
+    isUserSeeking.value = seconds !== null
+  }
+
+  /**
+   * 直接写入当前显示位置。
+   *
+   * 用于 seek 命中目标、解锁显示之前同步落点：否则解锁瞬间滑块会先用旧的
+   * `currentGlobalTime` 算一次百分比（视觉上"回退一截再跳回来"）。
+   */
+  function setCurrentTime(seconds: number) {
+    if (Number.isFinite(seconds)) currentGlobalTime.value = Math.max(0, seconds)
+  }
+
   return {
     playMode,
     frozenDuration,
@@ -116,8 +135,7 @@ export function usePlaybackTimeline(options: PlaybackTimelineOptions) {
     totalDuration,
     currentGlobalTime,
     isUserSeeking,
-    pendingSeekSeconds,
-    lastSeekTarget,
+    seekTarget,
     timelineMax,
     sliderValue,
     displayCurrentTimeStr,
@@ -126,13 +144,16 @@ export function usePlaybackTimeline(options: PlaybackTimelineOptions) {
     stopRunningSecondsCounter,
     isRunningSeconds,
     freezeRecordingClock,
+    setSeekTarget,
+    setCurrentTime,
   }
 }
 
 export function formatDuration(seconds: number): string {
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = Math.floor(seconds % 60)
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  const h = Math.floor(safe / 3600)
+  const m = Math.floor((safe % 3600) / 60)
+  const s = Math.floor(safe % 60)
   const parts = [m, s].map(v => v.toString().padStart(2, '0'))
   if (h > 0) parts.unshift(h.toString())
   return parts.join(':')

@@ -12,7 +12,7 @@
           <a-input-search
             v-model:value="actionKeyword"
             class="search-input"
-            placeholder="按动作筛选（当前页）"
+            placeholder="按动作/资源/详情筛选（当前页）"
             allow-clear
           />
           <a-button :loading="loading" @click="loadLogs">
@@ -35,7 +35,7 @@
         :description="verifyDescription"
       />
 
-      <div class="table-card">
+      <div class="table-card" ref="tableWrap">
         <a-table
           :loading="loading"
           :data-source="filteredLogs"
@@ -51,19 +51,27 @@
             </template>
 
             <template v-else-if="column.key === 'user'">
-              {{ record.username || record.user_id || '—' }}
+              {{ record.username || record.user_id || '系统' }}
             </template>
 
             <template v-else-if="column.key === 'action'">
-              <span :title="record.action">{{ formatAuditAction(record.action) }}</span>
+              <span :title="`${formatAuditAction(record.action)}（${record.action}）`">
+                {{ formatAuditAction(record.action) }}
+              </span>
+            </template>
+
+            <template v-else-if="column.key === 'resource'">
+              <span :title="record.resource">{{ formatAuditResource(record.resource) }}</span>
             </template>
 
             <template v-else-if="column.key === 'result'">
-              <a-tag :color="resultColor(record.result)">{{ record.result || '—' }}</a-tag>
+              <a-tag :color="formatAuditResult(record.result).color">
+                {{ formatAuditResult(record.result).label }}
+              </a-tag>
             </template>
 
             <template v-else-if="column.key === 'detail'">
-              <span :title="record.detail">{{ record.detail || '—' }}</span>
+              <span :title="record.detail">{{ formatAuditDetail(record.detail) }}</span>
             </template>
           </template>
         </a-table>
@@ -86,7 +94,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useColumnResize } from '@/composables/useColumnResize'
 import { message } from 'ant-design-vue'
 import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons-vue'
 import {
@@ -96,18 +105,27 @@ import {
   type AuditVerifyResult,
 } from '@/api/logs'
 import { formatDateTime } from '@/utils/time'
-import { formatAuditAction } from '@/utils/auditActions'
+import {
+  formatAuditAction,
+  formatAuditDetail,
+  formatAuditResource,
+  formatAuditResult,
+} from '@/utils/auditActions'
 
-const columns = [
+const columns = reactive([
   { title: '时间', key: 'occurred_at_ms', width: 170 },
-  { title: '用户', key: 'user', width: 160, ellipsis: true },
-  { title: '动作', key: 'action', width: 170, ellipsis: true },
-  { title: '资源', dataIndex: 'resource', key: 'resource', width: 140, ellipsis: true },
+  { title: '操作人', key: 'user', width: 140, ellipsis: true },
+  { title: '操作', key: 'action', width: 150, ellipsis: true },
+  { title: '对象', key: 'resource', width: 170, ellipsis: true },
   { title: '结果', key: 'result', width: 110 },
-  { title: 'IP', dataIndex: 'ip', key: 'ip', width: 130 },
-  { title: 'seq', dataIndex: 'seq', key: 'seq', width: 80 },
-  { title: '详情', key: 'detail', ellipsis: true },
-]
+  { title: '来源 IP', dataIndex: 'ip', key: 'ip', width: 130 },
+  { title: '序号', dataIndex: 'seq', key: 'seq', width: 80 },
+  { title: '详情说明', key: 'detail', ellipsis: true },
+])
+
+// 表头列可拖动调整宽度；重新打开页面恢复默认列宽。
+const tableWrap = ref<HTMLElement | null>(null)
+useColumnResize(tableWrap, columns)
 
 const logs = ref<AuditLogEntry[]>([])
 const loading = ref(false)
@@ -125,7 +143,9 @@ const filteredLogs = computed(() => {
   if (!keyword) return logs.value
   return logs.value.filter((entry) =>
     entry.action.toLowerCase().includes(keyword)
-    || formatAuditAction(entry.action).toLowerCase().includes(keyword))
+    || formatAuditAction(entry.action).toLowerCase().includes(keyword)
+    || formatAuditResource(entry.resource).toLowerCase().includes(keyword)
+    || formatAuditDetail(entry.detail).toLowerCase().includes(keyword))
 })
 
 // 后端不返回 total：用“已翻页偏移 + 本页条数 + 是否还有下一页”推导分页器。
@@ -141,12 +161,6 @@ const verifyDescription = computed(() => {
 })
 
 const showTotal = (count: number) => `共 ${count} 条`
-
-function resultColor(result: string): string {
-  if (result === 'success' || result === 'sso') return 'green'
-  if (result === 'sso_denied' || result === 'denied' || result === 'failure') return 'red'
-  return 'default'
-}
 
 function isForbidden(err: unknown): boolean {
   return (err as { response?: { status?: number } }).response?.status === 403

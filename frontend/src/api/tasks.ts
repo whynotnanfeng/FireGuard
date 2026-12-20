@@ -90,6 +90,8 @@ export interface SnapshotStatus {
   message?: string
   hls_url?: string
   annotated_hls_url?: string
+  /** 观看通道类型：raw = 前端叠框；annotated = 画面已烧框。 */
+  watch_mode?: 'raw' | 'annotated'
   webrtc_url?: string
   server_time?: number
   cumulative_running_seconds?: number
@@ -201,8 +203,8 @@ export const tasksApi = {
   result: (id: string): Promise<TaskResult> =>
     request.get(`/tasks/${id}/result`),
 
-  getHistoryVideos: (id: string, config?: { signal?: AbortSignal }): Promise<HistorySummary & { segments: VideoSegment[] }> =>
-    request.get(`/tasks/${id}/videos`, config),
+  getHistoryVideos: (id: string, config?: { signal?: AbortSignal; channel?: string }): Promise<HistorySummary & { segments: VideoSegment[] }> =>
+    request.get(`/tasks/${id}/videos`, { params: config?.channel ? { channel: config.channel } : undefined, signal: config?.signal }),
 
   getSnapshot: (id: string): Promise<TaskSnapshot> =>
     request.get(`/tasks/${id}/snapshot`),

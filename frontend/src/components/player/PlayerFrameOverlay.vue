@@ -1,7 +1,12 @@
 <template>
-  <div v-if="isDetectionStale && streamState === 'running'" class="stale-detection-badge">
+  <div
+    v-if="(isDetectionStale && streamState === 'running') || streamState === 'model_loading'"
+    class="stale-detection-badge"
+  >
     <span class="stale-dot"></span>
-    <span class="stale-text">{{ t('player.status.detectionRecovering') }}</span>
+    <span class="stale-text">
+      {{ streamState === 'model_loading' ? t('player.status.detectionInitializing') : t('player.status.detectionRecovering') }}
+    </span>
   </div>
 
   <div v-if="showVideoOverlay" class="video-overlay-inner">

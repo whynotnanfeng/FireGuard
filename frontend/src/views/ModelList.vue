@@ -1,96 +1,98 @@
 <template>
   <div class="model-list-page fade-in">
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <span class="filter-label">模型名称</span>
-        <a-input-search
-          v-model:value="filters.search"
-          placeholder="搜索..."
-          class="filter-item search-input"
-          allow-clear
-          @search="applyFilters"
-          @change="onSearchChange"
-        />
-        
-        <span class="filter-label">格式</span>
-        <a-select 
-          v-model:value="filters.format" 
-          placeholder="全部" 
-          allow-clear 
-          class="filter-item"
-          @change="applyFilters" 
-        >
-          <a-select-option value="onnx">ONNX</a-select-option>
-        </a-select>
-        
-        <span class="filter-label">输入类型</span>
-        <a-select 
-          v-model:value="filters.input_type" 
-          placeholder="全部" 
-          allow-clear 
-          class="filter-item"
-          @change="applyFilters" 
-        >
-          <a-select-option value="rgb">RGB</a-select-option>
-          <a-select-option value="ir">IR</a-select-option>
-          <a-select-option value="rgb,ir">RGB + IR</a-select-option>
-        </a-select>
+    <div class="filter-panel">
+      <div class="filter-row">
+        <div class="filter-fields">
+          <span class="filter-label">模型名称</span>
+          <a-input-search
+            v-model:value="filters.search"
+            placeholder="搜索..."
+            class="filter-item search-input"
+            allow-clear
+            @search="applyFilters"
+            @change="onSearchChange"
+          />
 
-        <a-button class="filter-item reset-btn" @click="resetFilters">
-           <template #icon><ReloadOutlined /></template>
-           重置
-        </a-button>
+          <span class="filter-label">格式</span>
+          <a-select
+            v-model:value="filters.format"
+            placeholder="全部"
+            allow-clear
+            class="filter-item"
+            @change="applyFilters"
+          >
+            <a-select-option value="onnx">ONNX</a-select-option>
+          </a-select>
 
-        <a-button 
-          type="link" 
-          class="expand-toggle"
-          @click="filtersExpanded = !filtersExpanded"
-        >
-          <template #icon>
-            <DownOutlined v-if="!filtersExpanded" />
-            <UpOutlined v-else />
-          </template>
-          {{ filtersExpanded ? '收起' : '更多筛选' }}
+          <span class="filter-label">输入类型</span>
+          <a-select
+            v-model:value="filters.input_type"
+            placeholder="全部"
+            allow-clear
+            class="filter-item"
+            @change="applyFilters"
+          >
+            <a-select-option value="rgb">RGB</a-select-option>
+            <a-select-option value="ir">IR</a-select-option>
+            <a-select-option value="rgb,ir">RGB + IR</a-select-option>
+          </a-select>
+
+          <a-button class="filter-item reset-btn" @click="resetFilters">
+            <template #icon><ReloadOutlined /></template>
+            重置
+          </a-button>
+
+          <a-button
+            type="link"
+            class="expand-toggle"
+            @click="filtersExpanded = !filtersExpanded"
+          >
+            <template #icon>
+              <DownOutlined v-if="!filtersExpanded" />
+              <UpOutlined v-else />
+            </template>
+            {{ filtersExpanded ? '收起' : '更多筛选' }}
+          </a-button>
+        </div>
+
+        <a-button type="primary" @click="showCreate = true">
+          <template #icon><CloudUploadOutlined /></template>
+          上传模型
         </a-button>
       </div>
-      
-      <a-button type="primary" @click="showCreate = true">
-        <template #icon><CloudUploadOutlined /></template>
-        上传模型
-      </a-button>
+
+      <div v-show="filtersExpanded" class="filter-advanced">
+        <span class="filter-label">状态</span>
+        <a-select
+          v-model:value="filters.status"
+          placeholder="全部"
+          allow-clear
+          class="filter-item"
+          @change="applyFilters"
+        >
+          <a-select-option value="completed">可用</a-select-option>
+          <a-select-option value="processing">处理中</a-select-option>
+        </a-select>
+
+        <span class="filter-label">描述</span>
+        <a-input
+          v-model:value="filters.description"
+          placeholder="关键词..."
+          class="filter-item desc-input"
+          allow-clear
+          @change="applyFilters"
+        />
+
+        <span class="filter-label">创建时间</span>
+        <a-range-picker
+          v-model:value="filters.dateRange"
+          class="filter-item date-picker"
+          @change="applyFilters"
+        />
+      </div>
     </div>
 
-    <div v-show="filtersExpanded" class="advanced-filters">
-      <span class="filter-label">状态</span>
-      <a-select 
-        v-model:value="filters.status" 
-        placeholder="全部" 
-        allow-clear 
-        class="filter-item"
-        @change="applyFilters" 
-      >
-        <a-select-option value="completed">可用</a-select-option>
-        <a-select-option value="processing">处理中</a-select-option>
-      </a-select>
-
-      <span class="filter-label">描述</span>
-      <a-input
-        v-model:value="filters.description"
-        placeholder="关键词..."
-        class="filter-item desc-input"
-        allow-clear
-        @change="applyFilters"
-      />
-
-      <span class="filter-label">创建时间</span>
-      <a-range-picker
-        v-model:value="filters.dateRange"
-        class="filter-item date-picker"
-        @change="applyFilters"
-      />
-    </div>
-
-    <div class="table-wrapper">
+    <div class="table-wrapper" ref="tableWrap">
       <a-table 
          :loading="loading" 
          :dataSource="pagedModels" 
@@ -98,7 +100,7 @@
          rowKey="id"
          :pagination="false"
          class="model-table"
-         :scroll="{ x: 860 }"
+         :scroll="{ x: 1080 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
@@ -134,8 +136,8 @@
               <a-button 
                  type="link" 
                  :disabled="record.status !== 'completed'"
-                 @click="openEditLabels(record)"
-              >编辑标签</a-button>
+                 @click="openEditModel(record)"
+              >编辑</a-button>
               <a-popconfirm title="确定删除该模型吗？" @confirm="handleDelete(record.id)">
                    <a-button type="link" danger :disabled="record.status !== 'completed'">删除</a-button>
               </a-popconfirm>
@@ -207,25 +209,70 @@
       </template>
     </a-modal>
 
-    <!-- Label Edit Modal -->
+    <!-- Model Edit Modal -->
     <a-modal 
-      title="编辑标签" 
-      v-model:open="showEditLabels"
-      width="500px"
-      :bodyStyle="{ maxHeight: '550px', overflowY: 'auto' }"
+      title="编辑模型" 
+      v-model:open="showEditModel"
+      width="560px"
+      :bodyStyle="{ maxHeight: '620px', overflowY: 'auto' }"
       destroyOnClose
     >
-      <div v-if="editingModel" style="margin-bottom: 12px">
-        正在修改模型: <strong>{{ editingModel.name }}</strong>
-      </div>
-      <LabelMappingEditor 
-        v-if="editingModel" 
-        :modelValue="editLabelConfig" 
-        @update:modelValue="val => editLabelConfig = val"
-      />
+      <a-form
+        v-if="editingModel"
+        ref="editFormRef"
+        :model="editForm"
+        :rules="editRules"
+        :label-col="{ span: 5 }"
+        :wrapper-col="{ span: 19 }"
+      >
+        <a-form-item label="模型名称" name="name">
+          <a-input v-model:value="editForm.name" placeholder="请输入模型名称" />
+        </a-form-item>
+        <a-form-item label="输入类型" name="input_types">
+          <a-checkbox-group v-model:value="editForm.input_types">
+            <a-checkbox value="rgb">RGB</a-checkbox>
+            <a-checkbox value="ir">IR</a-checkbox>
+          </a-checkbox-group>
+        </a-form-item>
+        <a-form-item label="默认阈值" name="default_threshold">
+          <div class="threshold-row">
+            <a-slider
+              v-model:value="editForm.default_threshold"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              class="threshold-slider"
+            />
+            <a-input-number
+              v-model:value="editForm.default_threshold"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              class="threshold-input"
+            />
+          </div>
+        </a-form-item>
+        <a-form-item label="模型描述">
+          <a-textarea v-model:value="editForm.description" :rows="2" />
+        </a-form-item>
+        <a-form-item label="原始类别">
+          <div class="class-names">
+            <a-tag v-for="(name, idx) in (editingModel.class_names || [])" :key="idx">
+              {{ idx }}: {{ name }}
+            </a-tag>
+            <span v-if="!editingModel.class_names?.length" class="class-empty">未从模型文件解析到类别</span>
+          </div>
+        </a-form-item>
+        <a-form-item
+          label="标签映射"
+          extra="映射后的类别名才是检测结果与融合使用的名字；多个模型映射到同名类别才会合并为同一目标。"
+        >
+          <LabelMappingEditor v-model="editForm.label_config" />
+        </a-form-item>
+      </a-form>
       <template #footer>
-        <a-button @click="showEditLabels = false">取消</a-button>
-        <a-button type="primary" :loading="updatingLabels" @click="saveLabelUpdate">保存修改</a-button>
+        <a-button @click="showEditModel = false">取消</a-button>
+        <a-button type="primary" :loading="updatingModel" @click="saveModelUpdate">保存修改</a-button>
       </template>
     </a-modal>
   </div>
@@ -233,6 +280,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useColumnResize } from '@/composables/useColumnResize'
 import { modelsApi, type DetectionModel } from '@/api/models'
 import { message, Modal } from 'ant-design-vue'
 import { CloudUploadOutlined, ReloadOutlined, DownOutlined, UpOutlined } from '@ant-design/icons-vue'
@@ -250,6 +298,8 @@ const submitting = ref(false)
 const analyzing = ref(false)
 const fileInput = ref<HTMLInputElement>()
 const file = ref<File | null>(null)
+// 上传幂等键：同一文件/表单在响应丢失后重试时复用，服务端据此避免重复创建模型。
+const uploadId = ref('')
 
 const form = reactive({
   name: '',
@@ -258,11 +308,32 @@ const form = reactive({
   label_config: null as Record<string, string> | null
 })
 
-// Edit Labels State
-const showEditLabels = ref(false)
+// Edit Model State
+const showEditModel = ref(false)
 const editingModel = ref<DetectionModel | null>(null)
-const editLabelConfig = ref<Record<string, string> | null>(null)
-const updatingLabels = ref(false)
+const editFormRef = ref()
+const updatingModel = ref(false)
+const editForm = reactive({
+  name: '',
+  input_types: [] as string[],
+  description: '',
+  default_threshold: 0.25,
+  label_config: null as Record<string, string> | null,
+})
+const editRules = {
+  name: [{ required: true, message: '请输入模型名称' }],
+  input_types: [{ required: true, type: 'array', min: 1, message: '请选择至少一种输入类型' }],
+  default_threshold: [
+    {
+      validator: (_rule: unknown, value: number) => {
+        if (value === undefined || value === null || Number.isNaN(value) || value < 0 || value > 1) {
+          return Promise.reject(new Error('阈值必须在 0 到 1 之间'))
+        }
+        return Promise.resolve()
+      },
+    },
+  ],
+}
 
 // Filters
 const filters = reactive({
@@ -362,9 +433,21 @@ function resetForm() {
   form.input_types = ['rgb']
   form.label_config = null
   file.value = null
+  uploadId.value = ''
   if (fileInput.value) {
     fileInput.value.value = ''
   }
+}
+
+function newUploadId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
 }
 
 watch(showCreate, (val) => {
@@ -373,7 +456,7 @@ watch(showCreate, (val) => {
   }
 })
 
-const columns = [
+const columns = reactive([
   { title: '模型名称', dataIndex: 'name', key: 'name', width: 200, ellipsis: true },
   { title: '格式', key: 'format', width: 100 },
   { title: '支持输入类型', key: 'input_types', width: 150 },
@@ -381,7 +464,11 @@ const columns = [
   { title: '状态', key: 'status', width: 100 },
   { title: '创建时间', key: 'created_at', width: 180 },
   { title: '操作', key: 'action', width: 200, fixed: 'right' }
-]
+])
+
+// 表头列可拖动调整宽度；重新打开页面恢复默认列宽。
+const tableWrap = ref<HTMLElement | null>(null)
+useColumnResize(tableWrap, columns)
 
 async function loadData() {
   loading.value = true
@@ -426,11 +513,12 @@ async function onFileChange(e: Event) {
    if (target.files && target.files.length > 0) {
       const selectedFile = target.files[0]
       file.value = selectedFile
+      uploadId.value = newUploadId()
 
       // Auto analyze
       const fd = new FormData()
       fd.append('file', selectedFile)
-      
+
       analyzing.value = true
       try {
         const res = await modelsApi.analyze(fd)
@@ -453,66 +541,96 @@ async function submit() {
   } catch (err) {
     return
   }
-  
+
   if (!file.value) {
      message.warning('请选择模型文件')
      return
   }
 
-  const fd = new FormData()
-  fd.append('name', form.name)
-  fd.append('input_types', JSON.stringify(form.input_types))
-  fd.append('description', form.description)
-  if (form.label_config) {
-    fd.append('label_config', JSON.stringify(form.label_config))
+  if (!uploadId.value) uploadId.value = newUploadId()
+  const selected = file.value
+  const buildFormData = () => {
+    const fd = new FormData()
+    fd.append('name', form.name)
+    fd.append('input_types', JSON.stringify(form.input_types))
+    fd.append('description', form.description)
+    if (form.label_config) {
+      fd.append('label_config', JSON.stringify(form.label_config))
+    }
+    fd.append('upload_id', uploadId.value)
+    fd.append('file', selected)
+    return fd
   }
-  fd.append('file', file.value)
 
   submitting.value = true
   try {
-     await modelsApi.create(fd)
-     message.success('上传成功')
-     showCreate.value = false
-     // reset is now handled by watcher
-     loadData()
-  } catch(e) {} finally {
+     let created = false
+     try {
+       await modelsApi.create(buildFormData())
+       created = true
+     } catch (firstErr: any) {
+       // 浏览器/代理偶发在服务端已处理成功后收不到响应（表现为 Network Error）。
+       // 用同一个 upload_id 自动重试一次：若服务端已保存，会幂等返回既有模型。
+       if (!firstErr?.response) {
+         await new Promise((resolve) => setTimeout(resolve, 700))
+         try {
+           await modelsApi.create(buildFormData())
+           created = true
+         } catch (retryErr: any) {
+           if (!retryErr?.response) {
+             message.error('上传连接中断：后台可能正忙或连接被重置。请点击「开始上传」重试（相同内容不会重复创建模型）')
+           } else {
+             message.error(retryErr.response?.data?.detail || '上传失败')
+           }
+         }
+       } else {
+         message.error(firstErr.response?.data?.detail || '上传失败')
+       }
+     }
+     if (created) {
+       message.success('上传成功')
+       showCreate.value = false
+       // reset is now handled by watcher
+       loadData()
+     }
+  } finally {
      submitting.value = false
   }
 }
 
-function openEditLabels(model: DetectionModel) {
+function openEditModel(model: DetectionModel) {
   editingModel.value = model
-  editLabelConfig.value = model.label_config ? JSON.parse(JSON.stringify(model.label_config)) : null
-  showEditLabels.value = true
+  editForm.name = model.name
+  editForm.input_types = [...(model.input_types || ['rgb'])]
+  editForm.description = model.description || ''
+  editForm.default_threshold = model.default_threshold ?? 0.25
+  editForm.label_config = model.label_config ? JSON.parse(JSON.stringify(model.label_config)) : null
+  showEditModel.value = true
 }
 
-async function saveLabelUpdate() {
-  if (!editingModel.value) return
-  updatingLabels.value = true
-  
-  const payload = {
-    label_config: editLabelConfig.value || {}
-  }
-  
+async function saveModelUpdate() {
+  if (!editingModel.value || !editFormRef.value) return
   try {
-    const updatedModel = await modelsApi.update(editingModel.value.id, payload)
-
-    // Validation: Did the server actually save it?
-    const sentCount = Object.keys(payload.label_config).length
-    const receivedCount = Object.keys(updatedModel.label_config || {}).length
-
-    if (sentCount > 0 && receivedCount === 0) {
-      message.error('服务器响应成功但数据未持久化，请检查后端服务是否需要重启')
-      return 
-    }
-
-    message.success('标签映射更新成功')
-    showEditLabels.value = false
+    await editFormRef.value.validate()
+  } catch {
+    return
+  }
+  updatingModel.value = true
+  try {
+    await modelsApi.update(editingModel.value.id, {
+      name: editForm.name.trim(),
+      description: editForm.description,
+      input_types: [...editForm.input_types],
+      default_threshold: editForm.default_threshold,
+      label_config: editForm.label_config || {},
+    })
+    message.success('模型信息更新成功')
+    showEditModel.value = false
     loadData()
-  } catch(e) {
-    console.error("SAVE FAILED:", e)
+  } catch (e) {
+    console.error('SAVE MODEL FAILED:', e)
   } finally {
-    updatingLabels.value = false
+    updatingModel.value = false
   }
 }
 </script>
@@ -524,40 +642,42 @@ async function saveLabelUpdate() {
   gap: 16px;
   height: calc(100vh - 120px);
 }
-.toolbar {
+.filter-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.filter-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  row-gap: 12px;
-  background: var(--bg-card);
+  gap: 12px;
   padding: 12px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  row-gap: 10px;
 }
-.toolbar-left {
+.filter-fields {
   display: flex;
-  gap: 16px;
+  gap: 10px 14px;
   align-items: center;
   flex: 1;
+  min-width: 0;
   flex-wrap: wrap;
-  row-gap: 12px;
+  row-gap: 10px;
 }
 .filter-label {
-  font-size: 14px;
-  color: var(--text-primary);
+  font-size: 13px;
+  color: var(--text-secondary);
   white-space: nowrap;
   font-weight: 500;
 }
 .filter-item {
-  min-width: 120px;
+  min-width: 116px;
 }
 .search-input {
-  width: 200px;
-}
-.reset-btn {
+  width: 190px;
 }
 .expand-toggle {
   padding: 0 4px;
@@ -567,22 +687,20 @@ async function saveLabelUpdate() {
 .expand-toggle:hover {
   color: var(--primary-blue);
 }
-.advanced-filters {
+.filter-advanced {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 10px 14px;
   align-items: center;
-  padding: 12px 16px;
-  background: var(--bg-card);
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  flex-shrink: 0;
+  padding: 10px 16px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px dashed var(--border-color);
 }
 .desc-input {
-  width: 180px;
+  width: 190px;
 }
 .date-picker {
-  width: 260px;
+  width: 250px;
 }
 .table-wrapper {
   display: flex;
@@ -640,5 +758,26 @@ async function saveLabelUpdate() {
     margin-top: 8px;
     color: var(--success-green);
     font-weight: bold;
+}
+.threshold-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.threshold-slider {
+  flex: 1;
+  margin: 4px 0;
+}
+.threshold-input {
+  width: 90px;
+}
+.class-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.class-empty {
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 </style>

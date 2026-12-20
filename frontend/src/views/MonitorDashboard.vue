@@ -9,12 +9,32 @@
         <svg viewBox="0 0 24 24" fill="currentColor">
             <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>
         </svg>
-        全屏
+        {{ isFullscreen ? '退出全屏' : '全屏' }}
       </button>
     </div>
 
-    <div class="video-grid" :class="{ fullscreen: isFullscreen }" id="videoGrid">
-      <div class="video-cell" v-for="task in runningTasks" :key="task.id">
+    <div
+      class="video-grid"
+      :class="{ fullscreen: isFullscreen }"
+      :style="fullscreenGridStyle"
+      id="videoGrid"
+    >
+      <!-- 看板级全屏：右上角热区悬停才显示"退出全屏"按钮，平时隐藏不挡画面 -->
+      <div v-if="isFullscreen" class="fs-hotspot grid-hotspot" title="退出全屏" @click="toggleFullscreen">
+        <button class="fs-float-btn" type="button" aria-label="退出全屏">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>
+          </svg>
+          退出全屏
+        </button>
+      </div>
+
+      <div
+        class="video-cell"
+        v-for="task in runningTasks"
+        :key="task.id"
+        :class="{ 'single-fullscreen': fullscreenTaskId === task.id }"
+      >
         <div class="video-cell-media" ref="mediaContainers" :data-task-id="task.id">
           <!-- 核心缩放适配层：使用等比例 transform scale 完美还原大型播放器的内部比例 -->
           <div class="video-scale-wrapper">
@@ -30,6 +50,25 @@
           </div>
           
           <span class="live-badge"><span class="dot"></span>LIVE</span>
+
+          <!-- 单屏全屏按钮：左上角/右上角热区悬停显示；单屏全屏时仅右上角热区显示"缩小" -->
+          <div class="fs-hotspot cell-hotspot">
+            <button
+              class="fs-float-btn cell-fs-btn"
+              type="button"
+              :aria-label="fullscreenTaskId === task.id ? '缩小' : '全屏'"
+              @click.stop="toggleCellFullscreen(task.id)"
+            >
+              <svg v-if="fullscreenTaskId === task.id" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>
+              </svg>
+              <svg v-else viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>
+              </svg>
+              {{ fullscreenTaskId === task.id ? '缩小' : '全屏' }}
+            </button>
+          </div>
+
           <div class="video-cell-overlay">
             <span class="video-cell-task-name">{{ task.name }}</span>
             <span class="video-cell-duration">{{ formatDuration(streamTimes[task.id] ?? task.cumulative_running_seconds) }}</span>
@@ -55,15 +94,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, nextTick } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type CSSProperties } from 'vue'
 import { tasksApi, type Task } from '@/api/tasks'
 import VideoPlayer from '@/components/VideoPlayer.vue'
 
 const runningTasks = ref<Task[]>([])
+/** 看板整体全屏（网格铺满视口）。 */
 const isFullscreen = ref(false)
+/** 单个小屏全屏（只把某一路画面放大到整个视口）。 */
+const fullscreenTaskId = ref<string | null>(null)
 let pollTimer: any = null
 const mediaContainers = ref<HTMLElement[]>([])
-const scaleMap = ref<Record<string, string>>({})
+const scaleMap = ref<Record<string, number>>({})
 const streamTimes = ref<Record<string, number>>({})
 let resizeObserver: ResizeObserver | null = null
 
@@ -77,10 +119,33 @@ const wsStreamUrl = computed(() => {
 const NATIVE_WIDTH = 1024
 const NATIVE_HEIGHT = 640
 
+/**
+ * 仅看板级全屏时启用自动排版：1 路 = 1 列；2~4 路 = 2 列；5~9 路 = 3 列；
+ * 10 路及以上 = 4 列（MAX_STREAM_TASKS 最大 16，即 4×4），并按 rows = ceil(count / cols)
+ * 等分视口高度，保证所有画面都在屏幕内。
+ *
+ * 普通页面保持默认的 4 列小屏网格（由 CSS `.video-grid` 决定），不因任务数量变少而把
+ * 单个小屏放大铺满整页；需要大画面时由用户主动点右上角“全屏”或单屏全屏。
+ */
+const fullscreenGridStyle = computed<CSSProperties>(() => {
+  if (!isFullscreen.value) return {}
+  const count = Math.max(1, runningTasks.value.length)
+  const cols = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : 4
+  const rows = Math.ceil(count / cols)
+  return {
+    gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+    gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+  }
+})
+
 async function fetchRunningTasks() {
   try {
     const res = await tasksApi.list({ limit: 100, status: 'running', task_type: 'stream' })
     runningTasks.value = res.items
+    // 正在单屏全屏的任务停止后自动退出全屏，避免停在一张不再更新的画面上。
+    if (fullscreenTaskId.value && !res.items.some((task) => task.id === fullscreenTaskId.value)) {
+      fullscreenTaskId.value = null
+    }
     nextTick(() => {
       updateObservers()
     })
@@ -99,10 +164,11 @@ function updateObservers() {
       const target = entry.target as HTMLElement
       const taskId = target.getAttribute('data-task-id')
       if (taskId) {
-        // 计算实际容器宽度与基准宽度的比例，进行 transform 缩放
-        const { width } = entry.contentRect
-        const scale = width / NATIVE_WIDTH
-        scaleMap.value[taskId] = `scale(${scale})`
+        // 同时按宽高取较小比例：全屏后小屏可能是宽屏比例（如 16:9 视口中的 2×2），
+        // 只按宽度缩放会把画面高度放大到超出容器，导致看板整体溢出屏幕。
+        const { width, height } = entry.contentRect
+        const scale = Math.min(width / NATIVE_WIDTH, height / NATIVE_HEIGHT)
+        scaleMap.value[taskId] = Math.max(scale, 0.01)
       }
     }
   })
@@ -114,12 +180,15 @@ function updateObservers() {
   }
 }
 
-function getScaleStyle(taskId: string) {
-  const scale = scaleMap.value[taskId] || 'scale(1)'
+function getScaleStyle(taskId: string): CSSProperties {
+  const scale = scaleMap.value[taskId] ?? 1
   return {
-    transform: scale,
+    position: 'absolute',
+    left: '50%',
+    top: '50%',
     width: `${NATIVE_WIDTH}px`,
-    height: `${NATIVE_HEIGHT}px`
+    height: `${NATIVE_HEIGHT}px`,
+    transform: `translate(-50%, -50%) scale(${scale})`,
   }
 }
 
@@ -132,14 +201,38 @@ function formatDuration(seconds: number) {
 }
 
 function toggleFullscreen() {
+  fullscreenTaskId.value = null
   isFullscreen.value = !isFullscreen.value
 }
 
+function toggleCellFullscreen(taskId: string) {
+  if (fullscreenTaskId.value === taskId) {
+    fullscreenTaskId.value = null
+  } else {
+    // 单屏全屏时先退出看板级全屏，避免两层 fixed 叠在一起。
+    isFullscreen.value = false
+    fullscreenTaskId.value = taskId
+  }
+  // 全屏切换后容器尺寸变化，ResizeObserver 会自动重算缩放；这里再补一次兜底。
+  nextTick(() => {
+    setTimeout(updateObservers, 60)
+  })
+}
+
 function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && isFullscreen.value) {
+  if (e.key !== 'Escape') return
+  if (fullscreenTaskId.value) {
+    fullscreenTaskId.value = null
+  } else if (isFullscreen.value) {
     isFullscreen.value = false
   }
 }
+
+watch([fullscreenTaskId, isFullscreen], () => {
+  nextTick(() => {
+    setTimeout(updateObservers, 60)
+  })
+})
 
 onMounted(() => {
   fetchRunningTasks()
@@ -271,16 +364,12 @@ onUnmounted(() => {
 /* 核心缩放容器 */
 .video-scale-wrapper {
     position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
+    inset: 0;
     overflow: hidden;
 }
 
 .video-scale-inner {
-    transform-origin: 0 0;
-    /* transition: transform 0.1s ease-out; */
+    transform-origin: center center;
 }
 
 .dashboard-video-player {
@@ -391,36 +480,138 @@ onUnmounted(() => {
     flex-shrink: 0;
 }
 
-/* Fullscreen mode */
+/* Fullscreen mode：网格等分视口，单元格铺满但不溢出屏幕 */
 .video-grid.fullscreen {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    box-sizing: border-box;
     z-index: 9999;
     background: #0a0a0a;
-    padding: 16px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0;
-    overflow-y: auto;
-    align-content: flex-start;
+    padding: 12px;
+    display: grid;
+    gap: 8px;
+    overflow: hidden;
 }
 
 .video-grid.fullscreen .video-cell {
-    width: 25%;
+    width: auto;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    box-sizing: border-box;
     border: 1px solid rgba(40, 40, 40, 0.8);
-    border-radius: 0;
+    border-radius: 6px;
     box-shadow: none;
+    overflow: hidden;
 }
 
 .video-grid.fullscreen .video-cell-media {
-    aspect-ratio: 16 / 10;
-    height: auto;
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
 }
 
 .video-grid.fullscreen .video-cell:hover {
     border-color: rgba(74, 144, 217, 0.5);
+}
+
+/* 全屏悬浮按钮：右上角热区，悬停才出现，平时完全透明不遮挡画面 */
+.fs-hotspot {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 40;
+    padding: 8px;
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-start;
+}
+
+.grid-hotspot {
+    position: fixed;
+    top: 8px;
+    right: 8px;
+    z-index: 10001;
+    width: 132px;
+    height: 56px;
+}
+
+.fs-float-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(15, 23, 42, 0.72);
+    color: #fff;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, background 0.18s ease;
+    font-family: var(--font-body);
+}
+
+.fs-float-btn:hover {
+    background: rgba(74, 144, 217, 0.9);
+    border-color: rgba(74, 144, 217, 0.9);
+}
+
+/* 看板级全屏按钮：悬停右上角热区显示 */
+.grid-hotspot:hover .fs-float-btn,
+.grid-hotspot:focus-within .fs-float-btn {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* 小屏全屏按钮：平时隐藏，鼠标移入该小屏才显示 */
+.video-cell:hover .cell-fs-btn {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* 单屏全屏状态下：整屏悬停不显示，只有移到右上角热区才显示"缩小" */
+.video-cell.single-fullscreen .cell-fs-btn {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.video-cell.single-fullscreen .cell-hotspot:hover .cell-fs-btn,
+.video-cell.single-fullscreen .cell-hotspot:focus-within .cell-fs-btn {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* 单屏全屏：该小屏铺满视口，位于最上层 */
+.video-cell.single-fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    box-sizing: border-box;
+    z-index: 10000;
+    border: none;
+    border-radius: 0;
+    background: #000;
+    box-shadow: none;
+}
+
+.video-cell.single-fullscreen .video-cell-media {
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+    border-radius: 0;
+}
+
+.video-cell.single-fullscreen .cell-hotspot {
+    padding: 14px;
+    width: 140px;
+    height: 64px;
 }
 </style>

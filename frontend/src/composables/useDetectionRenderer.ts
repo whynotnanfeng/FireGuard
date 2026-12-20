@@ -155,6 +155,10 @@ export interface DetectionRendererOptions {
   getDetectionFrameSize: () => { width: number; height: number } | null
   /** 是否需要前端叠框：仅实时原始流需要，历史/证据流已烧框。 */
   isOverlayEnabled: () => boolean
+  /** 叠框时间容差（毫秒）；低延迟观看因分片时间映射略宽，缺省 150。 */
+  getOverlayToleranceMs?: () => number
+  /** 无匹配帧时旧框的最长保留时间（毫秒）；缺省 400。 */
+  getOverlayHoldMs?: () => number
   onEmitAbsoluteTime: (time: number) => void
   onEvaluateStale: (lastDetectionMessageTime: number) => void
 }
@@ -212,14 +216,6 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
   let overlayHasContent = false
   // 同一批检测框在多个视频帧上重复绘制没有意义（检测 15fps / 视频 10fps / rAF 60fps）。
   let lastOverlayKey = ''
-  /**
-   * 原始流播放位置与检测媒体时间的常量偏移（毫秒）。
-   *
-   * 原始 HLS 由独立 FFmpeg 录制，`video.currentTime` 从录制起点计时；
-   * 检测 `media_pts_ms` 从采集会话起点计时。两者同一 PTS 速率、只差一个常量，
-   * 因此用媒体时间匹配并在线估计该偏移，避免墙钟/HLS 延迟导致框逐渐漂移。
-   */
-  let overlayMediaOffsetMs: number | null = null
 
   function clearOverlay() {
     lastOverlayKey = ''
@@ -311,41 +307,18 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
   }
 
   /**
-   * 按媒体时钟把框贴到画面上。
+   * 按绝对时间把框贴到画面上（仅在观看原始流时启用）。
    *
    * - 只画与当前播放位置绝对时间差在容差内的帧，避免框滞后/超前；
    * - 容差内没有匹配帧时保留上一帧（覆盖检测抖动/net jitter），
    *   超过 1.5s 没有任何检测更新则清空，防止长期错位；
    * - 暂停时画面冻结，不重绘（上一帧的框随画面一起定格）。
+   *
+   * 早期版本用 `media_pts_ms` + "用最新检测锚定偏移"来匹配：视频比直播边缘落后一个
+   * HLS 延迟，这个偏移把延迟一起吞进去，之后匹配到的永远是最新那批检测，框恒定超前
+   * 画面一个延迟，而且随缓冲波动漂移。现在统一走绝对时间（分片 PDT + 会话锚点）。
    */
-  /** 用 `media_pts_ms` 匹配：首次用最新检测锚定偏移，之后按残差缓慢跟随。 */
-  function pickOverlayRecordByMedia(
-    buffer: DetectionBufferEntry[],
-    videoMediaMs: number,
-  ): DetectionBufferEntry | null {
-    const candidates = buffer.filter((entry) => Number.isFinite(entry.media_pts_ms))
-    if (candidates.length === 0) return null
-    if (overlayMediaOffsetMs === null) {
-      const latest = candidates[candidates.length - 1]
-      overlayMediaOffsetMs = videoMediaMs - (latest.media_pts_ms as number)
-    }
-    let best: DetectionBufferEntry | null = null
-    let bestDiff = Infinity
-    for (const entry of candidates) {
-      const diff = Math.abs(
-        videoMediaMs - overlayMediaOffsetMs - (entry.media_pts_ms as number),
-      )
-      if (diff <= DETECTION_OVERLAY_TOLERANCE_MS && diff < bestDiff) {
-        bestDiff = diff
-        best = entry
-      }
-    }
-    if (best && best.media_pts_ms != null) {
-      const residual = videoMediaMs - best.media_pts_ms - overlayMediaOffsetMs
-      overlayMediaOffsetMs += residual * 0.05
-    }
-    return best
-  }
+  let lastOverlayMatchAt = 0
 
   function updateOverlay(videoAbsTime: number, isPaused: boolean) {
     if (!options.isOverlayEnabled()) {
@@ -355,21 +328,15 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
     if (isPaused && !options.isUserSeeking.value) return
 
     const video = options.getVideo()
-    const hasMediaClock = options.detectionBuffer.value.some((entry) =>
-      Number.isFinite(entry.media_pts_ms),
+    const toleranceMs = options.getOverlayToleranceMs?.() ?? DETECTION_OVERLAY_TOLERANCE_MS
+    const holdMs = options.getOverlayHoldMs?.() ?? 400
+    const record = pickOverlayRecord(
+      options.detectionBuffer.value,
+      videoAbsTime,
+      toleranceMs,
     )
-    // 优先用媒体时间（同一 PTS 时间基）；缺失时才回退到墙钟绝对时间。
-    const record = hasMediaClock && video
-      ? pickOverlayRecordByMedia(
-        options.detectionBuffer.value,
-        video.currentTime * 1000,
-      )
-      : pickOverlayRecord(
-        options.detectionBuffer.value,
-        videoAbsTime,
-        DETECTION_OVERLAY_TOLERANCE_MS,
-      )
     if (record) {
+      lastOverlayMatchAt = Date.now()
       if (record.boxes.length > 0) {
         const key = String(record.timestamp_ms ?? record.timestamp)
         if (key === lastOverlayKey && overlayHasContent) return
@@ -385,13 +352,17 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
       return
     }
 
-    if (overlayHasContent && Date.now() - options.getLastDetectionMessageTime() > DETECTION_OVERLAY_STALE_MS) {
+    // 容差内没有匹配帧：检测已经推进到"无目标"或数据断流。
+    // 最多保留 400ms（覆盖一两帧推送抖动），避免旧框在目标消失后继续挂着。
+    if (overlayHasContent && (
+      Date.now() - lastOverlayMatchAt > holdMs
+      || Date.now() - options.getLastDetectionMessageTime() > DETECTION_OVERLAY_STALE_MS
+    )) {
       clearOverlay()
     }
   }
 
   function resetOverlay() {
-    overlayMediaOffsetMs = null
     clearOverlay()
   }
 
@@ -446,11 +417,9 @@ export function useDetectionRenderer(options: DetectionRendererOptions) {
     const currentVideoAbsTime = options.getVideoAbsTime()
     const calibratedVideoTime = currentVideoAbsTime - timeCalibrationMs
 
-    // 历史模式下引入 -2500ms 的反向时间对齐补偿，校正 AI 推理、网络传输及分片打包带来的物理时滞。
-    // 实时模式下不补偿：HLS 本身已有 5-6 秒延迟，再补偿会让 effectiveTime 过度滞后于检测记录时间戳，
-    // 使 pendingRecords 中的记录因 recordTime > effectiveCalibratedTime 而永远无法释放。
-    const compensationMs = options.playMode.value === 'history' ? -2500 : 0
-    const effectiveCalibratedTime = currentVideoAbsTime + compensationMs
+    // 不再做历史模式的 -2500ms 固定补偿：VOD 快照现在保留 EXT-X-PROGRAM-DATE-TIME，
+    // 播放位置能直接还原成绝对时间；再叠一个魔法常数只会让右侧事件面板整体偏移。
+    const effectiveCalibratedTime = currentVideoAbsTime
 
     if (Math.abs(effectiveCalibratedTime - lastEmittedAbsoluteTime) >= 100) {
       options.onEmitAbsoluteTime(effectiveCalibratedTime)

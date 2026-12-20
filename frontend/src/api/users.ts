@@ -10,7 +10,7 @@ export type Role =
   | 'viewer'
 
 export const ROLE_OPTIONS: Array<{ value: Role; label: string }> = [
-  { value: 'system_admin', label: '系统管理员' },
+  { value: 'system_admin', label: '超级管理员（系统管理员）' },
   { value: 'security_admin', label: '安全管理员' },
   { value: 'audit_admin', label: '审计管理员' },
   { value: 'org_admin', label: '组织管理员' },
@@ -22,7 +22,8 @@ export interface User {
   id: string
   username: string
   org_id: string | null
-  roles: Role[]
+  /** 角色代码（内置或自定义角色）。 */
+  roles: string[]
   created_at: string | null
 }
 
@@ -33,13 +34,13 @@ export interface UserListRes {
 
 export interface AccessInput {
   org_id: string | null
-  roles: Role[]
+  roles: string[]
 }
 
 export interface AccessRes {
   id: string
   org_id: string | null
-  roles: Role[]
+  roles: string[]
 }
 
 export const usersApi = {

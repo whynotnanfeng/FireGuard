@@ -93,6 +93,7 @@ import { useHlsSource } from '@/composables/useHlsSource'
 import { useHistoryLoader } from '@/composables/useHistoryLoader'
 import { useVideoElementEvents } from '@/composables/useVideoElementEvents'
 import { usePlayerBootstrap } from '@/composables/usePlayerBootstrap'
+import { useLowLatencyPlayer, type LowLatencyPlayer } from '@/composables/useLowLatencyPlayer'
 import PlayerStatusOverlay from '@/components/player/PlayerStatusOverlay.vue'
 import PlayerFrameOverlay from '@/components/player/PlayerFrameOverlay.vue'
 import PlayerControls from '@/components/player/PlayerControls.vue'
@@ -129,16 +130,24 @@ const lastConfirmedPlayingTime = ref(0)
 
 const taskStore = useTaskStore()
 const poller = usePlayerPoller()
-// 双光任务的 IR/RGB 未必同轴配准，框统一使用 RGB 坐标；这类任务实时观看走
-// 服务端烧框流，避免把 RGB 框叠到未配准的 IR 画面上。单光任务仍走原始流 +
-// 前端叠框（画质/延迟更好，坐标换算已用 4:3 源 + 1280x720 检测帧验证对齐）。
-const currentTaskForWatch = computed(() => taskStore.tasks.find((task) => task.id === props.taskId))
-const dualLightWatch = computed(() => currentTaskForWatch.value?.input_types?.includes('ir') ?? false)
+// 观看通道类型由后端决定：默认烧框流（画面与框同源同帧，不需要前端对齐时间）；
+// 只有后端显式开启原始录制并声明 watch_mode=raw 时，前端才叠框。
+const serverWatchMode = ref<'raw' | 'annotated'>('annotated')
 
 let isActive = true
 let lastDetectionMessageTime = Date.now()
 
 let isSwitchingStream = false
+
+/**
+ * 低延迟实时观看状态：`idle` = 未使用；`connecting`/`playing` = 使用 WS-fMP4(MSE) 通道；
+ * `fallback` = 已回退 HLS 直播窗口（记录原因，下一次进入实时会重新尝试）。
+ */
+const llState = ref<'idle' | 'connecting' | 'playing' | 'fallback'>('idle')
+const llChannel = ref<'rgb' | 'ir'>('rgb')
+const llActive = computed(() =>
+  playMode.value === 'live' && (llState.value === 'connecting' || llState.value === 'playing'))
+let ll: LowLatencyPlayer | null = null
 
 const eventsPollingEnabled = ref(false)
 
@@ -150,8 +159,6 @@ const {
   totalDuration,
   currentGlobalTime,
   isUserSeeking,
-  pendingSeekSeconds,
-  lastSeekTarget,
   timelineMax,
   sliderValue,
   displayCurrentTimeStr,
@@ -160,6 +167,9 @@ const {
   stopRunningSecondsCounter,
   isRunningSeconds,
   freezeRecordingClock,
+  setSeekTarget,
+  setCurrentTime,
+  seekTarget,
 } = usePlaybackTimeline({
   poller,
   getVideo: () => videoPlayerRef.value,
@@ -189,8 +199,10 @@ const mediaClock = useMediaClock({
   getSessionStartTime: () => sessionStartTime.value,
   getFirstSessionStartTime: () => firstSessionStartTime.value,
   getSessionMap: () => sessionMap.value,
+  getLiveTransport: () => (llActive.value ? 'll' : 'hls'),
+  getLowLatencyAbsTime: () => ll?.getDisplayedAbsMs() ?? 0,
 })
-const { offsetToAbsTime, getVideoAbsTime, cachedBufferDelay, lastAbsTimeSource, reset: resetMediaClock } = mediaClock
+const { offsetToAbsTime, absToOffsetTime, getVideoAbsTime, cachedBufferDelay, lastAbsTimeSource, reset: resetMediaClock } = mediaClock
 
 // ── 播放控件 / 通道 ──
 const { seekToLiveAndPlay, startLiveDriftCorrection, stopLiveDriftCorrection } = useLiveDrift({
@@ -218,11 +230,12 @@ const {
   stopEventsPolling,
 } = useDetectionFeed(() => props.taskId)
 
-// 历史录像信息：时长、会话映射与首帧绝对时间。
+// 历史录像信息：时长、会话映射与首帧绝对时间（按当前通道汇总）。
 const { loadHistory } = useHistoryLoader({
   getTaskId: () => props.taskId,
+  getChannel: () => historyChannelName(),
   playMode,
-  totalDuration,
+  frozenDuration,
   firstSessionStartTime,
   sessionStartTime,
   sessionMap,
@@ -274,8 +287,12 @@ const renderer = useDetectionRenderer({
     ?? (currentTask.value?.resolution_width && currentTask.value?.resolution_height
       ? { width: currentTask.value.resolution_width, height: currentTask.value.resolution_height }
       : null),
-  // 只有实时 + 原始流需要前端叠框；历史回放播的是烧框证据流。
-  isOverlayEnabled: () => playMode.value === 'live' && hlsSource.watchMode.value === 'raw',
+  // 实时：低延迟通道（干净帧）或 HLS 原始流都需要前端叠框；历史回放播的是烧框证据流。
+  isOverlayEnabled: () => playMode.value === 'live'
+    && (llActive.value || hlsSource.watchMode.value === 'raw'),
+  // 低延迟通道的画面时间由分片 meta 映射得到，容差放宽到 320ms、旧框保留 800ms。
+  getOverlayToleranceMs: () => (llActive.value ? 320 : 150),
+  getOverlayHoldMs: () => (llActive.value ? 800 : 400),
   onEmitAbsoluteTime: (time) => emit('playback-absolute-time', time),
   onEvaluateStale: evaluateDetectionStale,
 })
@@ -288,16 +305,52 @@ const { currentChannel, currentTask, isDualStream, toggleChannel, liveStreamUrl,
   resetCalibration: renderer.resetCalibration,
   clearLastValidRecord: () => { lastValidRecord.value = null },
   getPlayMode: () => playMode.value,
-  // 单光走原始流 + 前端叠框；双光走服务端烧框，规避 IR 未配准导致的框偏移。
-  isRawWatch: () => !dualLightWatch.value,
-  reloadSource: (time) => { void hlsSource.initHls(time) },
+  // 只有后端声明 raw 时才走原始流 + 前端叠框；默认烧框流。
+  isRawWatch: () => serverWatchMode.value === 'raw',
+  // 实时换通道：追直播边缘，不能沿用另一条流的播放位置。
+  seekToLive: () => { seekToLiveAndPlay() },
+  // 历史换通道：先记下新通道按绝对时间换算出的偏移，再重建 VOD 源。
+  reloadSource: (absMs) => { void reloadChannelHistory(absMs) },
+  // 换通道前用旧通道的 session_map 把播放位置换成绝对时间。
+  getCurrentAbsTime: () => offsetToAbsTime(videoPlayerRef.value?.currentTime ?? 0),
   onChannelSwap: (channel, time) => {
-    // 换通道后旧框属于上一条流，先清掉，等新流的检测批次到达再画。
-    renderer.resetOverlay()
-    detectionFrameSize.value = null
+    resetChannelAnchors()
     sendDebugLog('CHANNEL_SWAP', { channel, time })
   },
+  // 低延迟直播模式下切换通道：停旧通道 MSE/WS 并按新通道重启，不依赖 hls 实例。
+  isLowLatency: () => llActive.value,
+  restartLowLatency: (channel) => {
+    void startLivePlayback(true, channel)
+  },
 })
+
+/** 当前通道的播放列表名：历史汇总与 VOD 快照都按它取，两条通道时长/会话映射不同。 */
+function historyChannelName(): string {
+  return currentChannel.value === 'ir' ? 'ir_annotated' : 'annotated'
+}
+
+/** 换通道必须清掉上一条流的时间锚点与检测数据，否则框与进度条都会串通道。 */
+function resetChannelAnchors() {
+  firstSessionStartTime.value = null
+  sessionStartTime.value = 0
+  sessionMap.value = []
+  detectionBuffer.value = []
+  lastValidRecord.value = null
+  detectionFrameSize.value = null
+  setSeekTarget(null)
+  renderer.resetOverlay()
+  resetMediaClock()
+}
+
+async function reloadChannelHistory(absMs: number) {
+  resetChannelAnchors()
+  await loadHistory()
+  // 两条通道的播放列表起点不同：用新通道的 session_map 把绝对时间换成偏移。
+  const targetSeconds = absToOffsetTime(absMs)
+  // 先锁住滑块显示目标，避免换源期间进度点停在旧通道的数值上再突然跳。
+  setSeekTarget(targetSeconds > 0 ? targetSeconds : null)
+  await hlsSource.initHls(targetSeconds)
+}
 
 // HLS 播放源：创建、换源、销毁与错误恢复。
 const hlsSource = useHlsSource({
@@ -310,7 +363,6 @@ const hlsSource = useHlsSource({
   currentTask,
   frozenDuration,
   totalDuration,
-  pendingSeekSeconds,
   lastValidRecord,
   userPaused,
   isVideoPaused,
@@ -333,6 +385,11 @@ const hlsSource = useHlsSource({
   resetCalibration: renderer.resetCalibration,
   resetFirstFrame: renderer.resetFirstFrame,
   resetOverlay: renderer.resetOverlay,
+  // 定位重试结束（成功或放弃）后才放开进度条锁定；先同步到视频实际落点，避免闪回旧位置。
+  onSeekSettled: (actualSeconds?: number) => {
+    if (actualSeconds !== undefined) setCurrentTime(actualSeconds)
+    setSeekTarget(null)
+  },
   sendDebugLog,
 })
 
@@ -364,14 +421,15 @@ const socket = usePlayerSocket({
   stopEventsPolling,
   refreshDetectionEvents,
   pruneDetectionBuffer,
-  initHls: (seek, override) => { void hlsSource.initHls(seek, override) },
+  initHls: (seek, override) => { void initLiveOrHls(seek, override) },
   loadHistory: () => { void loadHistory() },
   getHls: () => hlsSource.getHls(),
   getVideo: () => videoPlayerRef.value,
-  preferAnnotated: () => dualLightWatch.value,
+  setWatchMode: (mode) => { serverWatchMode.value = mode },
   seekToLiveAndPlay,
   onClose: () => emit('close'),
   onStatusChange: (status) => emit('status-change', status),
+  onResumeToLive: () => { returnToLive() },
 })
 
 // 进度条与“实时 ↔ 历史”切换状态机。
@@ -388,11 +446,9 @@ const {
   frozenDuration,
   frozenRealTime,
   totalDuration,
-  currentGlobalTime,
-  isUserSeeking,
-  pendingSeekSeconds,
-  lastSeekTarget,
   timelineMax,
+  setSeekTarget,
+  setCurrentTime,
   detectionBuffer,
   lastValidRecord,
   userPaused,
@@ -403,7 +459,8 @@ const {
   isRunningSeconds,
   loadHistoricalBoxes,
   loadHistory,
-  initHls: hlsSource.initHls,
+  initHls: initLiveOrHls,
+  stopLowLatency: () => { stopLowLatency() },
   startRunningSecondsCounter,
   resetMediaClock,
   resetDetectionStale,
@@ -415,6 +472,77 @@ const {
   setSkipPlayModeWatchInit: (value) => { skipPlayModeWatchInit = value },
   sendDebugLog,
 })
+
+// ── 低延迟实时观看（WS-fMP4 + MSE；HLS 只负责录像与历史回放）──
+ll = useLowLatencyPlayer({
+  getTaskId: () => props.taskId,
+  getWsUrl: () => props.wsUrl,
+  getVideo: () => videoPlayerRef.value,
+  isActive: () => isActive,
+  getChannel: () => (currentChannel.value === 'ir' ? 'ir' : 'rgb'),
+  onFirstFrame: () => {
+    llState.value = 'playing'
+    streamState.value = 'running'
+    isVideoActuallyPlaying.value = true
+    lastConfirmedPlayingTime.value = Date.now()
+    renderer.start()
+  },
+  onFallback: () => {
+    // 低延迟通道不可用（WS 断开/MSE 不支持）：清理后回退 HLS 直播窗口（烧框流）。
+    llState.value = 'fallback'
+    logger.warn('stream', '低延迟观看不可用，已回退 HLS 直播窗口', { taskId: props.taskId })
+    streamState.value = 'connecting'
+    void hlsSource.initHls()
+  },
+})
+
+/** 停掉低延迟通道（进入历史/卸载/切回 HLS 前调用）。幂等。 */
+function stopLowLatency() {
+  if (llState.value !== 'idle') {
+    ll?.stop()
+    llState.value = 'idle'
+  }
+}
+
+/**
+ * 开始（或重启）实时低延迟观看：干净帧 + 前端按媒体时钟叠框，延迟约 0.3–0.6s。
+ * MSE 不支持或低延迟通道不可用时自动回退 HLS 直播窗口。
+ */
+async function startLivePlayback(restart = false, channel?: 'rgb' | 'ir') {
+  if (!isActive || playMode.value !== 'live') return
+  const target = channel ?? (currentChannel.value === 'ir' ? 'ir' : 'rgb')
+  if (!restart && llActive.value && llChannel.value === target) return
+  if (!ll || !ll.isSupported()) {
+    llState.value = 'idle'
+    await hlsSource.initHls()
+    return
+  }
+  // 同一 <video> 不能同时挂 MSE 与 hls.js：切到低延迟前先彻底销毁 HLS 播放器。
+  cancelPendingSeek()
+  invalidateSeek()
+  hlsSource.destroyPlayer()
+  detectionBuffer.value = []
+  lastValidRecord.value = null
+  renderer.resetOverlay()
+  userPaused.value = false
+  pausedAtSeconds.value = null
+  llChannel.value = target
+  llState.value = 'connecting'
+  streamState.value = 'connecting'
+  await ll.start(target)
+}
+
+/**
+ * 统一入口：实时模式（无定位参数）走低延迟通道；历史/指定 seek 走 HLS。
+ * 供启动引导、WebSocket 状态推送、进度条、视频事件与手动播放入口共用。
+ */
+function initLiveOrHls(seekToSeconds?: number, overrideUrl?: string): Promise<void> {
+  if (playMode.value === 'live' && seekToSeconds === undefined && !overrideUrl) {
+    return startLivePlayback()
+  }
+  stopLowLatency()
+  return hlsSource.initHls(seekToSeconds, overrideUrl)
+}
 
 // `<video>` 事件与播放/暂停控制。
 const {
@@ -441,6 +569,10 @@ const {
   frozenDuration,
   currentGlobalTime,
   isUserSeeking,
+  setSeekTarget,
+  setCurrentTime,
+  getSeekTarget: () => seekTarget.value,
+  isSeekPending: () => hlsSource.isSeekPending(),
   isSwitching: () => isSwitchingStream,
   setSwitching: (value) => { isSwitchingStream = value },
   detectionBuffer,
@@ -448,7 +580,7 @@ const {
   startLiveDriftCorrection,
   stopLiveDriftCorrection,
   startRenderer: renderer.start,
-  initHls: () => { void hlsSource.initHls() },
+  initHls: () => { void initLiveOrHls() },
   offsetToAbsTime,
   getLastFetchTime,
   loadHistoricalBoxes,
@@ -464,6 +596,12 @@ const showVideoOverlay = computed(() => {
   if (streamState.value === 'exception') return false
 
   const loadingStates: StreamState[] = ['connecting', 'retry', 'loading', 'model_loading', 'recovering']
+  // 视频已经能播时，模型初始化不能再用全屏遮罩挡住画面；
+  // 检测状态改由右上角小徽标提示（PlayerFrameOverlay 内）。
+  if (streamState.value === 'model_loading') {
+    const video = videoPlayerRef.value
+    if (video && video.readyState >= 2 && isVideoActuallyPlaying.value) return false
+  }
   if (loadingStates.includes(streamState.value)) return true
 
   if (isVideoPaused.value) return false
@@ -532,8 +670,8 @@ const bootstrap = usePlayerBootstrap({
   startRunningSecondsCounter,
   isRunningSeconds,
   armUnifiedReadyTimeout: socket.armUnifiedReadyTimeout,
-  initHls: (seek, override) => { void hlsSource.initHls(seek, override) },
-  preferAnnotated: () => dualLightWatch.value,
+  initHls: (seek, override) => { void initLiveOrHls(seek, override) },
+  setWatchMode: (mode) => { serverWatchMode.value = mode },
   connect: () => { void socket.connect() },
   loadHistory,
   loadHistoricalBoxes,
@@ -552,9 +690,9 @@ onMounted(async () => {
   await bootstrap.run()
 })
 watch(streamState, (newState) => {
-  if (newState === 'running' && !hlsSource.getHls() && videoPlayerRef.value) {
+  if (newState === 'running' && !hlsSource.getHls() && !llActive.value && videoPlayerRef.value) {
     sendDebugLog('STATE_RECOVERY_INIT')
-    void hlsSource.initHls()
+    void initLiveOrHls()
   }
 })
 
@@ -563,6 +701,7 @@ onUnmounted(() => {
     isActive = false
     socket.dispose()
     socket.forceDisconnect()
+    stopLowLatency()
     hlsSource.destroyPlayer()
     renderer.stop()
 
@@ -588,6 +727,7 @@ let skipPlayModeWatchInit = false
 watch(playMode, (newMode) => {
   emit('play-mode-change', newMode)
   if (newMode === 'history') {
+    stopLowLatency()
     stopLiveDriftCorrection()
     tasksApi.getDetectionRecords(props.taskId, { limit: 1000 }).then(res => {
       records.value = res.records || []
@@ -614,46 +754,81 @@ watch(() => props.taskId, (newId) => {
     detectionBuffer.value = []
     lastValidRecord.value = null
     pendingRecords.value = []
-    pendingSeekSeconds.value = null
+    setSeekTarget(null)
     hlsSource.resetPendingSeek()
-    lastSeekTarget.value = null
     userPaused.value = false
     pausedAtSeconds.value = null
     frozenDuration.value = 0
     cancelPendingSeek()
     invalidateSeek()
+    stopLowLatency()
+    llState.value = 'idle'
     hlsSource.destroyPlayer()
     void socket.connect()
     void loadHistory()
-    void hlsSource.initHls()
+    void initLiveOrHls()
   }
 })
 
+/**
+ * 任务停止后再次「执行」（续存）时回到实时观看。
+ *
+ * 停止瞬间播放器会进入 paused_end / 历史模式，进度条与画面都停在上一轮录像；
+ * 续存后必须清掉历史快照与定位锁定，重新挂实时短窗口流并追到直播边缘，
+ * 否则会一直回放上一轮的录像、进度条也停在旧的起点状态。
+ */
+function returnToLive() {
+  if (!isActive) return
+  // 任务重新执行后回到实时：历史快照与暂停态都要清掉，否则滑块会留在旧位置。
+  cancelPendingSeek()
+  invalidateSeek()
+  playMode.value = 'live'
+  frozenDuration.value = 0
+  frozenRealTime.value = 0
+  setSeekTarget(null)
+  setCurrentTime(0)
+  userPaused.value = false
+  pausedAtSeconds.value = null
+  detectionBuffer.value = []
+  lastValidRecord.value = null
+  pendingRecords.value = []
+  resetDetectionStale()
+  resetChannelAnchors()
+  stopLowLatency()
+  hlsSource.destroyPlayer()
+  // 重新计时：实时右端 = 历史累计运行时长 + 本次会话已运行秒数，必须从最新快照取
+  // cumulative_running_seconds / session_start_time；否则停止后计时器一直停着，
+  // 续执行后会停在旧值或只剩新会话几秒。
+  stopRunningSecondsCounter()
+  startRunningSecondsCounter(currentTask.value?.cumulative_running_seconds || 0)
+  const taskId = props.taskId
+  tasksApi.getSnapshot(taskId).then((snapshot) => {
+    if (!isActive || playMode.value !== 'live') return
+    const taskData = snapshot?.task
+    const baseSeconds = taskData?.cumulative_running_seconds ?? currentTask.value?.cumulative_running_seconds ?? 0
+    const sessionStart = taskData?.session_start_time ?? currentTask.value?.session_start_time
+    if (sessionStart) {
+      const sessionStartMs = new Date(sessionStart).getTime()
+      sessionStartTime.value = sessionStartMs
+      startRunningSecondsCounter(baseSeconds + Math.max(0, (Date.now() - sessionStartMs) / 1000))
+    } else {
+      startRunningSecondsCounter(baseSeconds)
+    }
+  }).catch(() => {})
+  // 不清空 records.value — 续存模式下保留历史记录
+  if (!socket.isOpen()) void socket.connect()
+  void startLivePlayback(true)
+}
+
 watch(() => currentTask.value?.status, (status) => {
-  // 任务重新运行时，如果 streamState 不在 running 状态或 WebSocket 未连接，则重连。
-  const shouldReconnect = status === 'running' && (
-    streamState.value === 'paused_end' ||
-    streamState.value === 'exception' ||
-    !socket.isOpen()
-  )
-  if (shouldReconnect) {
-    hlsSource.destroyPlayer()
-    socket.forceDisconnect()
-    detectionBuffer.value = []
-    lastValidRecord.value = null
-    pendingRecords.value = []
-    // 任务重新执行后回到实时：历史快照与暂停态都要清掉，否则滑块会留在旧位置。
-    playMode.value = 'live'
-    frozenDuration.value = 0
-    pendingSeekSeconds.value = null
-    lastSeekTarget.value = null
-    userPaused.value = false
-    pausedAtSeconds.value = null
-    cancelPendingSeek()
-    invalidateSeek()
-    // 不清空 records.value — 续存模式下保留历史记录
-    void socket.connect()
-    void hlsSource.initHls()
+  if (status !== 'running') return
+  // 任务重新运行时，若仍停在历史/暂停画面或连接已断，则统一回到实时。
+  const shouldReturnLive = playMode.value === 'history'
+    || streamState.value === 'paused_end'
+    || streamState.value === 'exception'
+    || !socket.isOpen()
+  if (shouldReturnLive) {
+    returnToLive()
   }
 })
 

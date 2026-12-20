@@ -49,6 +49,8 @@ interface WsMessage {
   session_start_time?: string
   hls_url?: string
   annotated_hls_url?: string
+  /** 观看通道类型：raw = 前端叠框；annotated = 画面已烧框。 */
+  watch_mode?: 'raw' | 'annotated'
   attempt?: number
   max?: number
   records?: DetectionRecord[]
@@ -85,14 +87,19 @@ export interface PlayerSocketOptions {
   refreshDetectionEvents: () => void
   pruneDetectionBuffer: () => void
   initHls: (seekToSeconds?: number, overrideUrl?: string) => void
-  /** 双光任务优先烧框流，单光任务优先原始流。 */
-  preferAnnotated: () => boolean
+  /** 记录后端声明的观看通道类型（raw 需要前端叠框，annotated 画面已烧框）。 */
+  setWatchMode: (mode: 'raw' | 'annotated') => void
   loadHistory: () => void
   getHls: () => Hls | null
   getVideo: () => HTMLVideoElement | null
   seekToLiveAndPlay: () => void
   onClose: () => void
   onStatusChange: (status: string) => void
+  /**
+   * 任务被重新执行（停止后再次「执行」/续存）：页面此时可能还停在停止瞬间的
+   * 历史或暂停画面，需要由组件统一清状态并重新加载实时流。
+   */
+  onResumeToLive: () => void
 }
 
 export function usePlayerSocket(options: PlayerSocketOptions) {
@@ -227,6 +234,14 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
           options.streamState.value = 'recovering'
           break
         case 'running':
+          // 任务从 stopped/pending 重新进入 running（续存）：播放器此时停在 stopped 对应的
+          // paused_end 状态，必须切回实时，而不是继续停在停止瞬间的旧画面上。
+          // 注意不能仅凭 playMode==='history' 判断：用户主动拖进度条回看历史时 WS 重连
+          // 也会收到 running 推送，那种情况不应把用户拽回实时。
+          if (options.streamState.value === 'paused_end') {
+            options.onResumeToLive()
+            return
+          }
           if (data.server_time) {
             options.setClockOffset(data.server_time - Date.now())
           }
@@ -243,12 +258,15 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
               options.startRunningSecondsCounter(baseSeconds)
             }
           }
-          // 双光优先烧框流（IR 未配准风险低）；单光优先原始流 + 前端叠框。
-          const watchUrl = options.preferAnnotated()
-            ? (data.annotated_hls_url || data.hls_url)
-            : (data.hls_url || data.annotated_hls_url)
-          if (!options.getHls() && watchUrl) {
-            options.initHls(undefined, watchUrl)
+          // 观看通道由后端决定：默认烧框流（画面与框同源同帧）；
+          // 只有后端明确声明 raw（显式开启原始录制）才走原始流 + 前端叠框。
+          const watchMode = data.watch_mode
+            ?? (data.hls_url?.includes('annotated') ? 'annotated' : 'raw')
+          options.setWatchMode(watchMode)
+          // 统一走 `/live-stream` 短窗口地址：后端下发的归档 m3u8 可能包含数万条分片，
+          // 直播模式下每秒重载会拖死前端。通道选择由前端 liveStreamUrl() 决定。
+          if (!options.getHls()) {
+            options.initHls()
           }
           if (options.detectionBuffer.value.length > 0) {
             options.streamState.value = 'running'
@@ -384,6 +402,10 @@ export function usePlayerSocket(options: PlayerSocketOptions) {
             options.freezeRecordingClock()
             options.streamState.value = 'paused_end'
             options.onStatusChange('pending')
+          } else if (data.status === 'running') {
+            if (options.streamState.value === 'paused_end') {
+              options.onResumeToLive()
+            }
           }
           break
       }

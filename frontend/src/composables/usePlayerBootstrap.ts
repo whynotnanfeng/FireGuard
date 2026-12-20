@@ -47,8 +47,8 @@ export interface PlayerBootstrapOptions {
   isRunningSeconds: () => boolean
   armUnifiedReadyTimeout: () => void
   initHls: (seekToSeconds?: number, overrideUrl?: string) => void
-  /** 双光任务优先烧框流，单光任务优先原始流。 */
-  preferAnnotated: () => boolean
+  /** 记录后端声明的观看通道类型（raw 需要前端叠框，annotated 画面已烧框）。 */
+  setWatchMode: (mode: 'raw' | 'annotated') => void
   connect: () => void
   loadHistory: () => Promise<void>
   loadHistoricalBoxes: (startMs: number, endMs: number) => Promise<void> | void
@@ -145,24 +145,25 @@ export function usePlayerBootstrap(options: PlayerBootstrapOptions) {
 
             const hasDetectionData = options.detectionBuffer.value.length > 0
 
-            if (lastStatus && lastStatus.type === 'running' && lastStatus.hls_url) {
-              if (hasDetectionData) {
-                options.streamState.value = 'running'
-              } else {
-                options.streamState.value = 'model_loading'
-                options.armUnifiedReadyTimeout()
-              }
-              if (lastStatus.server_time) {
-                options.setClockOffset(lastStatus.server_time - Date.now())
-              }
-              // 双光优先烧框流（IR 未配准风险低）；单光优先原始流 + 前端叠框。
-              const watchUrl = options.preferAnnotated()
-                ? (lastStatus.annotated_hls_url || lastStatus.hls_url)
-                : (lastStatus.hls_url || lastStatus.annotated_hls_url)
-              options.initHls(undefined, watchUrl)
+            // 观看通道由后端决定：默认烧框流；只有显式声明 raw 才走原始流 + 前端叠框。
+            if (lastStatus?.type === 'running' && lastStatus.hls_url) {
+              const watchMode = lastStatus.watch_mode
+                ?? (lastStatus.hls_url?.includes('annotated') ? 'annotated' : 'raw')
+              options.setWatchMode(watchMode)
+            }
+            if (lastStatus?.server_time) {
+              options.setClockOffset(lastStatus.server_time - Date.now())
+            }
+            if (hasDetectionData) {
+              options.streamState.value = 'running'
             } else {
               options.streamState.value = 'model_loading'
+              options.armUnifiedReadyTimeout()
             }
+            // 任务已在运行：不等 WebSocket 的 running 推送，直接请求实时流（少一次
+            // 票据 + 握手往返，首帧明显更快）；WS 仍会并行建立用于检测框与状态推送。
+            // 使用前端统一的短窗口实时地址，避免直接加载后端下发的归档播放列表。
+            options.initHls()
           } else {
             // HLS 未就绪（初始化中/模型加载中）：等待 WebSocket 推送 running 状态
             options.streamState.value = taskStatus === 'initializing' ? 'connecting' : 'model_loading'
@@ -208,8 +209,9 @@ export function usePlayerBootstrap(options: PlayerBootstrapOptions) {
         }
       }
 
-      // 3. 仅在任务运行中且非历史模式时建立 WebSocket 连接
-      if (snapshot?.task?.status === 'running' && options.playMode.value !== 'history') {
+      // 3. 仅在任务运行中（含 initializing，否则收不到随后的 running 推送）且非历史模式时建立 WebSocket 连接
+      const runningOrStarting = snapshot?.task?.status === 'running' || snapshot?.task?.status === 'initializing'
+      if (runningOrStarting && options.playMode.value !== 'history') {
         options.connect()
         // fallback — 确保 totalDuration 计数器在 WebSocket 连接后启动
         if (!options.isRunningSeconds()) {

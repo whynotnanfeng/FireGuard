@@ -1,160 +1,274 @@
 <template>
-  <a-modal 
-    title="新建检测任务"
+  <a-modal
     :open="true"
+    :footer="null"
+    :closable="true"
+    :mask-closable="false"
+    :keyboard="false"
     @cancel="$emit('close')"
-    width="880px"
+    width="920px"
+    centered
     destroyOnClose
     class="task-create-modal"
   >
+    <template #title>
+      <div class="modal-title-wrap">
+        <div class="modal-title">新建检测任务</div>
+      </div>
+    </template>
+
     <div class="task-create-form">
-      <a-form :model="form" :rules="rules" ref="formRef" layout="vertical">
-        
-        <div class="form-section">
-          <div class="section-title">基本信息</div>
-          <div class="form-row">
-            <a-form-item label="任务名称" name="name" class="form-col-2">
-              <a-input v-model:value="form.name" placeholder="请输入任务名称" :maxlength="50" showCount />
-            </a-form-item>
-            <a-form-item label="任务类型" name="task_type" class="form-col-1">
-              <a-select v-model:value="form.task_type" placeholder="请选择" @change="handleTaskTypeChange">
-                <a-select-option value="image">图片检测</a-select-option>
-                <a-select-option value="video">视频检测</a-select-option>
-                <a-select-option value="stream">实时视频流</a-select-option>
-              </a-select>
-            </a-form-item>
+      <a-form :model="form" :rules="rules" ref="formRef" layout="vertical" class="task-form">
+
+        <!-- 1. 基本信息 -->
+        <section class="step-card">
+          <header class="step-head">
+            <span class="step-badge">1</span>
+            <div>
+              <h3 class="step-title">基本信息</h3>
+            </div>
+          </header>
+
+          <div class="type-grid" role="radiogroup" aria-label="任务类型">
+            <button
+              type="button"
+              class="type-card"
+              :class="{ active: form.task_type === 'image' }"
+              @click="selectTaskType('image')"
+            >
+              <span class="type-name">图片检测</span>
+              <span class="type-desc">批量上传 RGB / IR 图片，输出标注结果与统计</span>
+            </button>
+            <button
+              type="button"
+              class="type-card"
+              :class="{ active: form.task_type === 'video' }"
+              @click="selectTaskType('video')"
+            >
+              <span class="type-name">视频检测</span>
+              <span class="type-desc">上传本地视频文件，离线逐帧检测并导出结果</span>
+            </button>
+            <button
+              type="button"
+              class="type-card"
+              :class="{ active: form.task_type === 'stream' }"
+              @click="selectTaskType('stream')"
+            >
+              <span class="type-name">实时视频流</span>
+              <span class="type-desc">接入 RTSP 摄像头或无人机图传，实时画框并触发告警</span>
+            </button>
           </div>
-        </div>
 
-        <TaskModelConfigSection
-          :selected-models="selectedModels"
-          :filtered-models="filteredModels"
-          :loading-models="loadingModels"
-          :fusion-config="fusionConfig"
-          :is-model-selected-by-other="isModelSelectedByOther"
-          @add-model="addModel"
-          @remove-model="removeModel"
-          @model-change="handleMultiModelChange"
-          @configure-model="openPerModelConfig"
-        />
+          <a-form-item label="任务名称" name="name" class="first-field">
+            <a-input v-model:value="form.name" placeholder="例如：一号仓库东侧通道实时监控" :maxlength="50" showCount />
+          </a-form-item>
 
-        <div class="form-section">
-          <div class="section-title">运行配置</div>
+          <a-form-item label="任务描述" class="desc-item">
+            <a-textarea v-model:value="form.description" :rows="2" placeholder="可选：记录点位说明、负责人或用途，便于后续检索" :maxlength="200" showCount />
+          </a-form-item>
+        </section>
 
-          <div v-if="hasAnyModelSelected" class="inference-device-section">
-            <a-form-item label="推理设备" class="device-item">
-              <a-radio-group v-model:value="form.use_gpu">
-                <a-radio :value="false">CPU 推理</a-radio>
-                <a-radio :value="true" :disabled="!gpuAvailable && !gpuChecking">GPU 推理</a-radio>
+        <!-- 2. 检测模型 -->
+        <div class="steps-row">
+          <section class="step-card">
+            <header class="step-head">
+              <span class="step-badge">2</span>
+              <div>
+                <h3 class="step-title">选择检测模型</h3>
+                </div>
+            </header>
+
+            <TaskModelConfigSection
+              :selected-models="selectedModels"
+              :filtered-models="filteredModels"
+              :loading-models="loadingModels"
+              :fusion-config="fusionConfig"
+              :is-model-selected-by-other="isModelSelectedByOther"
+              @add-model="addModel"
+              @remove-model="removeModel"
+              @model-change="handleMultiModelChange"
+              @configure-model="openPerModelConfig"
+            />
+
+            <div v-if="selectedModels.length === 1 && selectedModels[0].model_id" class="threshold-card">
+              <div class="threshold-info">
+                <span class="threshold-title">检测配置</span>
+                <span v-if="categories.length > 0" class="threshold-summary">
+                  已选择 {{ selectedCategoriesCount }}/{{ categories.length }} 个类别 · 全局阈值 {{ globalThreshold }}
+                </span>
+              </div>
+              <a-button size="small" @click="showDetectionConfig = true">
+                <template #icon><SettingOutlined /></template>
+                配置类别和阈值
+              </a-button>
+            </div>
+
+            <div v-if="hasAnyModelSelected" class="device-card">
+              <div class="device-label">
+                <ThunderboltOutlined />
+                推理设备
+              </div>
+              <a-radio-group v-model:value="form.use_gpu" button-style="solid">
+                <a-radio-button :value="false">CPU 推理</a-radio-button>
+                <a-radio-button :value="true" :disabled="!gpuAvailable && !gpuChecking">GPU 推理</a-radio-button>
               </a-radio-group>
-              <a-button
-                size="small"
-                @click="checkGpuStatus"
-                :loading="gpuChecking"
-                style="margin-left: 8px"
-              >
-                <template #icon><ThunderboltOutlined /></template>
+              <a-button @click="checkGpuStatus" :loading="gpuChecking">
                 {{ gpuAvailable ? '重新检测 GPU' : '检测 GPU 状态' }}
               </a-button>
-              <div v-if="gpuStatusMsg" class="gpu-status-msg" :class="{ 'gpu-ok': gpuAvailable, 'gpu-fail': !gpuAvailable }">
+              <span v-if="gpuStatusMsg" class="gpu-status-msg" :class="gpuAvailable ? 'gpu-ok' : 'gpu-fail'">
                 {{ gpuStatusMsg }}
-              </div>
-            </a-form-item>
-          </div>
+              </span>
+            </div>
+          </section>
+        </div>
 
-          <div class="inference-device-section">
-            <a-form-item label="检测记录保留">
-              <a-select v-model:value="form.record_retention_days" style="width: 180px">
+        <!-- 3. 数据来源 -->
+        <section class="step-card">
+          <header class="step-head">
+            <span class="step-badge">3</span>
+            <div>
+              <h3 class="step-title">数据来源</h3>
+            </div>
+          </header>
+
+          <TaskSourceSection
+            :form="form"
+            :has-any-model-selected="hasAnyModelSelected"
+            :has-ir-model="hasIrModel"
+            :needs-dual-source="needsDualSource"
+            :ir-only-source="irOnlySingleSource"
+            :allowed-source-types="allowedSourceTypes"
+            :source-url-placeholder="sourceUrlPlaceholder"
+            :onvif-scanning="onvifScanning"
+            v-model:rgb-files="rgbFiles"
+            v-model:ir-files="irFiles"
+            @source-change="handleSourceChange"
+            @scan-onvif="scanOnvif"
+          />
+
+          <!-- 双光配准：只有实时流任务运行期会做 IR→主路空间配准 -->
+          <div v-if="needsDualSource && form.task_type === 'stream'" class="registration-box">
+            <div class="registration-head">
+              <div class="registration-title-wrap">
+                <span class="registration-title">双光空间配准（IR → 主路）</span>
+                <a-tag color="blue">固定安装位 · 可选</a-tag>
+              </div>
+              <a-button type="link" size="small" @click="showRegistrationGuide = !showRegistrationGuide">
+                {{ showRegistrationGuide ? '收起说明' : '查看怎么填' }}
+              </a-button>
+            </div>
+            <p class="registration-desc">
+              系统以<strong>主路 RGB 画面</strong>为统一坐标系：IR 帧先按此矩阵对齐到 RGB，再做检测与融合。
+              同一双光镜头（共光轴）可留空；独立镜头或两个摄像头存在视差时必须填写，否则热成像检出的框会错位显示到 RGB 画面上。
+            </p>
+            <a-input
+              v-model:value="form.homography"
+              placeholder="按行填写 8 或 9 个数字，例如 1,0,6, 0,1,-4, 0,0,1"
+              allow-clear
+            />
+            <div
+              v-if="homographyCheck.message"
+              class="registration-status"
+              :class="homographyCheck.valid ? 'ok' : 'error'"
+            >
+              {{ homographyCheck.message }}
+            </div>
+            <div v-if="showRegistrationGuide" class="registration-guide">
+              <div class="guide-title">配准矩阵怎么填？</div>
+              <ol class="guide-steps">
+                <li>
+                  <strong>先判断是否需要：</strong>同一双光模组且两路画面基本重合 → 可留空；
+                  两枚独立镜头或两个摄像头 → 必须填写。留空时系统按“两路像素直接对齐”处理，
+                  IR 里的目标会按原像素位置画到 RGB 上，出现“RGB 上没有目标却有框”的错位现象。
+                </li>
+                <li>
+                  <strong>取对应点：</strong>截取同一时刻的 RGB 与 IR 画面，找 4 个以上同一物理点
+                  （墙角、门框、灯座等），分别记录它们在两张图中的像素坐标
+                  <code>(x_ir, y_ir)</code> 与 <code>(x_rgb, y_rgb)</code>。
+                  坐标按系统采集/检测分辨率（如 640×360 或 1280×720），不是摄像头原始 4K 分辨率。
+                </li>
+                <li>
+                  <strong>求矩阵并填入：</strong>用 OpenCV <code>cv2.findHomography(ir_pts, rgb_pts)</code>
+                  或单应矩阵工具算出 3×3 矩阵，按行写 8 或 9 个数（可省略最后的 1）。
+                  仅平移/缩放时可手写：水平平移 dx、垂直平移 dy 对应
+                  <code>1,0,dx, 0,1,dy, 0,0,1</code>；例如
+                  <code>1,0,6, 0,1,-4, 0,0,1</code> 表示 IR 中 (100,100) 的点在 RGB 中位于 (106,96)。
+                </li>
+                <li>
+                  <strong>验证与同步：</strong>两路画面时间差需在 500ms 内（超过时 IR 帧不参与双光模型配对）；
+                  运行时对照 RGB 画面，确认框与真实目标重合，若仍有偏移说明矩阵需要重新取点计算。
+                  IR 能看到而 RGB 看不到的热源/烟后目标，按配准位置画在 RGB 对应区域属于正常的跨模态检测；
+                  但框明显偏到没有对应物理目标的位置，就说明未配准或矩阵不准。
+                </li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 运行与保留 -->
+        <section class="step-card">
+          <header class="step-head">
+            <span class="step-badge">4</span>
+            <div>
+              <h3 class="step-title">记录保留策略</h3>
+            </div>
+          </header>
+
+          <div class="retention-grid">
+            <a-form-item label="检测记录保留" class="retention-item">
+              <a-select v-model:value="form.record_retention_days" style="width: 100%">
                 <a-select-option :value="7">7 天</a-select-option>
                 <a-select-option :value="30">30 天（推荐）</a-select-option>
                 <a-select-option :value="90">90 天</a-select-option>
                 <a-select-option :value="180">180 天</a-select-option>
                 <a-select-option :value="365">365 天</a-select-option>
               </a-select>
-              <div class="config-hint">超过保留期的检测记录/事件会自动清理，默认保守保留 30 天。</div>
+              <div class="field-hint">检测记录与目标事件（Enter/Leave）的保存时长</div>
             </a-form-item>
-            <a-form-item v-if="form.task_type === 'stream'" label="录像保留">
-              <a-select v-model:value="form.video_retention_hours" style="width: 180px">
+            <a-form-item v-if="form.task_type === 'stream'" label="录像保留" class="retention-item">
+              <a-select v-model:value="form.video_retention_hours" style="width: 100%">
                 <a-select-option :value="6">6 小时</a-select-option>
                 <a-select-option :value="12">12 小时（推荐）</a-select-option>
                 <a-select-option :value="24">24 小时</a-select-option>
                 <a-select-option :value="72">72 小时</a-select-option>
               </a-select>
-              <div class="config-hint">仅影响历史录像分片，超出后由保洁自动删除。</div>
+              <div class="field-hint">仅影响历史回放录像分片，不影响实时观看</div>
             </a-form-item>
           </div>
-          
-          <div v-if="selectedModels.length === 1 && selectedModels[0].model_id" class="detection-config-section">
-            <div class="config-header">
-              <span class="config-title">检测配置</span>
-              <a-button size="small" @click="showDetectionConfig = true">
-                <template #icon><SettingOutlined /></template>
-                配置类别和阈值
-              </a-button>
-            </div>
-            <div class="config-summary" v-if="categories.length > 0">
-              <span class="summary-item">
-                已选择 {{ selectedCategoriesCount }}/{{ categories.length }} 个类别
-              </span>
-              <span class="summary-divider">|</span>
-              <span class="summary-item">
-                全局阈值: {{ globalThreshold }}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <TaskSourceSection
-          :form="form"
-          :has-any-model-selected="hasAnyModelSelected"
-          :has-ir-model="hasIrModel"
-          :allowed-source-types="allowedSourceTypes"
-          :source-url-placeholder="sourceUrlPlaceholder"
-          :onvif-scanning="onvifScanning"
-          v-model:rgb-files="rgbFiles"
-          v-model:ir-files="irFiles"
-          @source-change="handleSourceChange"
-          @scan-onvif="scanOnvif"
-        />
-
-        <a-form-item v-if="form.model_id" label="任务描述" class="description-item">
-          <a-textarea v-model:value="form.description" :rows="2" placeholder="可选：添加任务描述信息" :maxlength="200" showCount />
-        </a-form-item>
-
+        </section>
       </a-form>
     </div>
 
-    <template #footer>
-      <a-button @click="$emit('close')">取消</a-button>
-      <a-button type="primary" :loading="submitting" @click="submit">创建任务</a-button>
-    </template>
-    
+    <div class="modal-footer">
+      <div class="footer-actions">
+        <a-button @click="$emit('close')">取消</a-button>
+        <a-button type="primary" :loading="submitting" @click="submit">创建任务</a-button>
+      </div>
+    </div>
+
     <DetectionConfig
       :task-id="''"
-       v-if="showDetectionConfig"
-       :model-id="form.model_id"
-       :initial-categories="categories"
-       :initial-global-threshold="globalThreshold"
-       :initial-record-retention-days="form.record_retention_days"
-       :initial-video-retention-hours="form.video_retention_hours"
-       @close="showDetectionConfig = false"
-       @success="handleDetectionConfigSuccess"
+      v-if="showDetectionConfig"
+      :model-id="form.model_id"
+      :initial-categories="categories"
+      :initial-global-threshold="globalThreshold"
+      @close="showDetectionConfig = false"
+      @success="handleDetectionConfigSuccess"
     />
 
     <!-- 多模型：每模型类别配置 -->
     <DetectionConfig
       :task-id="''"
-       v-if="showPerModelConfig && configuringModelIndex >= 0"
-       :model-id="selectedModels[configuringModelIndex]?.model_id || ''"
-       :initial-categories="selectedModels[configuringModelIndex]?.categories || []"
-       :initial-global-threshold="selectedModels[configuringModelIndex]?.global_threshold || 0.6"
-       :initial-record-retention-days="form.record_retention_days"
-       :initial-video-retention-hours="form.video_retention_hours"
-       @close="showPerModelConfig = false"
-       @success="handlePerModelConfigSuccess"
+      v-if="showPerModelConfig && configuringModelIndex >= 0"
+      :model-id="selectedModels[configuringModelIndex]?.model_id || ''"
+      :initial-categories="selectedModels[configuringModelIndex]?.categories || []"
+      :initial-global-threshold="selectedModels[configuringModelIndex]?.global_threshold || 0.6"
+      @close="showPerModelConfig = false"
+      @success="handlePerModelConfigSuccess"
     />
+
     <!-- ONVIF：局域网设备扫描与取流地址 -->
-    <a-modal v-model:open="onvifOpen" title="ONVIF 设备" :footer="null" width="560px">
+    <a-modal v-model:open="onvifOpen" title="扫描 ONVIF 设备" :footer="null" width="560px">
       <a-spin :spinning="onvifFetching">
         <div v-if="!onvifDevices.length" class="onvif-empty">
           未发现设备。请确认摄像头与电脑在同一网段、已开启 ONVIF，并允许防火墙的局域网组播（UDP 3702）。
@@ -216,6 +330,7 @@ const rgbFiles = ref<File[]>([])
 const irFiles = ref<File[]>([])
 
 const showDetectionConfig = ref(false)
+const showRegistrationGuide = ref(false)
 const showPerModelConfig = ref(false)
 const configuringModelIndex = ref<number>(-1)
 const categories = ref<Array<{ id: string; name: string; selected: boolean; threshold: number | null }>>([])
@@ -237,9 +352,58 @@ const fusionConfig = reactive({ wbf_iou_threshold: 0.55 })
 const hasIrModel = computed(() =>
   selectedModels.value.some(sm => sm.input_types.includes('ir'))
 )
+/**
+ * 是否需要「双路源」（主路 RGB + 副路 IR）：
+ * - 双光 RGBIR 模型（同时要 rgb 与 ir）必须两路；
+ * - 同时选了 RGB 单光模型与 IR 单光模型也需要两路；
+ * - 只选 yolo11ir 这类纯 IR 单光模型时，单路源本身就是热成像画面，不需要第二路。
+ */
+const needsDualSource = computed(() => {
+  const models = selectedModels.value.filter(sm => sm.model_id)
+  const dual = models.some(sm => sm.input_types.includes('rgb') && sm.input_types.includes('ir'))
+  const rgbOnly = models.some(sm => sm.input_types.includes('rgb') && !sm.input_types.includes('ir'))
+  const irOnly = models.some(sm => sm.input_types.includes('ir') && !sm.input_types.includes('rgb'))
+  return dual || (rgbOnly && irOnly)
+})
+/** 纯 IR 单模态任务：只提供一个热成像源。 */
+const irOnlySingleSource = computed(() =>
+  !needsDualSource.value
+  && selectedModels.value.some(sm => sm.input_types.includes('ir'))
+  && !selectedModels.value.some(sm => sm.input_types.includes('rgb'))
+)
 const hasAnyModelSelected = computed(() =>
   selectedModels.value.some(sm => sm.model_id !== '')
 )
+
+/** 双光配准矩阵格式校验：与后端一致接受 8/9 个数字，并检查是否可逆。 */
+const homographyCheck = computed<{ valid: boolean; message: string }>(() => {
+  const raw = form.homography.trim()
+  if (!raw) return { valid: true, message: '' }
+  const parts = raw.split(/[,;\s]+/).filter(Boolean)
+  const nums = parts.map(Number)
+  if (nums.some((v) => !Number.isFinite(v))) {
+    return { valid: false, message: '格式有误：只能填写数字，用逗号、分号或空格分隔' }
+  }
+  if (nums.length !== 8 && nums.length !== 9) {
+    return { valid: false, message: `需要 8 或 9 个数字（当前 ${nums.length} 个）` }
+  }
+  const m = nums.length === 8 ? [...nums, 1] : [...nums]
+  if (Math.abs(m[8]) < 1e-12) {
+    return { valid: false, message: '格式有误：矩阵最后一项不能为 0' }
+  }
+  const n = m.map((v) => v / m[8])
+  const det =
+    n[0] * (n[4] * n[8] - n[5] * n[7]) -
+    n[1] * (n[3] * n[8] - n[5] * n[6]) +
+    n[2] * (n[3] * n[7] - n[4] * n[6])
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-10) {
+    return { valid: false, message: '格式有误：矩阵不可逆（奇异），请检查数值' }
+  }
+  return {
+    valid: true,
+    message: `格式正确：已识别 ${nums.length} 个数字${nums.length === 8 ? '（最后一项默认为 1）' : ''}`,
+  }
+})
 
 const selectedCategoriesCount = computed(() => {
   return categories.value.filter(c => c.selected).length
@@ -253,6 +417,8 @@ interface TaskForm {
   source_type: 'upload' | 'url' | 'rtsp'
   source_url: string
   source_url_ir: string
+  /** 双光配准矩阵文本（IR→主路），留空表示不配准。 */
+  homography: string
   description: string
   use_gpu: boolean
   record_retention_days: number
@@ -267,6 +433,7 @@ const form = reactive<TaskForm>({
   source_type: 'upload',
   source_url: '',
   source_url_ir: '',
+  homography: '',
   description: '',
   use_gpu: false,
   record_retention_days: 30,
@@ -380,7 +547,7 @@ const rules = {
   source_url_ir: [
     {
       validator: (_rule: any, value: string) => {
-        if (!hasIrModel.value || form.source_type === 'upload') return Promise.resolve()
+        if (!needsDualSource.value || form.source_type === 'upload') return Promise.resolve()
         const raw = (value || '').trim()
         if (!raw) return Promise.reject(new Error('双光模型必须填写 IR 视频流地址'))
         const url = raw.toLowerCase()
@@ -431,6 +598,12 @@ function handleTaskTypeChange() {
     } else if (form.source_type === 'rtsp') {
         form.source_type = 'upload'
     }
+}
+
+function selectTaskType(type: 'image' | 'video' | 'stream') {
+    if (form.task_type === type) return
+    form.task_type = type
+    handleTaskTypeChange()
 }
 
 function handleSourceChange() {
@@ -572,8 +745,12 @@ async function submit() {
             message.warning('请上传 IR 文件')
             return
         }
-    } else if (hasIrModel.value && !form.source_url_ir.trim()) {
-        message.warning('选中的模型包含 IR 输入，请提供 IR 源地址')
+    } else if (needsDualSource.value && !form.source_url_ir.trim()) {
+        message.warning('双光模型需要同时提供主路（RGB）与副路（IR）源地址')
+        return
+    }
+    if (form.task_type === 'stream' && needsDualSource.value && form.homography.trim() && !homographyCheck.value.valid) {
+        message.warning(`双光配准矩阵格式有误：${homographyCheck.value.message}`)
         return
     }
 
@@ -664,8 +841,11 @@ async function submit() {
         // 有 IR 模型时，用分号拼接 RGB 和 IR 源地址（两侧都 trim，避免空格混进 URL）
         const rgbUrl = form.source_url.trim()
         const irUrl = form.source_url_ir.trim()
-        const url = hasIrModel.value && irUrl ? `${rgbUrl};${irUrl}` : rgbUrl
+        const url = needsDualSource.value && irUrl ? `${rgbUrl};${irUrl}` : rgbUrl
         fd.append('source_url', url)
+        if (form.task_type === 'stream' && needsDualSource.value && form.homography.trim()) {
+            fd.append('homography', form.homography.trim())
+        }
     }
 
     submitting.value = true
@@ -687,12 +867,6 @@ function handleDetectionConfigSuccess(config: any) {
     if (config.globalThreshold !== undefined) {
         globalThreshold.value = config.globalThreshold
     }
-    if (config.recordRetentionDays !== undefined) {
-        form.record_retention_days = config.recordRetentionDays
-    }
-    if (config.videoRetentionHours !== undefined) {
-        form.video_retention_hours = config.videoRetentionHours
-    }
     showDetectionConfig.value = false
 }
 
@@ -706,125 +880,394 @@ function handlePerModelConfigSuccess(config: any) {
     if (config.globalThreshold !== undefined) {
         sm.global_threshold = config.globalThreshold
     }
-    if (config.recordRetentionDays !== undefined) {
-        form.record_retention_days = config.recordRetentionDays
-    }
-    if (config.videoRetentionHours !== undefined) {
-        form.video_retention_hours = config.videoRetentionHours
-    }
     showPerModelConfig.value = false
 }
 </script>
 
 <style scoped>
-.task-create-form {
-  max-height: 65vh;
-  overflow-y: auto;
-  padding-right: 8px;
+/* 弹窗标题：主标题 + 操作引导副标题 */
+.modal-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 24px;
 }
 
-.form-section {
+.modal-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-primary, #1e293b);
+  letter-spacing: 0.2px;
+}
+
+.modal-subtitle {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted, #94a3b8);
+}
+
+.task-create-form {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 6px 10px 8px 2px;
+}
+
+/* 各步骤卡片是 a-form 的子项：把间距放在 form 上，卡片之间才会真正留白。 */
+.task-form {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.task-form > * {
+  flex-shrink: 0;
+}
+
+.steps-row {
+  display: flex;
+  flex-direction: column;
+}
+
+.step-card {
+  padding: 20px 22px 18px;
+  background: var(--bg-card, #fff);
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.step-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-bottom: 16px;
-  padding: 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
+}
+
+.step-badge {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4a90d9, #3a7bc8);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+  box-shadow: 0 2px 6px rgba(74, 144, 217, 0.35);
+}
+
+.step-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary, #1e293b);
+  line-height: 26px;
+}
+
+.step-desc {
+  margin: 1px 0 0;
+  font-size: 12px;
+  color: var(--text-muted, #94a3b8);
+  line-height: 1.5;
+}
+
+/* 任务类型卡片 */
+.type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 760px) {
+  .type-grid { grid-template-columns: 1fr; }
+}
+
+.type-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  text-align: left;
+  background: var(--bg-secondary, #f8fafc);
+  border: 1.5px solid var(--border-color, #e2e8f0);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  font-family: inherit;
+}
+
+.type-card:hover {
+  border-color: #9ec5ea;
+  background: #f3f8fd;
+}
+
+.type-card.active {
+  border-color: var(--primary-blue, #4a90d9);
+  background: rgba(74, 144, 217, 0.08);
+  box-shadow: 0 0 0 3px rgba(74, 144, 217, 0.12);
+}
+
+.type-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.type-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary, #1e293b);
+}
+
+.type-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary, #64748b);
+}
+
+.registration-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: rgba(74, 144, 217, 0.05);
+  border: 1px dashed rgba(74, 144, 217, 0.45);
   border-radius: 10px;
 }
 
-.section-title {
+.registration-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.registration-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.registration-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color);
+  color: var(--text-primary, #1e293b);
 }
 
-.form-row {
-  display: flex;
-  gap: 16px;
+.registration-desc {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-secondary, #64748b);
 }
 
-.form-col-1 {
-  flex: 1;
+.registration-desc strong {
+  color: var(--text-primary, #1e293b);
+  font-weight: 600;
 }
 
-.form-col-2 {
-  flex: 2;
+.registration-status {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
-.form-col-3 {
-  flex: 3;
+.registration-status.ok {
+  color: #389e0d;
 }
 
-.description-item {
-  margin-top: 8px;
+.registration-status.error {
+  color: #cf1322;
 }
 
-:deep(.ant-form-item-label > label) {
-  font-weight: 500;
-  font-size: 14px;
-}
-
-:deep(.ant-radio-group-solid .ant-radio-button-wrapper-checked) {
-  background: var(--primary-blue);
-  border-color: var(--primary-blue);
-  color: #fff;
-}
-
-:deep(.ant-radio-group-solid .ant-radio-button-wrapper) {
-  border-radius: 6px;
-  height: 36px;
-  line-height: 34px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-:deep(.ant-radio-group-solid .ant-radio-button-wrapper-disabled) {
-  color: #d0d5dd;
-  background: #f9fafb;
-  border-color: #e8ecf0;
-}
-
-.inference-device-section {
-  margin-top: 12px;
-  padding: 12px 16px;
-  background: var(--bg-secondary);
+.registration-guide {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--bg-card, #fff);
+  border: 1px solid rgba(74, 144, 217, 0.22);
   border-radius: 8px;
-  border: 1px solid var(--border-color);
 }
 
-.device-item {
+.guide-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary, #1e293b);
+  margin-bottom: 6px;
+}
+
+.guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-secondary, #64748b);
+}
+
+.guide-steps strong {
+  color: var(--text-primary, #1e293b);
+  font-weight: 600;
+}
+
+.guide-steps code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg-secondary, #f1f5f9);
+  color: var(--text-primary, #1e293b);
+  font-family: var(--font-mono, 'SF Mono', Consolas, monospace);
+  font-size: 11px;
+}
+
+.type-card.active .type-name {
+  color: var(--primary-blue, #4a90d9);
+}
+
+.first-field {
+  margin-bottom: 12px;
+}
+
+.desc-item {
   margin-bottom: 0;
 }
 
-.device-item :deep(.ant-form-item-label) {
-  margin-bottom: 8px;
+.field-hint {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted, #94a3b8);
+}
+
+/* 阈值配置条 */
+.threshold-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--bg-secondary, #f8fafc);
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 8px;
+}
+
+.threshold-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.threshold-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1e293b);
+}
+
+.threshold-summary {
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+}
+
+/* 推理设备 */
+.device-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  background: var(--bg-secondary, #f8fafc);
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 8px;
+}
+
+.device-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1e293b);
 }
 
 .gpu-status-msg {
-  margin-top: 8px;
-  padding: 6px 10px;
-  border-radius: 4px;
+  flex-basis: 100%;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.5;
+  padding: 4px 8px;
+  border-radius: 4px;
 }
 
 .gpu-status-msg.gpu-ok {
   background: rgba(82, 196, 26, 0.1);
-  color: #52c41a;
-  border: 1px solid rgba(82, 196, 26, 0.3);
+  color: #389e0d;
 }
 
 .gpu-status-msg.gpu-fail {
   background: rgba(255, 77, 79, 0.1);
-  color: #ff4d4f;
-  border: 1px solid rgba(255, 77, 79, 0.3);
+  color: #cf1322;
 }
 
+/* 保留策略 */
+.retention-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
+@media (max-width: 640px) {
+  .retention-grid { grid-template-columns: 1fr; }
+}
+
+.retention-item {
+  margin-bottom: 4px;
+}
+
+:deep(.ant-form-item) {
+  margin-bottom: 12px;
+}
+
+:deep(.ant-form-item-label > label) {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--text-primary, #1e293b);
+}
+
+:deep(.ant-radio-group-solid .ant-radio-button-wrapper-checked) {
+  background: var(--primary-blue, #4a90d9);
+  border-color: var(--primary-blue, #4a90d9);
+  color: #fff;
+}
+
+/* 底部操作栏 */
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color, #e2e8f0);
+}
+
+.footer-hint {
+  font-size: 12px;
+  color: var(--text-muted, #94a3b8);
+}
+
+.footer-actions {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}
+
+/* ONVIF 弹窗 */
 .onvif-list {
   max-height: 260px;
   overflow-y: auto;
@@ -872,38 +1315,5 @@ function handlePerModelConfigSuccess(config: any) {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
-}
-
-.detection-config-section {
-  margin-top: 16px;
-  padding: 12px 16px;
-  background: var(--bg-secondary);
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-}
-
-.config-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 8px;
-}
-
-.config-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.config-summary {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.summary-divider {
-  color: var(--border-color);
 }
 </style>

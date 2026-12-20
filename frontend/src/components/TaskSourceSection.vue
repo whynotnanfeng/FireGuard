@@ -1,6 +1,5 @@
 <template>
-  <div class="form-section data-source-section">
-    <div class="section-title">数据来源</div>
+  <div class="data-source-section">
 
     <div v-if="!hasAnyModelSelected" class="model-not-selected-placeholder">
       <div class="placeholder-content">
@@ -56,10 +55,16 @@
         </div>
       </template>
 
-      <a-form-item v-else label="RGB 源地址" name="source_url">
+      <a-form-item
+        v-else
+        :label="needsDualSource ? '主路（RGB 可见光）地址' : (irOnlySource ? 'IR（热成像）视频源地址' : '视频源地址')"
+        name="source_url"
+      >
         <a-input
           v-model:value="form.source_url"
-          :placeholder="hasIrModel ? 'RGB 视频流地址' : sourceUrlPlaceholder"
+          :placeholder="needsDualSource
+            ? 'RGB 可见光视频流地址（检测框统一以主路画面坐标为基准）'
+            : (irOnlySource ? 'IR 热成像视频流地址（纯 IR 单光模型）' : sourceUrlPlaceholder)"
         >
           <template #prefix>
             <LinkOutlined style="color: var(--text-muted)" />
@@ -73,16 +78,24 @@
         <span class="onvif-scan-hint">支持海康/大华/宇视等标准 ONVIF 摄像头</span>
       </div>
       <a-form-item
-        v-if="form.source_type !== 'upload' && hasIrModel"
-        label="IR 源地址"
+        v-if="form.source_type !== 'upload' && needsDualSource"
+        label="副路（IR 热成像）地址"
         name="source_url_ir"
         required
       >
-        <a-input v-model:value="form.source_url_ir" placeholder="IR 视频流地址（双光模型必填）">
+        <a-input v-model:value="form.source_url_ir" placeholder="IR 热成像视频流地址（双光模型必填，需与主路同轴同视场）">
           <template #prefix>
             <LinkOutlined style="color: var(--text-muted)" />
           </template>
         </a-input>
+        <div class="ir-registration-hint">
+          <template v-if="form.task_type === 'stream'">
+            双光检测要求两路画面同轴、同视场且分辨率比例一致。若两枚镜头或两个摄像头存在视差/画面错位，请在下方填写「双光空间配准」矩阵，否则热成像检出的框会错位显示在 RGB 画面上。
+          </template>
+          <template v-else>
+            图片/视频任务按两路同轴同视场处理，不支持运行时空间配准；若素材存在明显错位，请先裁剪/对齐两路画面，或改用实时视频流并配置配准矩阵。
+          </template>
+        </div>
       </a-form-item>
     </div>
   </div>
@@ -115,16 +128,20 @@ interface SourceTypes {
   rtsp: boolean
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   form: SourceForm
   hasAnyModelSelected: boolean
   hasIrModel: boolean
+  /** 是否需要主路 + 副路两路源（双光模型，或 RGB/IR 单光模型混用）。 */
+  needsDualSource?: boolean
+  /** 纯 IR 单模态：只需要一路热成像源。 */
+  irOnlySource?: boolean
   allowedSourceTypes: SourceTypes
   sourceUrlPlaceholder: string
   onvifScanning: boolean
   rgbFiles: File[]
   irFiles: File[]
-}>()
+}>(), { needsDualSource: false, irOnlySource: false })
 
 const emit = defineEmits<{
   'update:rgbFiles': [files: File[]]
@@ -170,23 +187,16 @@ function onFileChange(e: Event, type: 'rgb' | 'ir') {
 </script>
 
 <style scoped>
-.form-section {
-  margin-bottom: 16px;
-  padding: 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+.data-source-section {
+  display: flex;
+  flex-direction: column;
 }
 
-.section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color);
+.ir-registration-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted, #94a3b8);
 }
 
 .source-type-item {
@@ -221,18 +231,18 @@ function onFileChange(e: Event, type: 'rgb' | 'ir') {
 
 .upload-zone {
   width: 100%;
-  border: 1px dashed var(--border-color);
-  border-radius: 8px;
-  padding: 24px;
+  border: 1px dashed var(--border-color, #cbd5e1);
+  border-radius: 10px;
+  padding: 20px 16px;
   text-align: center;
   cursor: pointer;
-  transition: all 0.3s;
-  background: var(--bg-input);
+  transition: all 0.2s;
+  background: var(--bg-secondary, #f8fafc);
 }
 
 .upload-zone:hover {
-  border-color: var(--primary-blue);
-  background: rgba(0, 102, 204, 0.02);
+  border-color: var(--primary-blue, #4a90d9);
+  background: rgba(74, 144, 217, 0.06);
 }
 
 .upload-zone .icon {
