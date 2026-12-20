@@ -85,6 +85,10 @@ $token = $null
 $taskId = $null
 $oldDataDir = $env:FIREGUARD_DATA_DIR
 $oldPort = $env:FIREGUARD_PORT
+$oldRaw = $env:RECORD_RAW_HLS
+# 本用例要覆盖原始证据通道（P7/D9/D9b），而产品默认已关闭原始录制
+# （观看走烧框流）。这里显式开启，避免"默认配置下用例恒失败"被误判为回归。
+$env:RECORD_RAW_HLS = "1"
 
 function Add-Result([string]$Group, [string]$Name, [bool]$Ok, [string]$Detail = "") {
     [void]$results.Add([pscustomobject]@{ Group = $Group; Item = $Name; Ok = $Ok; Detail = $Detail })
@@ -543,6 +547,7 @@ finally {
 
     $env:FIREGUARD_DATA_DIR = $oldDataDir
     $env:FIREGUARD_PORT = $oldPort
+    $env:RECORD_RAW_HLS = $oldRaw
 
     if ($KeepData) {
         Write-Host "  数据已保留: $dataDir"
