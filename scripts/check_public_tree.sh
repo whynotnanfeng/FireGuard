@@ -36,7 +36,7 @@ fi
 # 3) Content patterns that leak internal planning / local machine details.
 # Only text files are scanned; generated schema/JSON lock files are excluded.
 # .gitignore legitimately lists internal ignore patterns, so it is excluded from the content scan.
-files=$(git ls-files | grep -vE '\.(png|jpe?g|gif|webp|ico|woff2?|ttf|onnx|lock)$|^(SBOM\.json|docs/api/openapi\.json|\.gitignore)$' || true)
+files=$(git ls-files | grep -vE '\.(png|jpe?g|gif|webp|ico|woff2?|ttf|onnx|lock)$|^(SBOM\.json|docs/api/openapi\.json|\.gitignore|scripts/check_public_tree\.sh)$' || true)
 if [ -n "$files" ]; then
   leaks=$(echo "$files" | while IFS= read -r f; do
     [ -f "$f" ] || continue
