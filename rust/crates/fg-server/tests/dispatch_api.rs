@@ -1,4 +1,4 @@
-//! 任务分发协议测试（M1-03 / M3-02）。
+//! 任务分发协议测试。
 //!
 //! - 用 `std::net::TcpListener` 起最小 HTTP mock worker，验证 execute/stop 的
 //!   请求形状、HMAC 签名、202/409/500 映射与超时；

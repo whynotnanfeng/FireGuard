@@ -63,7 +63,7 @@ $dmlCache = Join-Path $dist "ort-dml"
 if (-not (Test-Path (Join-Path $dmlCache "onnxruntime.dll"))) {
     Write-Step "Fetching onnxruntime-directml runtime"
     New-Item -ItemType Directory -Force -Path $dmlCache | Out-Null
-    $py = "E:\antigravity\venvs\fireguard_env\Scripts\python.exe"
+    $py = if ($env:FIREGUARD_PYTHON) { $env:FIREGUARD_PYTHON } else { "python" }
     if (-not (Test-Path $py)) { $py = "python" }
     $wheelDir = Join-Path $env:TEMP "fg-ort-dml"
     New-Item -ItemType Directory -Force -Path $wheelDir | Out-Null
@@ -88,7 +88,10 @@ foreach ($dll in @("onnxruntime.dll", "DirectML.dll", "onnxruntime_providers_sha
 # Optional CUDA add-on: GPU build of ONNX Runtime plus CUDA/cuDNN runtime DLLs.
 $ortCandidates = @()
 if ($env:ONNXRUNTIME_DIR) { $ortCandidates += $env:ONNXRUNTIME_DIR }
-$ortCandidates += "E:\antigravity\venvs\fireguard_env\Lib\site-packages\onnxruntime\capi"
+if ($env:FIREGUARD_PYTHON) {
+    $pySite = Split-Path -Parent (Split-Path -Parent $env:FIREGUARD_PYTHON)
+    $ortCandidates += (Join-Path $pySite "Lib\site-packages\onnxruntime\capi")
+}
 $ortDir = $null
 foreach ($dir in $ortCandidates) {
     if (Test-Path (Join-Path $dir "onnxruntime_providers_cuda.dll")) { $ortDir = $dir; break }

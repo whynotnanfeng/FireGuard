@@ -34,7 +34,7 @@ pub struct TaskFilter {
 
 /// 新任务写入参数；字段与 `tasks` 表一一对应。
 ///
-/// 模型绑定不再写 `tasks.model_id`（P-B11 已删除该列），由调用方随后写
+/// 模型绑定不再写 `tasks.model_id`，由调用方随后写
 /// `task_models`；主模型 = `order_index` 最小的一条。
 pub struct NewTask<'a> {
     pub id: &'a str,
@@ -905,8 +905,8 @@ impl ModelRepository {
         Ok(())
     }
 
-    /// 模型删除守卫：任务的模型绑定只在 `task_models`（`tasks.model_id`
-    /// 已由 P-B11 删除）。多模型任务的第 2..N 个模型同样会命中。
+    /// 模型删除守卫：任务的模型绑定只在 `task_models`（`tasks.model_id` 列已移除）。
+    /// 多模型任务的第 2..N 个模型同样会命中。
     pub async fn tasks_referencing_model(&self, model_id: &str) -> sqlx::Result<Vec<String>> {
         let rows = self
             .pool

@@ -1,4 +1,4 @@
-//! 从事件契约生成前端 TypeScript 类型（P-C08）。
+//! 从事件契约生成前端 TypeScript 类型。
 //!
 //! 用法：`cargo run -p fg-contracts --example gen_ts`
 //! 产物：`frontend/src/types/contracts.ts`。生成结果幂等，可重复执行。
@@ -27,7 +27,7 @@ const HEADER: &str = "\
 //
 // 来源：rust/crates/fg-contracts/src/events.rs（Event / EventPayload 及其载荷结构）。
 // 注意：TaskDetectionEvent.outputs 承载 fg-domain 的 InferenceOutput，领域层未派生
-// JsonSchema，当前生成为 unknown[]；结果契约（M1-02）定型后再补全具体字段。
+// JsonSchema，当前生成为 unknown[]；结果契约定型后再补全具体字段。
 ";
 
 fn main() -> Result<()> {

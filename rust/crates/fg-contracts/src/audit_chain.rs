@@ -1,4 +1,4 @@
-//! 审计哈希链（M5-04）：不可篡改审计记录的最小契约。
+//! 审计哈希链：不可篡改审计记录的最小契约。
 //!
 //! 字段口径（与 `audit_logs` 一一对应，见 `fg-store::audit::AuditEntry`）：
 //! `id`、`occurred_at_ms`、`user_id`、`username`、`action`、`resource`、`detail`、

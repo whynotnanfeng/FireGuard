@@ -49,7 +49,7 @@ All notable changes to the FireGuard project will be documented in this file.
   序号，新告警从其后继续编号（`AlertRepository::alert_ids_for_task` + `AlertManager::with_next_id`）。
 - **验收脚本单元素数组误判**：`test_modalities.ps1` 的 `$shots = if (...) { @(...) }` 会把单元素
   数组解包为对象，`.Count` 为 `null` 导致"仅 1 张截图"时误报失败；改为先初始化数组再直接赋值。
-- **角色/注释文档**：`CLAUDE.md` 更新融合算法、模型说明。
+- **文档与注释**：更新融合算法与模型说明。
 
 ## [Unreleased] - 2026-12-16 "角色视觉统一 / 看板普通页小屏 / 组织共享流程"
 
@@ -291,10 +291,6 @@ All notable changes to the FireGuard project will be documented in this file.
 - 组织与规则新增改为严格创建：重复 ID 返回 409（`POST /organizations`、`POST /rules`），
   更新分别走路径接口；注册重名用户名也统一为 409。
 - 审计日志：Web 端把动作代码（如 `organization.create`）显示为中文，未知代码按段翻译。
-- 四版统一到 `E:\FireGuard\`：本版为 `fireguard-dev`，另有 `fireguard-gitlab`、`fireguard-github`、`fireguard-ruanzhu`。
-- 数据库 `fire_detection.db` 中 6 条模型/任务/结果绝对路径随目录迁移更新，完整性校验通过。
-- `ruanzhu` 存档版恢复 24 项软著材料（来自 dev 历史 `1980b39`），并完成前端 UI 汉化。
-- 更新 `PROJECT_VARIANTS.md`、`CLAUDE.md` 的版本关系与推送纪律。
 
 ## [v3.0.0] - 2026-11-16 "Rust Core Edition"
 
@@ -746,7 +742,7 @@ V5.0 尝试客户端 Canvas overlay 渲染检测框，但因 hls.js 缓冲延迟
   - **影响文件**：`backend/app/services/media_server.py`、`backend/app/services/registry.py`。
 
 - **MediaMTX 配置文件路径错误**:
-  - **问题根因**：MediaMTX 使用过时的配置文件路径 `E:\FireGuard\simulator\bin\mediamtx.yml`，而非更新后的 `E:\FireGuard\bin\mediamtx.yml`。
+  - **问题根因**：MediaMTX 使用过时的配置文件路径（`simulator` 目录下），而非更新后的 `bin/mediamtx.yml`。
   - **修复方案**：修正 MediaMTX 启动时的配置文件路径。
   - **效果**：MediaMTX 使用正确的端口配置，FFmpeg 能够正常读取帧。
 

@@ -1,6 +1,6 @@
 # systemd 部署（边缘常驻 profile）
 
-对应开发计划 5.4：便携/边缘版需要 7×24 常驻、看门狗自重启、开机自启、无 UI 运行。
+便携/边缘版需要 7×24 常驻、看门狗自重启、开机自启、无 UI 运行。
 文件：[`fireguard-edge.service`](./fireguard-edge.service)。
 
 ## 与容器的关系（二选一）
@@ -66,6 +66,5 @@ unit 只负责运行，不包含升级逻辑。建议流程：新版本解压到
 
 ## 参考
 
-- edge profile 能力清单：`docs/development/development-plan.md` 5.4
-- 生命周期 profile 化：P-C04
+- portable/edge profile 能力清单见 [portable/README.md](../../docs/portable/README.md)
 - 容器变体：`deploy/Dockerfile.edge`

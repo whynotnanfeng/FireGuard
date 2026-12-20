@@ -30,10 +30,10 @@ pub enum BlobKind {
 ///
 /// 便携版使用本地文件系统；中心版可切到 S3/MinIO（feature `object-store`）。
 ///
-/// **本轮边界**：只做读取/URL 注入。上传与结果写盘仍走本地目录，对象回传由
-/// M2-04 接入；因此 S3 模式下的预签名 URL 只有在对象已同步到桶里后才可访问。
+/// **当前边界**：只做读取/URL 注入。上传与结果写盘仍走本地目录，对象回传接入后，
+/// S3 模式下的预签名 URL 才可访问（对象已同步到桶里）。
 pub enum BlobBackend {
-    // 本地目录在 M2-04 对象回传前只用于装配，URL 生成本身不需要路径对象。
+    // 本地目录只用于装配，URL 生成本身不需要路径对象。
     #[allow(dead_code)]
     Local {
         results_dir: PathBuf,
@@ -129,7 +129,7 @@ impl BlobBackend {
     }
 }
 
-/// 对象键：与本地路径一一对应，便于 M2-04 直接按同一布局同步。
+/// 对象键：与本地路径一一对应，便于按同一布局同步。
 #[cfg(feature = "object-store")]
 fn object_key(kind: BlobKind, user_id: &str, task_id: &str, file: &str) -> String {
     match kind {

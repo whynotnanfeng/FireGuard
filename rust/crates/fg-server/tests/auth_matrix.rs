@@ -1,4 +1,4 @@
-//! 鉴权矩阵与限流锁定的端到端测试（P-A02/P-A03/P-A05/P-A06/P-A07）。
+//! 鉴权矩阵与限流锁定的端到端测试。
 //!
 //! 用真实的临时 SQLite + `AppState` + `build_router`，通过 `tower::ServiceExt::oneshot`
 //! 发请求，覆盖：匿名拒绝、登录/注册/me 场景、跨用户越权、`/webrtc` 路径校验、
@@ -330,7 +330,7 @@ async fn auth_scenarios_match_python_suite() {
         "HTTP 直连不应加 Secure: {cookie}"
     );
 
-    // P-A05：反向代理声明 HTTPS 时 Cookie 必须带 Secure。
+    // 反向代理声明 HTTPS 时 Cookie 必须带 Secure。
     let (status, headers, body) = call(
         &router,
         Request::builder()
@@ -870,7 +870,7 @@ async fn notifications_are_isolated_per_user() {
     assert!(leaked.is_err(), "用户 A 不应收到用户 B 的任务通知");
 }
 
-/// P-B11：`tasks.model_id` 列已删除，API 兼容字段必须由主模型绑定派生。
+/// `tasks.model_id` 列已移除，API 兼容字段必须由主模型绑定派生。
 #[tokio::test]
 async fn task_api_derives_model_id_from_primary_binding() {
     let _gate = gate().await;

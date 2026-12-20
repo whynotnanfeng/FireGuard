@@ -1,4 +1,4 @@
-//! OIDC（OAuth2 Authorization Code）最小可用 SSO 接入（M5-03）。
+//! OIDC（OAuth2 Authorization Code）最小可用 SSO 接入。
 //!
 //! 配置（全部通过环境变量，未配置时 `/auth/oidc/start` 返回 501）：
 //! - `OIDC_ISSUER`：IdP issuer，用于 `/.well-known/openid-configuration` discovery；

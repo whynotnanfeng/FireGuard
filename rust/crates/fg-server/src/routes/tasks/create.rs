@@ -87,7 +87,7 @@ fn validate_model_inputs(supported: &[String], selected: &[String]) -> ApiResult
 }
 
 /// 模型是否要求双光（RGB+IR）输入。文件任务没有配对的 IR 源，选了这类模型
-/// 会“创建成功、执行完成、零检测”，因此在创建期直接拒绝（P-B01）。
+/// 会“创建成功、执行完成、零检测”，因此在创建期直接拒绝。
 fn requires_rgbir(input_types: &[String]) -> bool {
     input_types.iter().any(|t| t == "rgb") && input_types.iter().any(|t| t == "ir")
 }
@@ -206,7 +206,7 @@ pub async fn create(
     }
     let primary = primary_model.ok_or_else(|| ApiError::not_found("Model not found"))?;
 
-    // 模型绑定统一落到 task_models（tasks.model_id 已由 P-B11 删除）。
+    // 模型绑定统一落到 task_models。
     // 单模型表单也写一条 order_index=0 的绑定，保证主模型派生规则一致。
     struct ModelBinding {
         model_id: String,

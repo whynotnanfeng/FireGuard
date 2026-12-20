@@ -299,7 +299,7 @@ fn golden_baseline_matches() {
     assert_close(&actual, &expected);
 }
 
-/// 融合 + 跟踪的确定性金标准（M0-10 C1）。
+/// 融合 + 跟踪的确定性金标准。
 ///
 /// 与上面的检测金标准互补：不依赖模型文件与 `onnxruntime.dll`，纯 CPU 跑
 /// WBF 融合与跟踪状态机，覆盖"多模型重叠框合并、fire/smoke 并存、链式重叠、

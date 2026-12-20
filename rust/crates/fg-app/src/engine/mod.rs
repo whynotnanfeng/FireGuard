@@ -114,7 +114,7 @@ impl Engine {
 
         // 进程启动即清理上一进程遗留的会话归属：open_database 已把异常退出的
         // running/initializing/queued 标记为 failed，这里再清空 failed/pending
-        // 上的 stale owner，使任务可被重新执行接管（M2-05）。
+        // 上的 stale owner，使任务可被重新执行接管。
         let reconcile_pool = pool.clone();
         let own_owner = format!("{}-{}", cfg.profile.as_str(), std::process::id());
         tokio::spawn(async move {

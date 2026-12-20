@@ -1,14 +1,11 @@
-//! 跨流动态批处理、GPU 共享预算与优先级抢占降级（M4-01..M4-03）。
+//! 跨流动态批处理、GPU 共享预算与优先级抢占降级。
 //!
-//! # 与 M0 基准的关系
+//! # 参数默认值
 //!
-//! [`BatchConfig`] 的 `max_batch` / `wait_window_ms` / `latency_budget_ms` 是**设计输入**，
-//! 必须由 M0 的「动态批处理延迟-吞吐曲线」实测决定（见 `development-plan.md` 第 6 章 M4、
-//! 第 8.2 节）。本文件提供的默认值只是保守占位值，用于让模块可编译、可单测，
-//! **不得**作为验收指标，也不得据此宣称达到 M4 吞吐目标。
-//!
-//! 同理，[`GpuSharingConfig`] 的显存预算与会话数默认值仅作保守回落，
-//! 真实取值由 M0 的显存占用 / 单卡多进程竞争基准推导。
+//! [`BatchConfig`] 的 `max_batch` / `wait_window_ms` / `latency_budget_ms` 与
+//! [`GpuSharingConfig`] 的显存预算、会话数默认值均为保守占位值，用于让模块可编译、
+//! 可单测；生产取值应基于目标硬件的延迟-吞吐与显存占用实测调整，
+//! 不应把默认值直接当作吞吐验收指标。
 //!
 //! # 实现边界（重要）
 //!
@@ -1037,7 +1034,7 @@ impl GpuBudget {
     }
 }
 
-// ---------- 进程级批服务（M4-01 运行时接线） ----------
+// ---------- 进程级批服务 ----------
 //
 // 生命周期：进程级 `OnceLock`，首次调用 [`batch_service`] 时按环境变量创建，
 // 之后一直存活到进程退出（不参与热更；改配置需重启）。每个 `(模型, gpu)` 键
@@ -1515,7 +1512,7 @@ mod tests {
         panic!("等待 runner 启动超时");
     }
 
-    // ---------- M4-01 动态批处理 ----------
+    // ---------- 动态批处理 ----------
 
     #[tokio::test]
     async fn full_batch_triggers_immediately() {
@@ -1969,7 +1966,7 @@ mod tests {
         assert_eq!(clock.now_ms(), 5);
     }
 
-    // ---------- M4-02 GPU 共享与显存预算 ----------
+    // ---------- GPU 共享与显存预算 ----------
 
     fn gpu_config(mode: GpuSharingMode) -> GpuSharingConfig {
         GpuSharingConfig {
@@ -2086,7 +2083,7 @@ mod tests {
         ));
     }
 
-    // ---------- M4-03 抢占与降级 ----------
+    // ---------- 抢占与降级 ----------
 
     #[test]
     fn preemption_degrades_lower_priority() {

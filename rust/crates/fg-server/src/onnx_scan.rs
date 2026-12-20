@@ -1,4 +1,4 @@
-//! 最小 ONNX protobuf 扫描器（P-A09 模型上传校验的算子/资源准入）。
+//! 最小 ONNX protobuf 扫描器。
 //!
 //! 上传的 ONNX 是不可信输入。这里不引入完整 protobuf/onnx 依赖，而是手写 wire 级解析，
 //! 只提取安全准入需要的字段：

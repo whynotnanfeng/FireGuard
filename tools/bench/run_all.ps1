@@ -1,4 +1,4 @@
-﻿# 基准编排（M0-07）：依次运行 infer / media / storage 并汇总。
+﻿# 基准编排：依次运行 infer / media / storage 并汇总。
 #
 # 只报告不判定；外推数字不得写入验收标准。
 #

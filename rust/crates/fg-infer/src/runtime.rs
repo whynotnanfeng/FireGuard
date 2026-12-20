@@ -164,7 +164,7 @@ impl InferenceRuntime {
         ))
     }
 
-    /// 带熔断的推理入口（P-B05）：`run` 应调用 [`Detector::detect_checked`]，
+    /// 带熔断的推理入口：`run` 应调用 [`Detector::detect_checked`]，
     /// 连续失败达到阈值后重建会话一次并重试，仍失败返回显式错误。
     ///
     /// 注意：`run` 若调用会吞错返回空的 [`Detector::detect`]，熔断不会触发。

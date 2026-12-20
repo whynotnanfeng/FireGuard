@@ -1,4 +1,4 @@
-//! 调度 API（M3-01..M3-05）：把进程内逻辑调度器暴露为 worker 注册/心跳/排水与
+//! 调度 API：把进程内逻辑调度器暴露为 worker 注册/心跳/排水与
 //! 分配查询接口。
 //!
 //! ## 定位
@@ -19,7 +19,7 @@
 //! - `WORKER_DRAIN_GRACE_MS`：排水宽限（默认 60000，`0` 关闭）；
 //! - `SCHEDULER_FAILOVER_INTERVAL_SECS`：自动故障巡检间隔（默认 10，`0` 关闭）。
 //!
-//! ## 自动重派发（M3-04）
+//! ## 自动重派发
 //! `build_router` 幂等启动一个巡检循环，周期调用 [`run_failover_cycle`]：
 //! ① `scheduler.failover` 产出重分配决策；② 仅 `FIREGUARD_DISPATCH_MODE=worker`
 //! 时把 `Reassigned` 决策投递到新 worker；③ 派发失败用 `scheduler.requeue` 放回
@@ -174,7 +174,7 @@ fn map_schedule_error(err: ScheduleError) -> ApiError {
     }
 }
 
-// ---------- 自动重派发（M3-04） ----------
+// ---------- 自动重派发 ----------
 
 /// 单次重派发的结果，直接回给手动触发接口并写审计。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

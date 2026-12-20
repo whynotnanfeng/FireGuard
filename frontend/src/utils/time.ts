@@ -1,5 +1,5 @@
 /**
- * 服务端时间解析与本地展示（P-B10）。
+ * 服务端时间解析与本地展示。
  *
  * 存储统一为 UTC epoch 毫秒，API 输出统一为
  * `YYYY-MM-DDTHH:MM:SS.mmm+08:00`（`fg_domain::time::ms_to_iso`）。

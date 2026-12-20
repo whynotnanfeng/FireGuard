@@ -14,7 +14,7 @@ pub enum Profile {
     /// 便携桌面版：双击启动，关浏览器即退出（v3.0.0 现有行为）。
     #[default]
     PortableDesktop,
-    /// 便携边缘版：常驻、忽略心跳自动退出，可无 UI 运行（P-C04 / 5.4）。
+    /// 便携边缘版：常驻、忽略心跳自动退出，可无 UI 运行。
     PortableEdge,
     /// 平台版控制节点：Web 控制面，常驻。
     PlatformControl,

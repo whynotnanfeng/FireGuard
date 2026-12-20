@@ -1,4 +1,4 @@
-//! RBAC / 组织 / 审计链 / OIDC 接线测试（M5-03 / M5-04）。
+//! RBAC / 组织 / 审计链 / OIDC 接线测试。
 //!
 //! 全部使用真实临时 SQLite + `build_router` + `tower::ServiceExt::oneshot`；
 //! OIDC 用 `std::net::TcpListener` 起本地 mock IdP，不访问外网。

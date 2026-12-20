@@ -1,6 +1,6 @@
-﻿# 推理基准（M0-07，A 档）：batch 1/2/4/8 的延迟 / 吞吐 / 显存采样。
+﻿# 推理基准：batch 1/2/4/8 的延迟 / 吞吐 / 显存采样。
 #
-# 设计原则（开发文档 8.2）：
+# 设计原则：
 #   - 只报告，不判定；外推数字不得写入验收标准。
 #   - 每条结果标注 kind = measured | extrapolated 与 tier (A/B/C)。
 #   - 参数化、可重复；产物只写 tools/bench/out/ 或指定 -OutDir。
@@ -96,7 +96,7 @@ $status = "ok"
 
 if ($DryRun) {
     $mode = "dry-run"
-    # 参考点：GTX 1060 Max-Q，720p 单模型约 30ms/帧（见项目 CLAUDE.md 实测记录）。
+    # 参考点：GTX 1060 Max-Q，720p 单模型约 30ms/帧。
     $baseLatency = 30.0
     $baseVram = 900.0
     foreach ($b in $BatchSizes) {

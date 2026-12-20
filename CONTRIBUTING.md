@@ -21,7 +21,7 @@ packaging/   Windows assembly + Inno Setup
 docs/        public documentation (portable/, platform/, reference/)
 ```
 
-Planned directories, created by tasks in the internal development plan:
+Additional directories:
 
 ```
 sdk/python-model-adapter/          model adapter SDK
@@ -125,7 +125,7 @@ regenerate and commit it together with any API change.
 
 - `main` is the single source of truth and must always be green.
 - Release preparation happens on `release/<version>` branches; hotfixes are cherry-picked back to `main`.
-- No long-lived feature branches forked from archived copies — `fireguard-github` / `gitlab` / `ruanzhu` are archives only.
+- No long-lived feature branches forked from archived copies.
 
 ## Commit messages — Conventional Commits
 

@@ -1,11 +1,11 @@
-# FireGuard 性能基线（M0-07）
+# FireGuard 性能基线
 
-> 本文件是 `tools/bench/` 的**报告交付物**，补齐 M0-07 的"瓶颈排序 + 外推模型 + 目标硬件预算区间"。
-> **硬规则（开发文档 8.2）：`extrapolated` / `estimated` 数字不得写入验收标准，只作设计输入。**
+> 本文件是 `tools/bench/` 的**报告交付物**：瓶颈排序、外推模型与目标硬件预算区间。
+> **硬规则：`extrapolated` / `estimated` 数字不得写入验收标准，只作设计输入。**
 > 真机到位后必须重跑并复算 M3/M4 目标；本文件中的"实测"只代表下表中的这一台开发笔记本。
 
 - 报告日期：2026-12-08（Asia/Shanghai）
-- 实测主机：`DESKTOP-OFODS7M`
+- 实测主机：开发笔记本（Windows 10）
 - 数据来源：`tools/bench/out/`（已 gitignore，可随时重跑覆盖）
 
 ---
@@ -27,14 +27,14 @@
 
 | 项 | 值 | 采集方式 |
 |---|---|---|
-| 主机 | DESKTOP-OFODS7M | `$env:COMPUTERNAME` |
+| 主机 | 开发笔记本（主机名略） | — |
 | OS | Windows 10 (19045) | `Environment.OSVersion` |
 | CPU | Intel Core i7-8750H，6 核 / 12 线程，2.2 GHz | `Win32_Processor` |
 | 内存 | 15.8 GB | `Win32_ComputerSystem.TotalPhysicalMemory` |
 | 磁盘 | 2× SATA SSD：Micron 1100 512 GB、Colorful SL500 1 TB（无 NVMe） | `Get-PhysicalDisk` |
 | `%TEMP%` 所在盘 | C:（Micron SATA SSD），基准写入落在这里 | `$env:TEMP` |
 | GPU | NVIDIA GeForce GTX 1060 Max-Q，6144 MiB，驱动 581.57 | `nvidia-smi` |
-| sqlite3 | 3.45.3（`D:\Anaconda\Library\bin\sqlite3.exe`） | `sqlite3 --version` |
+| sqlite3 | 3.45.3 | `sqlite3 --version` |
 | PowerShell | 5.1（脚本按 PowerShell 5 兼容编写） | `$PSVersionTable` |
 
 ### 1.2 实测命令
@@ -106,7 +106,7 @@ powershell -ExecutionPolicy Bypass -File tools\bench\bench_media.ps1 -DryRun
 ### 2.1 逐条依据说明
 
 - **推理（排名 1）**：`docs/reference/test-cases.md` 实测 GTX 1060 Max-Q + DirectML：720p 单模型约
-  30 ms/帧（`CLAUDE.md`），双模型合计 82–110 ms/帧；CPU 推理 190–235 ms/帧。
+  30 ms/帧，双模型合计 82–110 ms/帧；CPU 推理 190–235 ms/帧。
   按 15 fps/路：单模型每路占用 GPU 时间 = 15 × 30 ms = **0.45 GPU·秒/秒**，即单卡理论上限约 2.2 路；
   50 路 15 fps ≈ 22.5 张 GTX 1060 当量，500 路 ≈ 225 张当量。降到 5 fps 时分别 ÷3。
   这是**项目已有实测**（不是本机本轮实测），跨 GPU 代际换算见 3.2。
@@ -114,7 +114,7 @@ powershell -ExecutionPolicy Bypass -File tools\bench\bench_media.ps1 -DryRun
   GPU 硬解约 2%；折算到本机 12 线程约 1.0–1.5 vCPU/路（1080p），按像素比 0.444 折到 720p 为
   0.45–0.65 vCPU/路。属**项目已有数据 + 公式推导**，非本轮实测。
 - **编码（排名 3）**：本轮没有 libx264 编码基准，系数 0.1–0.25 vCPU/路（720p@10 fps，veryfast 级）
-  是**estimated**，`TO VERIFY`。无硬件编码器时 `fg-media` 回退 libx264（见 `CLAUDE.md`）。
+  是**estimated**，`TO VERIFY`。无硬件编码器时 `fg-media` 回退 libx264。
 - **磁盘（排名 4）**：码率不是拍脑袋——`rust/crates/fg-media/src/ffmpeg.rs::target_bitrate`
   规定 1080p30 ≈ 6 Mbps 线性缩放并钳制在 1–16 Mbps。720p@10 fps 计算值 0.89 Mbps 被钳到
   **1 Mbps/路**；500 路即 62.5 MB/s，与实测单块 SATA SSD 117 MB/s 对比只剩不到 2 倍余量，

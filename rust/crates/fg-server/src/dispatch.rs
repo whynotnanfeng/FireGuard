@@ -1,4 +1,4 @@
-//! 任务分发协议（M1-03 / M2-03 / M3-02）：control 把任务派发到已注册 worker。
+//! 任务分发协议：control 把任务派发到已注册 worker。
 //!
 //! ## 默认行为不变
 //! `FIREGUARD_DISPATCH_MODE` 默认 `local`：本模块不参与执行路径，control 仍在本机

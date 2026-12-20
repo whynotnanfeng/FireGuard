@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 description = "FireGuard 平台抽象：进程/控制台/对话框、目录解析、生命周期 profile 与密钥托管"
 
-# 依赖门禁（P-C04）：平台层是最底层，只允许 std 与少量基础库。
+# 依赖门禁：平台层是最底层，只允许 std 与少量基础库。
 # 禁止依赖任何 fg-* 业务 crate，也禁止 axum/sqlx/ort/reqwest/tokio。
 [dependencies]
 base64 = "0.22"

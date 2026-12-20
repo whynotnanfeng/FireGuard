@@ -78,7 +78,7 @@ async fn async_main() -> Result<()> {
     let (file_writer, _guard) = tracing_appender::non_blocking(file_appender);
     std::mem::forget(_guard);
 
-    // 结构化日志（P-C11）：`LOG_FORMAT=json` 时输出 JSON 行；默认保持原文本格式，
+    // 结构化日志：`LOG_FORMAT=json` 时输出 JSON 行；默认保持原文本格式，
     // 不改变现有日志的阅读与采集方式。
     let json_logs = std::env::var("LOG_FORMAT")
         .map(|value| value.trim().eq_ignore_ascii_case("json"))
@@ -128,7 +128,7 @@ async fn async_main() -> Result<()> {
     );
     match cfg.secret_status {
         SecretStatus::Migrated => {
-            tracing::warn!("检测到 instance.json 中的明文 JWT 密钥，已加密重写（P-A08）")
+            tracing::warn!("检测到 instance.json 中的明文 JWT 密钥，已加密重写")
         }
         SecretStatus::Generated => tracing::info!("已生成新的 JWT 签名密钥（密文存储）"),
         SecretStatus::Explicit => tracing::info!("JWT 密钥来自 SECRET_KEY 环境变量（不落盘）"),

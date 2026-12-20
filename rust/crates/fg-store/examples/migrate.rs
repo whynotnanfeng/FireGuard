@@ -1,4 +1,4 @@
-//! 数据库迁移 CLI（M0-04）。
+//! 数据库迁移 CLI。
 //!
 //! 用法：
 //!   cargo run -p fg-store --example migrate -- --db data/fireguard.db --status

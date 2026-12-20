@@ -1,4 +1,4 @@
-//! 告警通知渠道测试（M5-02）：Webhook 签名/payload/重试/去重/未配置不发送。
+//! 告警通知渠道测试：Webhook 签名/payload/重试/去重/未配置不发送。
 //!
 //! 用 `std::net::TcpListener` 起一个最小 HTTP mock 服务端，不联网、不依赖 Docker。
 //! 签名用独立实现的 HMAC-SHA256 复算，避免和被测代码共用同一份签名逻辑。

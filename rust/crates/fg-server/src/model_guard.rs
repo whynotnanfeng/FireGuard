@@ -1,4 +1,4 @@
-//! 模型上传校验与沙箱边界（P-A09）。
+//! 模型上传校验与沙箱边界。
 //!
 //! 上传的 ONNX 属于不可信输入：可能是损坏文件、伪装成 `.onnx` 的可执行/脚本，
 //! 或引用外部数据（模型把权重指向任意本地路径，加载时由运行时读取）。这里做
@@ -10,7 +10,7 @@
 //! - 结构化扫描（[`crate::onnx_scan`]）：外部数据引用、算子白名单、
 //!   节点/子图深度/权重声明上限；字节级 `external_data` 扫描保留作兜底。
 //!
-//! 签名验证属于模型供应链（M1-06）：[`ModelLimits::require_attestation`]
+//! 签名验证属于模型供应链：[`ModelLimits::require_attestation`]
 //! 是预留开关，默认关闭；接入证书/签名校验后在这里要求模型附带可信来源证明。
 
 use std::fmt;
@@ -32,7 +32,7 @@ const SCAN_CHUNK_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelLimits {
     pub max_bytes: u64,
-    /// 预留：M1-06 接入签名/来源证明后置为 true，要求模型携带可信签名。
+    /// 预留：接入签名/来源证明后置为 true，要求模型携带可信签名。
     pub require_attestation: bool,
 }
 

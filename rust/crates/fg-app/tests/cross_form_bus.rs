@@ -1,4 +1,4 @@
-//! 事件总线跨形态一致性测试（M1-10）。
+//! 事件总线跨形态一致性测试。
 //!
 //! 同一组业务消息分别在便携版 [`NotificationBus`]（进程内 broadcast，`serde_json::Value`
 //! 载荷）与契约层 [`InMemoryEventBus`]（类型化 [`Event`]，带 offset 与 replay）上发布，

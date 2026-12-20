@@ -1,6 +1,6 @@
 # Helm 部署（M 档，50–500 路）
 
-对应开发计划 2.4：控制面多副本 + 数据面 worker 独立扩缩容 + GPU 感知调度。
+部署形态：控制面多副本 + 数据面 worker 独立扩缩容 + GPU 感知调度。
 Chart：[`fireguard/`](./fireguard)。
 
 ## 当前状态（务必先读）
@@ -78,6 +78,5 @@ NVIDIA device plugin。只调度到 GPU 节点时取消 `workers.inference.nodeS
 
 ## 参考
 
-- 规模分档：`docs/development/development-plan.md` 2.4
-- 容器镜像：9.3
-- 调度（M3）与动态批处理（M4）：第 6 章
+- 规模分档见 [platform/README.md](../../docs/platform/README.md)
+- 容器镜像见 `deploy/Dockerfile`

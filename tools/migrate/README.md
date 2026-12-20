@@ -1,6 +1,6 @@
 # 数据库迁移工具
 
-> 由任务 **M0-04** 创建，实现位于 `rust/crates/fg-store/src/migrate.rs`（P-C07）。
+> 实现位于 `rust/crates/fg-store/src/migrate.rs`。
 > 本文档目录只保留说明与脚本位置，迁移定义不放在这里。
 
 ## 用途
@@ -18,9 +18,9 @@
 | 版本 | 说明 | 可回滚 |
 |---|---|---|
 | 1 | 基线：v3.0.0 全部业务表、索引与后补列（`baseline v3.0.0 schema`） | 否（回滚等于删除全部业务表） |
-| 2 | 新增 `audit_logs` 表与 `occurred_at_ms` 索引（P-A07 审计存储） | 是 |
+| 2 | 新增 `audit_logs` 表与 `occurred_at_ms` 索引 | 是 |
 
-后续迁移只允许新增表/索引/列；破坏性变更（如 P-B11 删除 `tasks.model_id`）
+后续迁移只允许新增表/索引/列；破坏性变更（如删除 `tasks.model_id`）
 必须拆成“新增 → 回填 → 删除”两步并另开版本。
 
 ## 用法
@@ -63,6 +63,6 @@ cargo run -p fg-store --example migrate -- --db ..\data\fireguard.db --down 1
 
 ## 参考
 
-- M0-04：内部开发文档第 6 章（不入库，向团队索取）
+- 迁移定义：`rust/crates/fg-store/src/migrate.rs`
 - 存储 schema 重构：0.5 A 类第 4 项
 - 数据库文档：`docs/reference/database.md`（描述 v3.0.0 现状，迁移后重写）

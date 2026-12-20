@@ -1,6 +1,6 @@
 //! worker 角色（media / inference / fusion）。
 //!
-//! **M1-03 / M2-03 / M3-02 接线**：worker 与 control 共用 `fg_app::boot` 装配的内核
+//! **worker 与 control 接线**：共用 `fg_app::boot` 装配的内核
 //! 与数据库，在健康端点之外新增 `/internal/tasks/{id}/execute|stop`，由 control 用
 //! HMAC-SHA256 签名派发任务。默认 `FIREGUARD_DISPATCH_MODE=local` 时 control 不走
 //! 这里，worker 的 `/health/ready` 也如实报告 dispatcher 未配置。

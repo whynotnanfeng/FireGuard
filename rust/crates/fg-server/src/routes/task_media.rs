@@ -499,7 +499,7 @@ fn default_channel() -> String {
 }
 
 /// 只允许已知的标注/原始通道。`channel` 会拼进 `stream_{channel}.m3u8`，
-/// 不限定枚举就能用 `../` 读取任意文件（P-A03）。
+/// 不限定枚举就能用 `../` 读取任意文件。
 const VOD_CHANNELS: [&str; 4] = ["rgb", "ir", "annotated", "ir_annotated"];
 
 pub async fn vod_stream(

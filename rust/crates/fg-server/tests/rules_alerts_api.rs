@@ -1,4 +1,4 @@
-//! 规则/告警 API 测试（M5-01 / M5-02）。
+//! 规则/告警 API 测试。
 //!
 //! 用真实临时 SQLite + `build_router` + `tower::ServiceExt::oneshot`，
 //! 覆盖：鉴权、规则批量覆盖/删除、告警列表过滤、ack/investigate/resolve

@@ -1,6 +1,6 @@
 # fg-remote-infer
 
-受控远程模型后端（M1-06）：实现 `fg_contracts::ports::model_backend::ModelBackend` 的
+受控远程模型后端：实现 `fg_contracts::ports::model_backend::ModelBackend` 的
 `remote` / `sidecar` / `edge` 三种形态。**这是唯一允许发起网络请求的推理模块**；
 `fg-infer`、`fg-media` 的禁止网络/禁止 HTTP 客户端规则保持不变。
 
@@ -92,13 +92,13 @@ let backend = RemoteBackend::new(config);
 - `EdgeBackend::new()`：M1 占位骨架，`load` / `infer` / `unload` 均返回
   `Unavailable("edge dispatcher not configured")`，不伪造结果；真正的边缘通道由后续任务接入。
 
-## 与 M1-05 / M1-06 的接线点
+## 接线点
 
-- M1-06 契约：`fg-contracts::ports::model_backend::{ModelBackend, BackendError, BackendCapabilities}`。
+- 模型后端契约：`fg-contracts::ports::model_backend::{ModelBackend, BackendError, BackendCapabilities}`。
 - 进程内实现：`fg-infer::ports::RuntimeAdapter`（`kind = InProcess`，`egress = None`）。
 - 中心版装配：在 profile 装配处按 `BackendKind` 选择 `RuntimeAdapter` / `RemoteBackend` /
   `SidecarBackend` / `EdgeBackend`，业务层只持有 `Arc<dyn ModelBackend>`。
-- M1-05 存储/配置适配器负责持久化 `RemoteBackendConfig` 的非敏感部分；token 必须走
+- 存储/配置适配器负责持久化 `RemoteBackendConfig` 的非敏感部分；token 必须走
   环境变量或密钥托管，不得写进数据库明文或提交到仓库。
 - 审计 sink 由上层注入（生产接数据库/日志系统，本 crate 只提供 `MemoryAudit`）。
 

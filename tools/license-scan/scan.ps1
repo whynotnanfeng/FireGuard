@@ -1,4 +1,4 @@
-﻿# 许可证扫描与 SBOM 生成（M0-05 / P-A11）。
+﻿# 许可证扫描与 SBOM 生成。
 #
 # 覆盖：
 #   - Rust workspace 依赖：cargo metadata（含传递依赖），按 license 字段分组。

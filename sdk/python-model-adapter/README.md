@@ -1,6 +1,6 @@
 # Python Model Adapter SDK
 
-> **骨架目录。** 由任务 **M1-06** 创建实现。
+> **骨架目录**：接口定义已就绪，实现待接入。
 
 ## 用途
 
@@ -19,13 +19,12 @@
 ## 必须遵守的契约
 
 1. **注册元数据必填**：`output_kind`、输入 schema、输出 schema、类别表、许可证（SPDX）、权重来源、资源画像。
-2. **输出必须是 `InferenceOutput` 信封**（见内部开发文档 4.1，不入库），携带溯源（`model_id` / `model_version` / `modality` / `backend` / `latency_ms`）。
+2. **输出必须是 `InferenceOutput` 信封**（见 `docs/reference/api.md`），携带溯源（`model_id` / `model_version` / `modality` / `backend` / `latency_ms`）。
 3. **不得依赖平台内部类型**：适配器通过 gRPC/HTTP 契约通信，不链接 Rust 代码。
 4. 远程形态必须支持超时、重试、熔断，并显式声明降级行为（跳过 / 回退本地 / 任务失败）。
 
 ## 参考
 
-- 结果契约：内部开发文档 4.1（不入库，向团队索取）
-- 模型契约与 `ModelBackend`：4.2
-- 模型注册中心：4.2 / 3.6
-- 端口抽象：4.5
+- 结果契约与 API：`docs/reference/api.md`
+- 模型契约与 `ModelBackend`：`rust/crates/fg-contracts/src/ports/model_backend.rs`
+- 推理端口抽象：`rust/crates/fg-infer/src/ports.rs`

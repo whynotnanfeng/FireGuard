@@ -1,4 +1,4 @@
-//! 数据库后端选择（M1-01/M1-05）。
+//! 数据库后端选择。
 //!
 //! 覆盖 `FIREGUARD_DATABASE_URL` 的优先级、SQLite 默认路径，以及便携版二进制
 //! 配置 PostgreSQL 时的明确启动错误。真正的 PostgreSQL 装配用例默认 `#[ignore]`，

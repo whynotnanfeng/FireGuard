@@ -128,7 +128,7 @@ const MAX_OUTPUT_FPS: f64 = 30.0;
 /// 双光模型必须同时拿到 RGB 与 IR 两路画面；文件任务只有单路输入。
 ///
 /// 缺 IR 时推理层按设计返回空结果，任务会"完成"但零检测、零报错，所以这里
-/// 作为创建期拦截之外的第二道防线明确拒绝（P-B01）。
+/// 作为创建期拦截之外的第二道防线明确拒绝。
 fn plan_requires_dual_input(plan: &ModelPlan) -> bool {
     if plan.is_rgbir {
         return true;
@@ -154,7 +154,7 @@ fn reject_rgbir_plans(plans: &[ModelPlan]) -> Result<()> {
     Ok(())
 }
 
-/// 连续推理失败达到熔断阈值后，单帧失败必须升级为任务终止（P-B05），
+/// 连续推理失败达到熔断阈值后，单帧失败必须升级为任务终止，
 /// 否则任务会一直显示"运行中"却零检测。
 fn inference_breaker_tripped(state: BreakerState) -> bool {
     matches!(state, BreakerState::Unhealthy)
@@ -845,7 +845,7 @@ fn detect_frame(
     let work = |(plan, detector): &(ModelPlan, Arc<fg_infer::detector::Detector>)|
      -> Result<ModelDetection> {
         // 用 detect_checked 拿到真实错误：偶发失败按原行为跳过本帧，
-        // 连续失败达阈值（熔断 Unhealthy）则向上冒泡终止任务（P-B05）。
+        // 连续失败达阈值（熔断 Unhealthy）则向上冒泡终止任务。
         let started = Instant::now();
         match detector.detect_checked(bgr, w, h, ir, plan.threshold, &plan.label_mapping) {
             Ok(mut dets) => {
@@ -958,7 +958,7 @@ mod tests {
         }
     }
 
-    /// P-B01：双光模型必须让文件任务明确失败，不能静默产出零检测。
+    /// 双光模型必须让文件任务明确失败，不能静默产出零检测。
     #[test]
     fn rejects_rgbir_file_task_plans() {
         let err = reject_rgbir_plans(&[plan("rgbir.onnx", &["rgb", "ir"], false)])
@@ -990,7 +990,7 @@ mod tests {
         assert!(!sanitize_filename("../escape.mp4").contains(".."));
     }
 
-    /// P-B08：sidecar 必须始终是合法 JSON 数组，且文件名可安全落盘。
+    /// sidecar 必须始终是合法 JSON 数组，且文件名可安全落盘。
     #[test]
     fn sidecar_writer_is_valid_json_for_zero_and_multiple_items() {
         let dir = std::env::temp_dir().join(format!("fg-sidecar-{}", uuid::Uuid::new_v4()));
@@ -1034,7 +1034,7 @@ mod tests {
         assert_eq!(index["files"][0]["file"], "detections_annotated_a.mp4.json");
     }
 
-    /// P-B05：未达阈值只跳过本帧，达到阈值必须判定为熔断终止任务。
+    /// 未达阈值只跳过本帧，达到阈值必须判定为熔断终止任务。
     #[test]
     fn breaker_state_decides_abort_vs_skip() {
         use fg_infer::breaker::InferenceBreaker;

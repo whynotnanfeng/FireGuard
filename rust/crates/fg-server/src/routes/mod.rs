@@ -46,10 +46,10 @@ pub fn build_router(state: AppState) -> Router {
     // 慢变量（磁盘水位/CPU/GPU）由后台采样线程刷新，HTTP 请求只读缓存；重复调用幂等。
     fg_app::metrics::spawn_disk_sampler(storage_dir.clone(), results_dir.clone());
 
-    // 告警通知 worker（M5-02）：仅在配置 ALERT_WEBHOOK_URL 时启动；进程内只起一次。
+    // 告警通知 worker：仅在配置 ALERT_WEBHOOK_URL 时启动；进程内只起一次。
     crate::notify::spawn_notifier(state.clone());
 
-    // 故障巡检 worker（M3-04）：周期 failover；worker 模式自动重派发，进程内只起一次。
+    // 故障巡检 worker：周期 failover；worker 模式自动重派发，进程内只起一次。
     scheduler::spawn_failover_loop(state.clone());
 
     let api = Router::new()
@@ -68,7 +68,7 @@ pub fn build_router(state: AppState) -> Router {
         // SSO（OIDC）：start 匿名发起，callback 由 IdP 重定向回来（白名单放行）。
         .route("/auth/oidc/start", get(crate::oidc::start))
         .route("/auth/oidc/callback", get(crate::oidc::callback))
-        // 用户/组织与审计链（M5-03/M5-04）。
+        // 用户/组织与审计链。
         .route("/users", get(users::list))
         .route("/users/{user_id}/access", put(users::update_access))
         .route("/roles", get(roles::list).post(roles::create))
@@ -155,7 +155,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/logs/batch", post(logs::batch))
         .route("/audit-logs", get(logs::audit_logs))
         .route("/audit-logs/verify", get(logs::audit_verify))
-        // 规则/告警（M5-01/M5-02）：规则批量覆盖，告警查询与处警流转。
+        // 规则/告警：规则批量覆盖，告警查询与处警流转。
         .route(
             "/rules",
             get(rules::list).post(rules::create).put(rules::upsert),

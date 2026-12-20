@@ -4,7 +4,7 @@ import type { TaskStatus } from '@/types/contracts'
 export type TaskNotificationStatus = TaskStatus | 'deleted'
 
 /**
- * 任务状态推送（P-C08 契约类型）。
+ * 任务状态推送。
  *
  * 线上格式是扁平结构（见 `fg-app::engine::broadcast_status`）：
  * `{ type: "task_status_update", task_id, status, message }`。

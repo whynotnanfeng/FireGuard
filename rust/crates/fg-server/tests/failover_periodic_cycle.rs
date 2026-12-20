@@ -1,4 +1,4 @@
-//! M3-04：周期巡检（`run_failover_cycle`）自动重派发，且同一决策只派发一次。
+//! 周期巡检（`run_failover_cycle`）自动重派发，且同一决策只派发一次。
 //!
 //! 直接调用后台循环使用的同一函数，避免测试等待真实定时器；文件任务用于验证
 //! 角色映射为 `inference-worker`（流任务在 `failover_dispatch.rs` 验证 `media-worker`）。

@@ -1,4 +1,4 @@
-//! 审计日志存储（P-A07 / M5-04）。
+//! 审计日志存储。
 //!
 //! 写入采用“追加哈希链”：每条记录在事务内读取链尾 `(seq, hash)`，用
 //! [`fg_contracts::audit_chain`] 计算 `prev_hash / hash / entry_digest` 后插入。

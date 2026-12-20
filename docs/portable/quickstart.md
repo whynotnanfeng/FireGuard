@@ -21,10 +21,10 @@
 | 安装版 | 运行 `FireGuard-Setup-3.0.0.exe`，开始菜单启动 | `%ProgramData%\FireGuard\data` |
 
 - 双击自动打开默认浏览器；重复双击复用已运行实例。
-- 关闭最后一个页面约 15 秒后退出；有任务运行时等待任务结束。常驻加 `--keep-alive`。
+- 关闭最后一个页面约 10 秒后退出；有任务运行时等待任务结束。常驻加 `--keep-alive`。
 - 实时日志：`FireGuard.exe --console`；常规日志 `data\logs\fireguardd.log.*`。
 - 停止后台：`FireGuard.exe stop`，或双击 `StopFireGuard.bat`。
-- 首次安装没有内置账号，打开页面注册即可。
+- 首次启动自动创建内置超级管理员 `fireadmin`（初始密码 `fireadmin`）；其他账号可在登录页注册（默认操作员）。
 
 ## 三、从源码构建与开发
 
@@ -40,8 +40,8 @@ powershell -ExecutionPolicy Bypass -File packaging\build_rust.ps1
 本地开发常用环境变量：
 
 ```powershell
-$env:FIREGUARD_RESOURCE_DIR="e:\FireGuard"          # bin/ 与 frontend/dist
-$env:FIREGUARD_DATA_DIR="e:\FireGuard\backend\data" # 可选，复用开发库
+$env:FIREGUARD_RESOURCE_DIR="<仓库根>"          # bin/ 与 frontend/dist
+$env:FIREGUARD_DATA_DIR="<数据目录>"            # 可选，覆盖默认 data\
 $env:ONNXRUNTIME_DLL="<venv>\Lib\site-packages\onnxruntime\capi\onnxruntime.dll"
 $env:FIREGUARD_PORT="8000"
 ```

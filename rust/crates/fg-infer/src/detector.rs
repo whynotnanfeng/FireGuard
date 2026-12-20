@@ -33,7 +33,7 @@ pub struct Detector {
     pub is_query_head: bool,
     pub class_names: Vec<String>,
     pub label_map: HashMap<String, String>,
-    /// 连续推理失败计数与健康状态（P-B05）；重建会话由 `InferenceRuntime` 负责。
+    /// 连续推理失败计数与健康状态；重建会话由 `InferenceRuntime` 负责。
     breaker: InferenceBreaker,
 }
 
@@ -140,7 +140,7 @@ impl Detector {
 
     /// 单帧推理。`ir` 为 RGBIR 双光模型的红外帧。
     ///
-    /// 推理失败时保持原行为：记录日志并返回空结果，同时累加熔断计数（P-B05）。
+    /// 推理失败时保持原行为：记录日志并返回空结果，同时累加熔断计数。
     /// 需要错误传播时使用 [`Detector::detect_checked`]。
     pub fn detect(
         &self,

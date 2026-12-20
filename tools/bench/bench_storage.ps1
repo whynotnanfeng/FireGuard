@@ -1,4 +1,4 @@
-﻿# 存储基准（M0-07，A/B 档）：SQLite / MinIO 单节点写入与磁盘 IOPS。
+﻿# 存储基准：SQLite / MinIO 单节点写入与磁盘 IOPS。
 #
 # 硬约束（项目测试卫生 + 8.2）：
 #   - 只写 %TEMP%\fg-bench-*，不写项目 data/ 或根目录。
@@ -30,7 +30,7 @@ $scriptDir = $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $scriptDir "out" }
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
 
-# 单次写盘上限 256MB（开发文档测试卫生）。
+# 单次写盘上限 256MB。
 $HardCapMB = 256
 $effectiveMB = [math]::Min($MaxBytesMB, $HardCapMB)
 $clamped = $MaxBytesMB -gt $HardCapMB

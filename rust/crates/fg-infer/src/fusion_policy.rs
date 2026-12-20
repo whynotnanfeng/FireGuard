@@ -1,4 +1,4 @@
-//! 融合策略接口化（P-C03）。
+//! 融合策略接口化。
 //!
 //! 同构融合按输出类型分派策略：本模块定义 [`FusionPolicy`] 与可注册的
 //! [`FusionRegistry`]，`BBoxFusionPolicy` 包装修正后的 WBF。

@@ -30,10 +30,8 @@
 2. 双击 `FireGuard.exe`。
 3. 启动后自动用默认浏览器打开 `http://localhost:8000`。
 
-首次启动数据库为空，没有内置账号：
-
-- 通过界面首启向导创建管理员；或
-- 调用 `POST /api/auth/register`，**第一个注册账号自动成为 `system_admin`**。
+首次启动会自动创建内置超级管理员 `fireadmin`（初始密码 `fireadmin`，仅首次缺失时创建）。
+登录后可在「用户管理」调整组织与角色；新账号通过登录页自助注册，默认角色为「操作员」。
 
 数据默认保存在程序目录 `data\`（便携包内含 `portable.txt`）；日志在
 `data\logs\fireguardd.log`。
@@ -52,7 +50,7 @@
 | `FireGuard.exe --no-open` | 不自动打开浏览器 |
 | `FireGuard.exe --console` | 附着控制台，实时看 stdout 日志 |
 | `FireGuard.exe --keep-alive` | 常驻模式，忽略浏览器心跳（开机自启/服务化） |
-| 关闭浏览器 | 默认约 15 秒后自动退出；**有任务运行时不退出**，任务结束后退出 |
+| 关闭浏览器 | 默认约 10 秒后自动退出；**有任务运行时不退出**，任务结束后退出 |
 | `FireGuard.exe stop` | 停止后台服务（或双击 `StopFireGuard.bat`） |
 | `FIREGUARD_DATA_DIR` | 覆盖数据目录（默认程序目录下 `data\`） |
 
@@ -107,10 +105,10 @@ docker compose exec -T fireguard-inference-worker \
 ### 2.4 首次初始化
 
 ```bash
-# 创建管理员（第一个账号自动成为 system_admin）
+# 创建普通账号（默认角色 operator；管理员账号为内置 fireadmin）
 curl -sS -X POST http://127.0.0.1:8000/api/auth/register \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"<你的密码>"}'
+  -d '{"username":"operator","password":"<你的密码>"}'
 
 # 登录拿 token
 TOKEN=$(curl -sS -X POST http://127.0.0.1:8000/api/auth/login \
@@ -201,7 +199,7 @@ docker run --rm hello-world
 
 ### 3.1 代码与前端产物
 
-- 建议把仓库放在 WSL 文件系统（如 `~/FireGuard`）而不是 `/mnt/e/...`，避免 9p 文件系统性能问题；
+- 建议把仓库放在 WSL 文件系统（如 `~/FireGuard`）而不是 Windows 挂载盘（`/mnt/...`），避免 9p 文件系统性能问题；
   至少确保 `frontend/dist/index.html` 存在（镜像只复制该目录）。
 - 如果 `frontend/dist` 不存在：在 WSL 内 `cd frontend && npm ci && npm run build`
   （需要 Node 20），或在 Windows 构建后把 `frontend/dist` 复制过去。
@@ -258,7 +256,6 @@ swap=4GB
 | [portable/quickstart.md](./portable/quickstart.md) | 便携版启动（v3.0.0 现状，历史参考） |
 | [simulator.md](./simulator.md) | 独立 RTSP 推流模拟器（测试用） |
 | [reference/api.md](./reference/api.md) | API 参考 |
-| [development/delivery-report-2026-12-13.md](./development/delivery-report-2026-12-13.md) | 本次交付报告（内部，仅本地） |
 
 ## 5. 常见问题
 

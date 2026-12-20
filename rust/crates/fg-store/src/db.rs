@@ -147,7 +147,7 @@ pub async fn compact_if_needed(pool: &SqlitePool) {
     }
 }
 
-/// `tasks` 表的列定义（P-B11 后不再包含遗留的 `model_id`）。
+/// `tasks` 表的列定义。
 ///
 /// v3 迁移需要整表重建才能删掉带外键的列，这里作为唯一列清单被两边复用，
 /// 避免基线 CREATE 与重建用的 CREATE 漂移。

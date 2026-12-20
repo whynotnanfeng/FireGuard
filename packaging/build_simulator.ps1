@@ -18,7 +18,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$python = "E:\antigravity\venvs\fireguard_env\Scripts\python.exe"
+$python = if ($env:FIREGUARD_PYTHON) { $env:FIREGUARD_PYTHON } else { "python" }
 if (-not (Test-Path $python)) { $python = "python" }
 $total = [System.Diagnostics.Stopwatch]::StartNew()
 

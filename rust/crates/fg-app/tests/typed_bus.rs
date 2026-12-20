@@ -1,4 +1,4 @@
-//! Redis 事件总线的类型化信封映射（M1-02 / 4.6）。
+//! Redis 事件总线的类型化信封映射。
 //!
 //! `NotificationBus` 在 Local 模式仍收发 `serde_json::Value`；Redis 模式必须先把已知
 //! 主题的 Value 包装成 `fg_contracts::events::Event`，订阅时再还原成同形状的 Value。

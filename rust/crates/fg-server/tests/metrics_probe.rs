@@ -1,4 +1,4 @@
-//! 可观测性端点测试（P-C11）：Prometheus 指标与 liveness/readiness 探针。
+//! 可观测性端点测试：Prometheus 指标与 liveness/readiness 探针。
 //!
 //! 用真实的临时 SQLite + `AppState` + `build_router`，通过 `tower::ServiceExt::oneshot`
 //! 验证：指标要求登录、指标文本格式、探针匿名可用、数据库不可用时 ready 返回 503。

@@ -3,7 +3,7 @@
 # 前置：testdata 下双模态视频/图片与模型（含 MCCF 的 lhrf/vlfire/rgbir_model）；脚本自行拉起测试 MediaMTX + FFmpeg 推流。
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\test_modalities.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\test_modalities.ps1 -Exe "E:\FireGuard\fireguard-dev\dist\FireGuard\FireGuard.exe" -KeepData
+#   powershell -ExecutionPolicy Bypass -File scripts\test_modalities.ps1 -Exe ".\dist\FireGuard\FireGuard.exe" -KeepData
 #
 # 覆盖：
 #   M1 多模态双源三模型（MCCF：rgbir_model + lhrf + vlfire）：RGB/IR 双 HLS 录像、融合无重复框、事件与溯源、

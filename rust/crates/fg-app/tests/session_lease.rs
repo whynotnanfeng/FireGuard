@@ -1,4 +1,4 @@
-//! M2-05：会话归属 claim/release/resume 的 SQLite 回归测试。
+//! 会话归属 claim/release/resume 的 SQLite 回归测试。
 
 use fg_store::db;
 use fg_store::repo::{NewTask, RecordRepository, TaskRepository, TrackWrite, UserRepository};

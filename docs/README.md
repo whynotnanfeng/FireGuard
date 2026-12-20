@@ -61,16 +61,6 @@ docs/
 
 Python 后端已于 2026-12-07 清理，不参与生产。
 
-## 内部文档（不入库）
-
-以下文档仅供内部开发使用，**不进入仓库**，需向团队索取：
-
-| 文档 | 用途 |
-|---|---|
-| `docs/development/development-plan.md` | 执行版开发文档：72 个编号任务、契约落成可编译接口的交付物、安全网做法、目录骨架、Onboarding、FAQ |
-| `.trae/documents/dual-edition-design-plan.md` | 设计与论证：八维评估、决策依据 |
-| `CLAUDE.md` | 项目约定与运维经验 |
-
 ## 口径变更（2026-12-07）
 
 | 变更 | 状态 |
@@ -79,6 +69,6 @@ Python 后端已于 2026-12-07 清理，不参与生产。
 | `rust/` 入库、历史清空为单提交、dev 成为唯一事实源 | 已完成 |
 | 四版手工同步废弃 | 已完成 |
 | MSRV 更正为 **1.92**（`ort 2.0.0-rc.15` 要求） | 已完成 |
-| 依赖门禁将新增 `fg-remote-infer` 与 `fg-server` 规则 | 待执行（P-C06） |
+| 依赖门禁覆盖 `fg-remote-infer` 与 `fg-server` 规则 | 已生效 |
 
 变更日志见仓库根 [CHANGELOG.md](../CHANGELOG.md)。

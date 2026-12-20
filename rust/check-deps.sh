@@ -2,7 +2,7 @@
 # 分层依赖门禁（G1）Linux / bash 版本，与 rust/check-deps.ps1 逻辑等价。
 # 用法：bash rust/check-deps.sh
 #
-# 规则依据见 docs/development/development-plan.md 3.3 / 3.4。
+# 规则依据：分层依赖方向（fg-domain → fg-contracts → … → fg-server）。
 # 只看直接依赖（cargo tree --depth 1）：传递依赖不参与分层判定。
 set -euo pipefail
 

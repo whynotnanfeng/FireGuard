@@ -35,8 +35,7 @@ docker compose exec -T fireguard-media-worker curl -fsS http://127.0.0.1:8081/he
 docker compose exec -T fireguard-inference-worker curl -fsS http://127.0.0.1:8082/health/ready
 ```
 
-首次启动数据库为空：调用 `POST /api/auth/register` 创建管理员（第一个账号自动成为
-`system_admin`），或使用首启向导。
+首次启动会自动创建内置超级管理员 `fireadmin`（初始密码 `fireadmin`，仅首次缺失时创建）；其余账号通过 `POST /api/auth/register` 自助注册（默认角色「操作员」）。
 
 worker 的 `/health/ready` 只有在「角色依赖齐全 + 分发已配置」时才返回 200。
 compose 已注入 `FIREGUARD_DISPATCH_MODE=worker` 与共享的

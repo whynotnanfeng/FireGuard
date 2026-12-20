@@ -183,7 +183,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build_rust.ps1
 
 Run `dist\FireGuard\FireGuard.exe` (double-click opens the browser). It serves the API and
 the built frontend on <http://localhost:8000>, stores data in `data\` next to the exe
-(portable) or `%ProgramData%\FireGuard\data` (installed), and exits about 15 seconds after
+(portable) or `%ProgramData%\FireGuard\data` (installed), and exits about 10 seconds after
 the last console page closes. Use `--keep-alive` to keep it resident.
 
 For day-to-day delivery, produce the portable zip only:

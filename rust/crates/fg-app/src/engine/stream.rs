@@ -1394,7 +1394,7 @@ impl StreamSession {
 
     /// 告警对外的租户标识。
     ///
-    /// 当前用任务属主 `user_id` 代理 `org_id`：组织树（M5-03）落地后改为任务的
+    /// 当前用任务属主 `user_id` 代理 `org_id`：组织树落地后改为任务的
     /// `org_id`，主题名 `alert.{tenant}` 的契约不变。
     fn alert_tenant(&self) -> String {
         let repo = TaskRepository::from_database(self.engine.pool.clone());
@@ -2062,7 +2062,7 @@ fn build_batch_payload(
     }
 }
 
-/// 连续失败达阈值、或运行时已标记不健康时，让任务失败（P-B05）。
+/// 连续失败达阈值、或运行时已标记不健康时，让任务失败。
 fn should_fail_task(consecutive_failures: u32, unhealthy: bool, threshold: u32) -> bool {
     unhealthy || consecutive_failures >= threshold.max(1)
 }

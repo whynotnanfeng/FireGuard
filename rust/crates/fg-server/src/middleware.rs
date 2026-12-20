@@ -1,4 +1,4 @@
-//! 统一鉴权/限流中间件（P-A03/P-A06）与 RBAC 授权（M5-03/M5-04）。
+//! 统一鉴权/限流中间件与 RBAC 授权。
 //!
 //! 所有 `/api` 路由都必须先经过 [`auth_guard`]：除显式白名单外，请求必须带
 //! 有效访问 token（`Authorization: Bearer` 或登录 Cookie `fg_token`）。

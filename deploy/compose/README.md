@@ -1,6 +1,6 @@
 # docker-compose 部署（S 档，≤50 路）
 
-对应开发计划 2.4：控制面 + 1~2 个 worker + PostgreSQL + MinIO + Redis（单实例）。
+部署形态：控制面 + 1~2 个 worker + PostgreSQL + MinIO + Redis（单实例）。
 文件：[`docker-compose.yml`](./docker-compose.yml)。
 
 ## 当前状态（务必先读）
@@ -111,7 +111,6 @@ MediaMTX 与 ONNX Runtime 已随镜像内置：`mediamtx` 安装到 `/usr/local/
 
 ## 参考
 
-- 规模分档：`docs/development/development-plan.md` 2.4
-- 容器镜像约定：9.3
-- role 进程：M1-03（`rust/fg-platformd`）
-- 适配器接入：M1-05
+- 规模分档见 [platform/README.md](../../docs/platform/README.md)
+- 容器镜像见 `deploy/Dockerfile`
+- role 进程：`rust/fg-platformd`

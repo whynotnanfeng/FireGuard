@@ -12,7 +12,7 @@ on:
 #     代码质量在同一提交的 CI 中已由本文件的 rust-windows job 覆盖。
 #
 # Linux 构建前提：fg-infer 的 ort features 按 target 条件编译（Windows 保留 DirectML，
-# Linux 走 CUDA/TensorRT），该改动由并行任务 P-C05 落地；本 workflow 按此前编写。
+# Linux 走 CUDA/TensorRT）；本 workflow 按此编写。
 
 permissions:
   contents: read
@@ -262,6 +262,15 @@ jobs:
       - name: type check and build
         run: npm run build
         working-directory: frontend
+
+  public-tree:
+    name: public tree hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: check no internal-only content is tracked
+        run: bash scripts/check_public_tree.sh
 
   security:
     name: licence / SBOM

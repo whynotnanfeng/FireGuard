@@ -11,7 +11,7 @@ use crate::provenance::Provenance;
 ///
 /// `sources` 记录产出该框的模型溯源：单模型帧只有一个来源，WBF 融合后的框
 /// 会带上参与合并的全部来源。它随框一路传到跟踪、落库与实时推送，
-/// 保证“这条检测是哪个模型给出的”可以在结果里回答（M1-02）。
+/// 保证“这条检测是哪个模型给出的”可以在结果里回答。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Detection {
     pub bbox: [i32; 4],

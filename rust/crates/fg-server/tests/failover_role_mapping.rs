@@ -1,4 +1,4 @@
-//! M3-04：重派发角色映射与签名校验的纯函数测试（不触碰全局调度器）。
+//! 重派发角色映射与签名校验的纯函数测试（不触碰全局调度器）。
 
 use fg_app::scheduler::TaskKind;
 use fg_server::dispatch::{

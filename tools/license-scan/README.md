@@ -1,4 +1,4 @@
-# 许可证扫描与 SBOM（M0-05 / P-A11）
+# 许可证扫描与 SBOM
 
 产出可重复的第三方许可证清单与软件物料清单（SBOM），纳入 CI 的 `security` job。
 
@@ -52,5 +52,5 @@ powershell -ExecutionPolicy Bypass -File tools\license-scan\scan.ps1 -MetadataFi
 
 ## 参考
 
-- 任务：开发文档第 6 章 M0-05、第 5 章 P-A11
+- 产物：SBOM.json 与 THIRD_PARTY_LICENSES.generated.md
 - 合规产物：9.5

@@ -17,12 +17,12 @@
 # 绑定本机内网 IPv4 并把该地址作为任务源。后端自带实例带随机凭据且拒绝 loopback 源。
 
 param(
-    [string]$Exe = "E:\FireGuard\dist\FireGuard\FireGuard.exe",
-    [string]$RgbVideo = "E:\FireGuard\testdata\video\video2_RGB.MP4",
-    [string]$IrVideo = "E:\FireGuard\testdata\video\video2_T.mp4",
-    [string]$RgbModel = "E:\FireGuard\testdata\model\yolo11rgb.onnx",
-    [string]$IrModel = "E:\FireGuard\testdata\model\rgbir_model.onnx",
-    [string]$Ffmpeg = "E:\FireGuard\bin\ffmpeg.exe",
+    [string]$Exe = "",
+    [string]$RgbVideo = "",
+    [string]$IrVideo = "",
+    [string]$RgbModel = "",
+    [string]$IrModel = "",
+    [string]$Ffmpeg = "",
     # 测试专用 MediaMTX（8555/9996，允许匿名发布）。默认取 exe 同目录的 bin\mediamtx.exe。
     [string]$Mediamtx = "",
     # 推流监听/源地址使用的内网 IPv4；留空自动选第一个 RFC1918 地址。
@@ -41,6 +41,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$repo = Split-Path -Parent $PSScriptRoot
+if (-not $Exe)      { $Exe      = Join-Path $repo "dist\FireGuard\FireGuard.exe" }
+if (-not $RgbVideo) { $RgbVideo = Join-Path $repo "testdata\video\video2_RGB.MP4" }
+if (-not $IrVideo)  { $IrVideo  = Join-Path $repo "testdata\video\video2_T.mp4" }
+if (-not $RgbModel) { $RgbModel = Join-Path $repo "testdata\model\yolo11rgb.onnx" }
+if (-not $IrModel)  { $IrModel  = Join-Path $repo "testdata\model\rgbir_model.onnx" }
+if (-not $Ffmpeg)   { $Ffmpeg   = Join-Path $repo "bin\ffmpeg.exe" }
 $baseUrl = "http://127.0.0.1:$Port"
 # 推流走测试自带的 MediaMTX（8555/9996）：后端实例已启用随机凭据的 internal 鉴权，
 # 匿名发布会被拒绝；模拟器拓扑同样是独立实例，这里与之一致。

@@ -1,4 +1,4 @@
-//! 中心版 role 二进制（M1-03）。
+//! 中心版 role 二进制。
 //!
 //! - `control`：完整内核 + Web 控制面（复用 `fg_app::boot`）；
 //! - `media-worker` / `inference-worker` / `fusion-worker`：能力探测 + 健康端点，

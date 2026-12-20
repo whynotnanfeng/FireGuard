@@ -400,7 +400,7 @@ pub async fn execute_local(state: &AppState, row: &TaskRow) -> ApiResult<Json<Va
             &plans,
         );
 
-        // M2-05：在停机前抢占会话归属。其他进程持有时直接 409，不能先把本地
+        // 在停机前抢占会话归属。其他进程持有时直接 409，不能先把本地
         // 画面停掉再发现抢不到；同一进程重入（续存重跑）允许 claim 成功。
         let owner = session_owner(state.cfg.profile.as_str());
         let session_id = Uuid::new_v4().to_string();

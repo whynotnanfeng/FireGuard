@@ -1,4 +1,4 @@
-//! ort 薄封装层（M0-08）。
+//! ort 薄封装层。
 //!
 //! 所有对 `ort` crate 的直接引用都收敛在本模块：会话构建、执行提供者（EP）注册、
 //! 输入输出绑定、Tensor 提取、错误映射。`detector.rs` / `runtime.rs` 只使用本模块
@@ -21,7 +21,7 @@
 //! 3. 用 `scripts/test_rgbir_case.ps1` 对 golden 做端到端验证；
 //! 4. 若失败，仅回滚本文件即可，业务代码零改动。
 //!
-//! # 执行提供者（P-C05）
+//! # 执行提供者
 //!
 //! `Cargo.toml` 按 target 选择 feature：Windows 启用 DirectML + CUDA（后者供
 //! 可选 cuda_runtime 覆盖包使用），其他平台只启用 CUDA。DirectML 分支必须用

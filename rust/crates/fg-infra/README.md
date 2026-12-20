@@ -186,5 +186,4 @@ cargo test -p fg-infra --features postgres,redis-streams,object-store
   PEL 重投 + 次数上限进 DLQ（见上文）。
 - S3 生命周期只记录不生效，需要部署侧配置桶策略。
 - S3 分片上传会话保存在内存，不支持跨进程/重启续传。
-- PostgreSQL `ensure_schema` 只补 `config_version` 列；更早的结构差异需要走正式迁移工具
-  （M0-04 / P-C07）。
+- PostgreSQL `ensure_schema` 只补 `config_version` 列；更早的结构差异需要走正式迁移工具。

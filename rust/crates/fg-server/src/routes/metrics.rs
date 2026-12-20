@@ -1,4 +1,4 @@
-//! 可观测性端点（P-C11）：Prometheus 指标、liveness / readiness 探针。
+//! 可观测性端点：Prometheus 指标、liveness / readiness 探针。
 //!
 //! - `GET /api/metrics`：Prometheus 文本，**要求登录**（经统一鉴权中间件）；
 //! - `GET /api/health/live`：进程存活，匿名可访问；

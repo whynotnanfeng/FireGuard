@@ -1,11 +1,11 @@
-//! 版本化数据库迁移（P-C07 / M0-04）。
+//! 版本化数据库迁移。
 //!
 //! 设计要点：
 //! - `schema_migrations` 记录已应用版本，重复执行幂等。
 //! - v1 是基线：全新库直接建表；v3.0.0 旧库没有版本表，先复用
 //!   `db::create_schema` 的 `ensure_column` 逻辑把结构规范化再盖基线，
 //!   否则旧库会被当成全新库而无法区分“已存在”与“需增量”。
-//! - 增量允许新增表/索引/列；破坏性变更（P-B11 删除 `tasks.model_id`）
+//! - 增量允许新增表/索引/列；破坏性变更（如删除 `tasks.model_id`）
 //!   拆成“回填 → 删除”放在 v3，先补齐 `task_models` 再删列，任何一步失败
 //!   整体回滚，不会出现版本号推进了但数据没迁移的半成品。
 //! - 每个迁移独占事务：任一条语句失败即回滚并中止启动。
@@ -59,14 +59,14 @@ const V2_DOWN: &[&str] = &[
     "DROP TABLE IF EXISTS audit_logs",
 ];
 
-/// v3：把 `tasks.model_id` 回填进 `task_models` 后删除遗留列（P-B11）。
+/// v3：把 `tasks.model_id` 回填进 `task_models` 后删除遗留列。
 ///
 /// SQL 无法独立表达（需要先判断列是否存在、且删列必须整表重建），
 /// 因此 up/down 的具体动作在 [`apply_v3_up`] / [`apply_v3_down`] 中实现。
 const V3_UP: &[&str] = &[];
 const V3_DOWN: &[&str] = &[];
 
-/// v4：检测记录与事件增加结果溯源列（P-C02）。
+/// v4：检测记录与事件增加结果溯源列。
 ///
 /// 全部列都带常量默认值，旧行读取时得到空字符串，不会破坏已有查询。
 /// 事件额外保存 `models`（参与融合的模型 id 列表），记录只保存 `model_id`。
@@ -145,7 +145,7 @@ const V11_UP: &[&str] = &[r#"CREATE TABLE IF NOT EXISTS role_definitions (
 
 const V11_DOWN: &[&str] = &["DROP TABLE IF EXISTS role_definitions"];
 
-/// v6：规则定义与告警持久化（M5-01 / M5-02）。
+/// v6：规则定义与告警持久化。
 ///
 /// 告警查询固定按任务 + 创建时间/状态/规则过滤，四个索引与这三条访问路径对齐；
 /// `rule_definitions.enabled` 索引服务于会话启动时的“只加载启用规则”查询。
@@ -197,7 +197,7 @@ const V6_DOWN: &[&str] = &[
     "DROP TABLE IF EXISTS rule_definitions",
 ];
 
-/// v7：组织树、用户角色/组织、任务数据范围与会话归属、审计哈希链（M5-03 / M5-04 / M2-05）。
+/// v7：组织树、用户角色/组织、任务数据范围与会话归属、审计哈希链。
 ///
 /// 全部新增列都带常量默认值，旧行读取时得到空串，不会破坏已有查询。
 /// 审计链的 seq/prev_hash/hash/entry_digest 需要 Rust 计算（见 [`apply_v7_up`]），
@@ -274,7 +274,7 @@ const V7_DOWN: &[&str] = &[
     "ALTER TABLE users DROP COLUMN org_id",
 ];
 
-/// v8：时间列统一为 UTC epoch 毫秒（P-B10）。
+/// v8：时间列统一为 UTC epoch 毫秒。
 ///
 /// SQLite 不支持修改列类型，只能整表重建。这里只重建含时间列的表：新表按
 /// `INTEGER` 定义，旧值按“无偏移北京时间”解释后转成 epoch 毫秒，索引按原名
@@ -556,7 +556,7 @@ static V8_TABLES: &[TimeTable] = &[
     },
 ];
 
-/// v9：模型时间列收敛为 epoch 毫秒 + junction 两端外键（P-B02 / P-B10 收尾）。
+/// v9：模型时间列收敛为 epoch 毫秒 + junction 两端外键。
 ///
 /// - `detection_models.created_at` 从无偏移北京时间字符串改为 `INTEGER` 毫秒，
 ///   转换口径与 v8 完全一致（空/非法值落 0）。

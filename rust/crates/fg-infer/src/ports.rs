@@ -1,4 +1,4 @@
-//! 推理运行时端口实现（P-C01）：把进程内 ort 会话池包装成 `InferenceRuntime`。
+//! 推理运行时端口实现：把进程内 ort 会话池包装成 `InferenceRuntime`。
 //!
 //! 中心版会换成推理 worker 池或远程后端；业务层只依赖
 //! [`fg_contracts::ports::inference_runtime::InferenceRuntime`]，装配时替换本适配器即可。

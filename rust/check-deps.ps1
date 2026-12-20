@@ -1,7 +1,7 @@
 ﻿# 分层依赖门禁（G1）：纯领域层不得依赖任何框架、数据库或推理运行时。
 # 用法：powershell -ExecutionPolicy Bypass -File rust\check-deps.ps1
 #
-# 规则依据见 docs/development/development-plan.md 3.3 / 3.4。
+# 规则依据：分层依赖方向（fg-domain → fg-contracts → … → fg-server）。
 # 只看直接依赖（cargo tree --depth 1）：传递依赖（如 reqwest 带入 hyper）不参与分层判定。
 # Linux 等价实现见 rust/check-deps.sh。
 $ErrorActionPreference = "Stop"
@@ -89,7 +89,7 @@ $infraForbidden = @("axum", "fg-app", "fg-server", "fg-infer", "fg-media")
 Assert-NoForbidden "fg-infra" $infraForbidden
 
 # fg-server：接口层不得直接持有推理运行时（推理统一经 fg-infer），也不得引入 Redis。
-# 说明（3.4）："禁止依赖 fg-media 内部实现细节" 无法用 cargo tree 自动判定，
+# 说明："禁止依赖 fg-media 内部实现细节" 无法用 cargo tree 自动判定，
 # 作为 PR 评审项保留；此处只自动检查可判定的越界直接依赖。
 $serverForbidden = @("ort", "redis")
 Assert-NoForbidden "fg-server" $serverForbidden
