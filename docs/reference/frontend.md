@@ -13,7 +13,7 @@
 | Pinia | 2.1+ | 持久化状态管理 |
 | Axios | 1.6+ | 封装了拦截器的 HTTP 客户端 |
 | hls.js | 最新 | 统一 HLS 架构，实时监控 + 历史回放 |
-| composables | — | `useHlsPlayer` / `useDetectionBuffer` / `useLiveDrift` / `useMediaClock` / `useDetectionFeed` |
+| composables | — | `useHlsPlayer` / `useDetectionBuffer` / `useLiveDrift` / `useMediaClock` / `useDetectionFeed` / `useLowLatencyPlayer` / `useColumnResize` |
 
 ## 项目结构 (frontend/src/)
 
@@ -33,14 +33,23 @@
 │   ├── useDetectionFeed.ts # WebSocket 检测流与重连
 │   ├── useHlsPlayer.ts     # HLS 创建、错误重试、销毁
 │   ├── useDetectionBuffer.ts # 检测框缓冲与按时间裁剪
-│   └── useLiveDrift.ts     # 直播边缘 seek 与漂移纠正
+│   ├── useLiveDrift.ts     # 直播边缘 seek 与漂移纠正
+│   ├── useLowLatencyPlayer.ts # WS-fMP4 低延迟播放（回退 HLS）
+│   └── useColumnResize.ts  # 表头列宽拖动（不持久化，重开恢复默认）
 ├── views/
 │   ├── Layout.vue          # 侧边栏布局 (火灾监测系统品牌展示, v1.3.1)
 │   ├── Login.vue           # 极简现代化登录页
 │   ├── TaskList.vue        # 任务列表 (集成搜索与状态筛选)
 │   ├── TaskCreate.vue      # 任务创建引导弹窗
 │   ├── ModelList.vue       # 模型库管理 (集成删除冲突保护)
-│   ├── MonitorDashboard.vue # 大屏监控看板 (v2.6.0, 多路自适应网格)
+│   ├── MonitorDashboard.vue # 监控看板（普通页 4 列小屏；全屏按任务数自动排版等分视口）
+│   ├── Alerts.vue          # 告警列表与处置抽屉（认领→处理中→办结、证据截图时间线）
+│   ├── Roles.vue           # 角色权限矩阵（内置只读，超管可建/改/删自定义角色）
+│   ├── Users.vue           # 用户管理（组织、角色、权限并集预览）
+│   ├── Organizations.vue   # 组织架构
+│   ├── Rules.vue           # 告警规则
+│   ├── AuditLogs.vue       # 审计日志
+│   ├── Workers.vue         # Worker 调度（平台版）
 │   └── ResultViewer.vue    # 核心结果查看页 (重绘 V2 布局)
 ├── components/
 │   ├── LabelMappingEditor.vue # 核心组件：模型标签可视化编辑器

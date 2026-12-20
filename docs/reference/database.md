@@ -211,3 +211,21 @@ erDiagram
 `POST /api/models/analyze` 会解析 ONNX 的 `names`/`metadata`，在不入库的情况下返回
 `label_config`、`class_names` 与 `default_threshold`；用户确认后的映射随模型保存。
 
+---
+
+## 6. Rust 核心新增表与字段（2026-12）
+
+> 以下由 `fg-store/src/migrate.rs` 迁移脚本创建，SQLite 与 PostgreSQL 两套 schema 同步维护。
+
+| 迁移 | 表 / 字段 | 说明 |
+|------|-----------|------|
+| v11 | `role_definitions(code PK, name, description, actions_json, data_scope, created_at, updated_at)` | 自定义角色定义；内置 6 个角色只读、由代码内置，超级管理员可新建/编辑/删除自定义角色（`role_xxxxxxxxxx` 自动生成）。`actions_json` 为动作权限数组，`data_scope` 取 `all / org_subtree / org_self / own`。 |
+| — | `users.org_id`、`users.roles_json` | 用户隶属组织（`org_id` 为空表示未分配）；`roles_json` 为角色代码数组，多角色权限取并集、数据范围取最宽。 |
+| — | `tasks.org_id` | 任务归属组织，创建时继承创建者 `org_id`；用户首次获得组织时其 `org_id=''` 的历史任务自动归入该组织。 |
+| — | `alerts.updated_at_ms` | 人工处置乐观锁版本（`ack / investigate / resolve` 以 `WHERE updated_at_ms = ?` 原子 CAS，过期返回 409）；后台证据/统计合并不修改该字段。 |
+| — | `alerts.evidence_json` 中的 `shot|{...}` 条目 | 告警现场截图证据，文件存于 `video_storage/{task}/alert_snapshots/`，经 `GET /api/tasks/{task_id}/alert-snapshots/{file}` 受控访问。 |
+| — | `alerts.timeline_json` | 处置时间线（认领 / 添加进展 / 办结，含操作人与时间）。 |
+
+> 告警状态机：`new → acked → investigating → resolved`；`resolve` 必须先认领（`new` 直接办结返回 409）；
+> 系统不再因目标消失自动办结告警。`POST /api/models` 支持 `upload_id` 幂等键（同一用户重复提交直接返回既有模型）。
+

@@ -99,6 +99,11 @@ simulator/uploads/
 # --- Test data & media ---
 testdata/
 uploads/
+# MCCF 对拍夹具（小体量纯 JSON，须入库，否则 cargo test 缺 include_str 文件）。
+# 注意：上面的 `data/` 规则会命中 tests/data 目录，必须先取消目录忽略再放行文件。
+!rust/crates/fg-infer/tests/data/
+rust/crates/fg-infer/tests/data/*
+!rust/crates/fg-infer/tests/data/mccf_parity.json
 
 # --- IDEs ---
 .vscode/
