@@ -102,6 +102,11 @@
          class="model-table"
          :scroll="{ x: 1080 }"
       >
+        <template #emptyText>
+          <div class="table-empty">
+            <a-empty description="暂无模型" />
+          </div>
+        </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <span :title="record.name">{{ record.name }}</span>
@@ -736,13 +741,18 @@ async function saveModelUpdate() {
   min-height: 0;
 }
 
+/* 行高由内容决定：不再把 table 拉伸到容器高度，否则数据少时每行会被均分撑高。
+   数据不足一页时下方留白，与满页列表行高一致。 */
 .model-table :deep(.ant-table-content > table) {
-  flex: 1;
+  flex: 0 0 auto;
 }
 
-.model-table :deep(.ant-table-tbody > tr.ant-table-placeholder > td) {
-  height: 100%;
-  vertical-align: middle;
+/* 空数据占位：撑满表格区域并垂直居中，与有数据时的容器大小一致。 */
+.table-empty {
+  min-height: calc(100vh - 360px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .pagination-wrap {
   display: flex;

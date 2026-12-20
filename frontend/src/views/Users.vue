@@ -25,7 +25,7 @@
           :columns="columns"
           row-key="id"
           :pagination="false"
-          :scroll="{ x: 1200 }"
+          :scroll="{ x: 980 }"
           size="middle"
         >
           <template #bodyCell="{ column, record }">
@@ -121,7 +121,6 @@
             <a-checkbox-group v-model:value="form.roles" class="role-checks">
               <a-checkbox v-for="role in assignableRoles" :key="role.code" :value="role.code">
                 {{ role.name }}
-                <span class="role-code-inline">{{ role.code }}</span>
               </a-checkbox>
             </a-checkbox-group>
           </a-form-item>
@@ -201,11 +200,10 @@ const BUILTIN_COLORS: Record<string, string> = {
 }
 
 const columns = reactive([
-  { title: '用户名', dataIndex: 'username', key: 'username', width: 190 },
-  { title: '用户 ID', dataIndex: 'id', key: 'id', width: 220, ellipsis: true },
-  { title: '所属组织', key: 'org_id', width: 200, ellipsis: true },
-  { title: '角色', key: 'roles', width: 300 },
-  { title: '创建时间', key: 'created_at', width: 170 },
+  { title: '用户名', dataIndex: 'username', key: 'username', width: 220 },
+  { title: '所属组织', key: 'org_id', width: 240, ellipsis: true },
+  { title: '角色', key: 'roles', width: 380 },
+  { title: '创建时间', key: 'created_at', width: 180 },
   { title: '操作', key: 'action', width: 120, fixed: 'right' as const },
 ])
 
@@ -274,7 +272,7 @@ function canEditUser(record: User): boolean {
 const orgOptions = computed(() =>
   orgs.value.map((org) => ({
     value: org.id,
-    label: `${org.name}（${org.id}）`,
+    label: org.name,
   })),
 )
 
@@ -307,7 +305,8 @@ function detailOf(err: unknown, fallback: string): string {
 function orgLabel(orgId: string | null): string {
   if (!orgId) return '未分配'
   const org = orgs.value.find((item) => item.id === orgId)
-  return org ? `${org.name}（${org.id}）` : orgId
+  // 组织已被删除时不再向用户暴露孤立 ID，按未分配展示（服务端已禁止删除仍有成员的组织）。
+  return org ? org.name : '未分配'
 }
 
 async function loadUsers() {
@@ -456,12 +455,6 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 18px;
-}
-.role-code-inline {
-  margin-left: 4px;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  color: var(--text-muted);
 }
 .perm-preview {
   border: 1px solid var(--border-color);

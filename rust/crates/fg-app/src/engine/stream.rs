@@ -176,6 +176,17 @@ fn pick_annotation<'a>(
     fallback.map(|(_, boxes)| boxes.as_slice())
 }
 
+/// 取缓冲里最新的一条检测，用于推理慢于编码时的帧间兜底。
+///
+/// 编码器按 10fps 出帧，多模型推理约 200–300ms 一帧：编码到某帧时，这一帧的
+/// 检测结果往往还没产出，缓冲里最新一条是 200–300ms 前的结果。严格按 PTS
+/// 匹配只能覆盖约四分之一编码帧，两条通道都必须用最新检测兜底，否则会出现
+/// “RGB 成段无框、IR 有框”的通道偏差（IR 曾单独走 entries.back()）。
+/// 最新一条是空批次时返回空（清框），不能退回更早的有框帧，否则目标消失后框会残留。
+fn latest_annotation(entries: &VecDeque<(i64, Vec<AnnotationBox>)>) -> Option<&[AnnotationBox]> {
+    entries.back().map(|(_, boxes)| boxes.as_slice())
+}
+
 /// 双光空间配准结果：`ir_to_primary` 把 IR 画面坐标映射到主路坐标，`primary_to_ir` 为其逆。
 #[derive(Debug, Clone, Copy)]
 struct DualRegistration {
@@ -590,7 +601,9 @@ impl StreamSession {
                 // 检测停摆超过 0.8 秒就不再贴旧框：此时最新一批已不可信，宁可短暂无框。
                 let detection_alive =
                     self.last_annotation_at.lock().elapsed() < Duration::from_millis(800);
-                let boxes = {
+                let boxes = if !detection_alive {
+                    None
+                } else {
                     let timeline = self.annotations.lock();
                     pick_annotation(
                         &timeline.entries,
@@ -598,11 +611,13 @@ impl StreamSession {
                         tolerance_ms,
                         max_staleness_ms,
                     )
+                    // 推理慢于编码时的帧间兜底：编码到本帧时它的检测结果还没产出，
+                    // 取缓冲最新一条（空批次即清框）。两条通道一致，避免 RGB 成段无框。
+                    .or_else(|| latest_annotation(&timeline.entries))
                     .map(|boxes| boxes.to_vec())
-                    // 仅双光第二路（独立采集进程，PTS 起点可能与主路有偏移）在检测刚更新时
-                    // 允许用最新一批兜底；主路匹配不到就留空，不把旧框继续画到画面上。
+                    // 双光第二路用独立采集进程，PTS 起点可能与主路有偏移：直接取最新一批。
                     .or_else(|| {
-                        (index > 0 && detection_alive).then(|| {
+                        (index > 0).then(|| {
                             timeline
                                 .entries
                                 .back()
@@ -2090,9 +2105,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        advance_slot, alert_record, alert_status_text, build_snapshot, parse_draw_ir_boxes,
-        pick_annotation, severity_text, should_fail_task, stream_urls, AnnotationTimeline,
-        ANNOTATION_BUFFER_CAPACITY,
+        advance_slot, alert_record, alert_status_text, build_snapshot, latest_annotation,
+        parse_draw_ir_boxes, pick_annotation, severity_text, should_fail_task, stream_urls,
+        AnnotationTimeline, ANNOTATION_BUFFER_CAPACITY,
     };
     use crate::alerts::{Alert, AlertStatus};
     use fg_contracts::events::Severity;
@@ -2284,6 +2299,27 @@ mod tests {
         // 编码帧在 1100ms：必须取最近邻 1133ms，而不是最新的 1200ms。
         let picked = pick_annotation(&timeline.entries, 1100, 100, 200).expect("容差内命中");
         assert_eq!(picked.len(), 3, "应取 1133ms 那一帧");
+    }
+
+    #[test]
+    fn latest_annotation_falls_back_to_newest_detection() {
+        // 回归：编码 10fps、多模型推理 200–300ms 一帧时，严格按 PTS 匹配只能覆盖
+        // 约四分之一编码帧；中间帧必须用最新检测兜底，否则 RGB 成段无框。
+        let mut timeline = AnnotationTimeline::new(ANNOTATION_BUFFER_CAPACITY);
+        timeline.push(1000, boxes(1));
+        timeline.push(1300, boxes(2));
+        timeline.push(1600, boxes(3));
+
+        // 编码帧 1450ms：与 1300 相差 150ms 超出容差（100ms），也超出陈旧上限（80ms），
+        // 严格匹配为空，由 latest_annotation 兜底到最新一条 1600ms。
+        assert!(pick_annotation(&timeline.entries, 1450, 100, 80).is_none());
+        let fallback = latest_annotation(&timeline.entries).expect("应取最新一条");
+        assert_eq!(fallback.len(), 3, "兜底应取缓冲最新一条");
+
+        // 最新一条是空批次（目标已消失）：兜底也必须清框，不能退回更早的有框帧。
+        timeline.push(1700, Vec::new());
+        let cleared = latest_annotation(&timeline.entries).expect("空批次同样返回");
+        assert!(cleared.is_empty(), "空批次代表此刻无目标，必须清框");
     }
 
     #[test]

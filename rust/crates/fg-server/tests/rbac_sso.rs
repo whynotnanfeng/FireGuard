@@ -489,10 +489,14 @@ async fn users_and_organizations_api() {
         request("GET", "/api/organizations", Some(&admin), None),
     )
     .await;
+    let items = json_body(&body)["items"].as_array().expect("items").clone();
     assert_eq!(
-        json_body(&body)["items"].as_array().map(|v| v.len()),
-        Some(2)
+        items.iter().filter(|item| item["id"] == "org_root").count(),
+        0,
+        "默认根组织不应下发到组织列表"
     );
+    // 原有的两个业务组织仍可见（首个顶层组织自动挂在隐藏根组织下）。
+    assert_eq!(items.len(), 2);
 
     // 有子节点时删除返回 409。
     assert_eq!(
@@ -554,21 +558,21 @@ async fn users_and_organizations_api() {
         StatusCode::FORBIDDEN
     );
 
-    // 三员分立：审计管理员与其他会写数据的角色并存被拒绝。
-    assert_eq!(
-        call(
-            &router,
-            request(
-                "PUT",
-                "/api/users/u-target/access",
-                Some(&admin),
-                Some(json!({"org_id": "org-root", "roles": ["audit_admin", "operator"]})),
-            )
-        )
-        .await
-        .0,
-        StatusCode::BAD_REQUEST
-    );
+    // 多角色权限取并集：审计管理员与操作员并存是合法组合（不拒绝），任一角色授予的
+    // 动作即生效——“无权限”不会抵消另一角色的“有权限”。
+    let (status, _, body) = call(
+        &router,
+        request(
+            "PUT",
+            "/api/users/u-target/access",
+            Some(&admin),
+            Some(json!({"org_id": "org-root", "roles": ["audit_admin", "operator"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let combined = json_body(&body);
+    assert_eq!(combined["roles"], json!(["audit_admin", "operator"]));
     // 未知角色代码。
     assert_eq!(
         call(

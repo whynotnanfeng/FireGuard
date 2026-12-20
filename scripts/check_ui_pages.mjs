@@ -8,8 +8,9 @@
  * 4) 角色权限页：权限矩阵可见、内置角色只读、新建角色支持跨分组多选、无手填代码与提示小字；
  * 5) 用户页：编辑弹窗展示权限并集，角色选项不含内置超管；
  * 6) 告警详情：流程步骤清晰（认领→处理中→办结），证据时间线截图真实加载；
- * 7) 规则/组织页顶部小字已移除、弹窗无自动编号小字；组织表格展示组织 ID 与成员数；
- * 8) 注册页说明小字已移除。
+ * 7) 规则/组织页顶部小字已移除、弹窗无自动编号小字；组织/用户/规则表不向用户暴露内部 ID；
+ * 8) 注册页说明小字已移除；
+ * 9) 列表行高不被容器拉伸（数据少时每行保持自然高度）；空数据占位撑满列表区。
  *
  * 用法: node scripts/check_ui_pages.mjs <baseUrl> <token>
  * 输出: 单行 JSON；退出码 0 = 全部通过（无 Chrome 时 skipped）。
@@ -271,6 +272,25 @@ async function main() {
     filterPanelInfo.advancedVisible && filterPanelInfo.inside && filterPanelInfo.expandedHeight > 20
   )
 
+  // 行高不被容器拉伸：数据行保持自然高度（而不是把几行数据均分撑满整屏）。
+  // 排除 antd 的隐藏测量行（ant-table-measure-row）与空占位行。
+  const taskRowHeightInfo = await evalPage(`(() => {
+    const rows = Array.from(document.querySelectorAll('.task-table .ant-table-tbody tr:not(.ant-table-placeholder):not(.ant-table-measure-row)'));
+    const heights = rows.map((tr) => Math.round(tr.getBoundingClientRect().height));
+    const content = document.querySelector('.task-table .ant-table-content');
+    return {
+      rows: heights.length,
+      heights,
+      contentHeight: content ? Math.round(content.getBoundingClientRect().height) : 0,
+    };
+  })()`, sessionId, false)
+  result.checks.tableRowsNotStretched = Boolean(
+    taskRowHeightInfo && taskRowHeightInfo.rows > 0 &&
+    taskRowHeightInfo.heights.every((h) => h > 0 && h <= 90) &&
+    taskRowHeightInfo.heights.reduce((a, b) => a + b, 0) <= taskRowHeightInfo.contentHeight
+  )
+  result.details.taskRowHeight = taskRowHeightInfo
+
   const resizeReady = await waitFor(sessionId, `(() => {
     const th = document.querySelector('.task-table .ant-table-thead th');
     return Boolean(th && th.querySelector('.col-resize-handle'));
@@ -508,6 +528,10 @@ async function main() {
   }
   result.checks.usersPermPreview = userModalOk
   result.details.users = userInfo
+  // 用户表不向用户暴露内部 ID（用户 ID / 角色代码 / 组织 ID 后缀）。
+  const usersHeaders = await evalPage(`Array.from(document.querySelectorAll('.table-card th')).map((th) => th.textContent.trim())`, sessionId, false)
+  result.checks.usersColumnsHideIds = Boolean(usersHeaders && !usersHeaders.some((h) => h.includes('用户 ID')))
+  result.details.usersHeaders = usersHeaders
 
   // ── 5. 告警中心详情（流程 + 证据时间线截图）──
   await navigate(`${baseUrl}/alerts`, sessionId)
@@ -587,7 +611,13 @@ async function main() {
     return { hintCount: document.querySelectorAll('.hint').length, headers };
   })()`, sessionId, false)
   result.checks.orgHintRemoved = Boolean(orgInfo && orgInfo.hintCount === 0)
-  result.checks.orgColumns = Boolean(orgInfo && orgInfo.headers.some((h) => h.includes('成员数')) && orgInfo.headers.some((h) => h.includes('组织 ID')) && !orgInfo.headers.some((h) => h.includes('数据范围')))
+  // 组织表不再向用户暴露组织 ID / 租户 ID（后台字段），只展示名称、成员数、创建时间与操作。
+  result.checks.orgColumns = Boolean(
+    orgInfo && orgInfo.headers.some((h) => h.includes('成员数')) &&
+    !orgInfo.headers.some((h) => h.includes('组织 ID')) &&
+    !orgInfo.headers.some((h) => h.includes('租户 ID')) &&
+    !orgInfo.headers.some((h) => h.includes('数据范围'))
+  )
   result.details.org = orgInfo
   const orgModalOpened = await waitFor(sessionId, `(() => {
     const b = Array.from(document.querySelectorAll('button')).find((x) => x.textContent && x.textContent.includes('新增组织'));

@@ -109,19 +109,24 @@
          class="task-table"
          :scroll="{ x: 1230 }"
       >
+        <template #emptyText>
+          <div class="table-empty">
+            <a-empty description="暂无任务" />
+          </div>
+        </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
              <span :title="record.name">{{ record.name }}</span>
           </template>
 
           <template v-if="column.key === 'model_name'">
-             <span v-if="record.task_models && record.task_models.length > 0" :title="record.task_models.map((m: TaskModelInfo) => m.model_name || m.model_id).join(' + ')">
+             <span v-if="record.task_models && record.task_models.length > 0" :title="record.task_models.map((m: TaskModelInfo) => modelLabel(m)).join(' + ')">
                <a-tag v-for="(m, i) in record.task_models" :key="i" color="blue" style="margin: 1px 2px;">
-                 {{ m.model_name || m.model_id }}
+                 {{ modelLabel(m) }}
                </a-tag>
              </span>
-             <span v-else :title="record.model_name">
-               <a-tag color="blue" style="margin: 1px 2px;">{{ record.model_name }}</a-tag>
+             <span v-else :title="record.model_name || '已删除模型'">
+               <a-tag color="blue" style="margin: 1px 2px;">{{ record.model_name || '已删除模型' }}</a-tag>
              </span>
           </template>
 
@@ -282,6 +287,11 @@ watch(showResult, (val) => {
 })
 
 const typeMap: Record<string, string> = { image: '图片', video: '视频', stream: '流媒体' }
+
+/** 模型显示名：模型被删除后不再暴露内部 ID，用可读占位名。 */
+function modelLabel(model: TaskModelInfo): string {
+  return model.model_name || '已删除模型'
+}
 
 
 const columns = reactive([
@@ -617,13 +627,18 @@ function handleConfig(row: Task) {
   min-height: 0;
 }
 
+/* 行高由内容决定：不再把 table 拉伸到容器高度，否则数据少时每行会被均分撑高
+   （3 行数据占满整屏）。数据不足一页时下方留白，与满页列表行高一致。 */
 .task-table :deep(.ant-table-content > table) {
-  flex: 1;
+  flex: 0 0 auto;
 }
 
-.task-table :deep(.ant-table-tbody > tr.ant-table-placeholder > td) {
-  height: 100%;
-  vertical-align: middle;
+/* 空数据占位：撑满表格区域并垂直居中，与有数据时的容器大小一致。 */
+.table-empty {
+  min-height: calc(100vh - 360px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .pagination-wrap {

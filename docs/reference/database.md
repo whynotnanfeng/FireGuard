@@ -220,6 +220,7 @@ erDiagram
 | 迁移 | 表 / 字段 | 说明 |
 |------|-----------|------|
 | v11 | `role_definitions(code PK, name, description, actions_json, data_scope, created_at, updated_at)` | 自定义角色定义；内置 6 个角色只读、由代码内置，超级管理员可新建/编辑/删除自定义角色（`role_xxxxxxxxxx` 自动生成）。`actions_json` 为动作权限数组，`data_scope` 取 `all / org_subtree / org_self / own`。 |
+| v12 | `organizations` 预置行 `org_root`（默认组织） | 内置隐藏根组织：所有顶层组织的挂载点，组织列表接口不下发、不可编辑/删除；父组织留空的新建/更新自动挂到它下面。迁移同时清理悬空引用：孤立父节点的组织挂回 `org_root`，指向已删除组织的用户/任务清空 `org_id`。 |
 | — | `users.org_id`、`users.roles_json` | 用户隶属组织（`org_id` 为空表示未分配）；`roles_json` 为角色代码数组，多角色权限取并集、数据范围取最宽。 |
 | — | `tasks.org_id` | 任务归属组织，创建时继承创建者 `org_id`；用户首次获得组织时其 `org_id=''` 的历史任务自动归入该组织。 |
 | — | `alerts.updated_at_ms` | 人工处置乐观锁版本（`ack / investigate / resolve` 以 `WHERE updated_at_ms = ?` 原子 CAS，过期返回 409）；后台证据/统计合并不修改该字段。 |

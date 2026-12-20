@@ -17,7 +17,7 @@ use sqlx::{Connection, FromRow, SqlitePool, Transaction};
 use crate::db;
 
 /// 最新 schema 版本，必须与 [`MIGRATIONS`] 最后一项一致（有测试校验）。
-pub const LATEST_VERSION: i64 = 11;
+pub const LATEST_VERSION: i64 = 12;
 
 /// 一个迁移单元；SQL 只能出现在 `fg-store` 内。
 #[derive(Debug, Clone, Copy)]
@@ -144,6 +144,34 @@ const V11_UP: &[&str] = &[r#"CREATE TABLE IF NOT EXISTS role_definitions (
     )"#];
 
 const V11_DOWN: &[&str] = &["DROP TABLE IF EXISTS role_definitions"];
+
+/// v12：内置隐藏根组织 `org_root`，并清理悬空的组织引用。
+///
+/// 系统始终存在一个不展示的根组织，所有顶层组织默认挂载在它下面，保证组织树
+/// 始终有且只有一个根（此前父组织留空时直接成为根节点，已有根节点时新建会报
+/// “非空组织树必须恰好有一个根”）。同时修复历史数据：指向已删除组织的用户/任务
+/// 清空组织归属，父组织不存在的孤立节点挂回默认根组织。
+const V12_UP: &[&str] = &[
+    "INSERT INTO organizations (id, name, parent_id, tenant_id, created_at) \
+     VALUES ('org_root', '默认组织', '', '', 0) ON CONFLICT(id) DO NOTHING",
+    // 顶层组织统一挂到隐藏根组织下。
+    "UPDATE organizations SET parent_id = 'org_root' \
+     WHERE id <> 'org_root' AND parent_id = ''",
+    // 父节点已不存在的孤立组织也挂回默认根组织，避免成为多根。
+    "UPDATE organizations SET parent_id = 'org_root' \
+     WHERE id <> 'org_root' AND parent_id <> '' \
+       AND parent_id NOT IN (SELECT id FROM organizations)",
+    // 指向已删除组织的用户与任务：清空组织归属，界面显示“未分配”而不是孤立 ID。
+    "UPDATE users SET org_id = '' \
+     WHERE org_id <> '' AND org_id NOT IN (SELECT id FROM organizations)",
+    "UPDATE tasks SET org_id = '' \
+     WHERE org_id <> '' AND org_id NOT IN (SELECT id FROM organizations)",
+];
+
+const V12_DOWN: &[&str] = &[
+    "UPDATE organizations SET parent_id = '' WHERE parent_id = 'org_root'",
+    "DELETE FROM organizations WHERE id = 'org_root'",
+];
 
 /// v6：规则定义与告警持久化。
 ///
@@ -749,6 +777,13 @@ static MIGRATIONS: &[Migration] = &[
         description: "add custom role definitions for RBAC permission matrix and data scope",
         up: V11_UP,
         down: Some(V11_DOWN),
+    },
+    Migration {
+        version: 12,
+        description:
+            "add hidden default root organization and clean dangling organization references",
+        up: V12_UP,
+        down: Some(V12_DOWN),
     },
 ];
 
@@ -2067,7 +2102,7 @@ mod tests {
         assert_eq!(status.latest_version, LATEST_VERSION);
         assert_eq!(
             status.applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
         );
         assert!(column_exists(&pool, "tasks", "config_version").await);
         assert!(column_exists(&pool, "tasks", "org_id").await);
@@ -2092,6 +2127,17 @@ mod tests {
         // v11：自定义角色表。
         assert!(column_exists(&pool, "role_definitions", "actions_json").await);
         assert!(column_exists(&pool, "role_definitions", "data_scope").await);
+        // v12：内置隐藏根组织。
+        let root_org: Option<(String, String)> =
+            sqlx::query_as("SELECT id, name FROM organizations WHERE id = 'org_root'")
+                .fetch_optional(&pool)
+                .await
+                .expect("读取默认根组织");
+        assert_eq!(
+            root_org,
+            Some(("org_root".to_string(), "默认组织".to_string())),
+            "全新库应预置隐藏根组织"
+        );
         // 全新库不应再创建遗留列，v3 直接跳过删除动作。
         assert!(!column_exists(&pool, "tasks", "model_id").await);
         assert!(index_exists(&pool, "ix_task_models_model_id").await);

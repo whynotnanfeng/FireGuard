@@ -730,9 +730,21 @@ try {
     $orgFile = Write-JsonFile "org_auto.json" '{"name":"验收共享组织"}'
     $org = Invoke-Api "POST" "/api/organizations" @("-H", "Content-Type: application/json", "-d", "@$orgFile") | ConvertFrom-Json
     Add-Result "RBAC" "新建组织自动生成组织 ID" ($org.id -like "org_*") "id=$($org.id)"
+    # 父组织留空：自动挂到隐藏默认根组织，不再因“已有根节点”被拒绝。
+    $rootOrgFile = Write-JsonFile "org_root_child.json" '{"name":"验收顶级组织"}'
+    $rootOrg = Invoke-Api "POST" "/api/organizations" @("-H", "Content-Type: application/json", "-d", "@$rootOrgFile") | ConvertFrom-Json
+    $orgList = Invoke-Api "GET" "/api/organizations" | ConvertFrom-Json
+    $orgItems = @($orgList.items)
+    $hasHiddenRoot = (@($orgItems | Where-Object { $_.id -eq "org_root" }).Count -eq 0)
+    Add-Result "RBAC" "父组织留空默认挂到隐藏根组织（列表不返回 org_root）" (($null -ne $rootOrg.id) -and $hasHiddenRoot) ("id=$($rootOrg.id) hiddenRoot=$hasHiddenRoot count=$($orgItems.Count)")
+    # 组织下有成员时禁止删除（避免删除后成员页残留孤立组织 ID）。
+    $delOrgCode = & curl.exe -s -o "$DataDir\del_org.json" -w "%{http_code}" -X DELETE "$baseUrl/api/organizations/$($rootOrg.id)" -H "Authorization: Bearer $token"
+    Add-Result "RBAC" "删除空组织（无成员无任务）成功" ($delOrgCode -eq "200") "code=$delOrgCode"
     $adminAccessFile = Write-JsonFile "admin_org.json" (@{ org_id = $org.id; roles = @("system_admin") } | ConvertTo-Json -Compress)
     $adminUpdated = Invoke-Api "PUT" "/api/users/builtin-fireadmin/access" @("-H", "Content-Type: application/json", "-d", "@$adminAccessFile") | ConvertFrom-Json
     Add-Result "RBAC" "内置超管可设置所属组织且角色固定" (($adminUpdated.org_id -eq $org.id) -and (@($adminUpdated.roles) -join ',') -eq "system_admin") "org=$($adminUpdated.org_id) roles=$(@($adminUpdated.roles) -join ',')"
+    $delBusyCode = & curl.exe -s -o "$DataDir\del_busy.json" -w "%{http_code}" -X DELETE "$baseUrl/api/organizations/$($org.id)" -H "Authorization: Bearer $token"
+    Add-Result "RBAC" "组织下有成员时删除返回 409（不残留孤立组织 ID）" ($delBusyCode -eq "409") "code=$delBusyCode"
 
     $shareUser = "share_$stamp"
     $regFile = Write-JsonFile "reg_share.json" (@{ username = $shareUser; password = "secret123" } | ConvertTo-Json -Compress)
@@ -748,6 +760,11 @@ try {
     $shareCount = @($shareTasks.items).Count
     Add-Result "RBAC" "同组织新账号可见超管创建的任务" ($shareCount -ge 1) "count=$shareCount total=$($shareTasks.total)"
     $token = $oldToken
+    # 多角色权限取并集：审计管理员 + 操作员可并存，不再按“冲突”拦截。
+    $unionAccessFile = Write-JsonFile "union_roles.json" (@{ org_id = $org.id; roles = @("audit_admin", "operator") } | ConvertTo-Json -Compress)
+    $unionUpdated = Invoke-Api "PUT" "/api/users/$($reg.id)/access" @("-H", "Content-Type: application/json", "-d", "@$unionAccessFile") | ConvertFrom-Json
+    $unionRoles = @($unionUpdated.roles) -join ","
+    Add-Result "RBAC" "多角色权限取并集（审计管理员+操作员并存不报冲突）" ($unionRoles -eq "audit_admin,operator") "roles=$unionRoles"
 
     # ---------- 显式退出 ----------
     Write-Host "`n[X2] 显式退出接口" -ForegroundColor Cyan

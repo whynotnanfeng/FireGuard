@@ -120,17 +120,13 @@
             </template>
 
             <template v-else-if="column.key === 'rule_id'">
-              <a-tooltip :title="record.rule_id">
-                <router-link :to="`/rules?focus=${encodeURIComponent(record.rule_id)}`" class="link" @click.stop>
-                  {{ ruleName(record.rule_id) }}
-                </router-link>
-              </a-tooltip>
+              <router-link :to="`/rules?focus=${encodeURIComponent(record.rule_id)}`" class="link" @click.stop>
+                {{ ruleName(record.rule_id) }}
+              </router-link>
             </template>
 
             <template v-else-if="column.key === 'task_id'">
-              <a-tooltip :title="record.task_id">
-                <span>{{ taskName(record.task_id) }}</span>
-              </a-tooltip>
+              <span>{{ taskName(record.task_id) }}</span>
             </template>
 
             <template v-else-if="column.key === 'hit_count'">
@@ -237,11 +233,9 @@
               <router-link :to="`/rules?focus=${encodeURIComponent(selectedAlert.rule_id)}`" class="link">
                 {{ ruleName(selectedAlert.rule_id) }}
               </router-link>
-              <span class="muted id-text">{{ selectedAlert.rule_id }}</span>
             </a-descriptions-item>
             <a-descriptions-item label="来源任务" :span="2">
               {{ taskName(selectedAlert.task_id) }}
-              <span class="muted id-text">{{ selectedAlert.task_id }}</span>
             </a-descriptions-item>
             <a-descriptions-item label="首次触发">{{ formatDateTime(selectedAlert.created_at_ms) }}</a-descriptions-item>
             <a-descriptions-item label="最近更新">{{ formatDateTime(selectedAlert.updated_at_ms) }}</a-descriptions-item>
@@ -612,11 +606,13 @@ function dispositionColor(value?: AlertDisposition | null): string {
 }
 
 function ruleName(ruleId: string): string {
-  return rules.value.find((rule) => rule.id === ruleId)?.name || ruleId
+  // 找不到对应规则（已删除或无查看权限）时不暴露内部 ID，用占位名。
+  return rules.value.find((rule) => rule.id === ruleId)?.name || '未知规则'
 }
 
 function taskName(taskId: string): string {
-  return taskStore.tasks.find((task) => task.id === taskId)?.name || taskId
+  // 任务可能不在当前页列表中或已被删除；找不到时用占位名而不是原始 ID。
+  return taskStore.tasks.find((task) => task.id === taskId)?.name || '未知任务'
 }
 
 const TIMELINE_LABELS: Record<string, string> = {
@@ -945,11 +941,6 @@ onMounted(async () => {
 
 .detail-desc {
   margin-bottom: 8px;
-}
-
-.id-text {
-  margin-left: 8px;
-  font-size: 12px;
 }
 
 .block-title {

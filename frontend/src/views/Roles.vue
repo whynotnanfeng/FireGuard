@@ -78,7 +78,6 @@
                       </a-popconfirm>
                     </div>
                   </div>
-                  <div class="role-code">{{ role.code }}</div>
                   <div class="role-desc" :title="role.description">{{ role.description || '—' }}</div>
                 </th>
               </tr>
@@ -157,9 +156,6 @@
           <div class="form-grid" :class="{ single: !editingCode }">
             <a-form-item label="角色名称" required>
               <a-input v-model:value="form.name" :maxlength="64" placeholder="如 仓库安全员" />
-            </a-form-item>
-            <a-form-item v-if="editingCode" label="角色代码">
-              <a-input :value="editingCode" disabled />
             </a-form-item>
           </div>
           <a-form-item label="角色说明">
@@ -565,14 +561,6 @@ onMounted(loadAll)
 .role-kind.custom {
   color: #3a7bc8;
   background: rgba(74, 144, 217, 0.12);
-}
-
-.role-code {
-  margin-top: 3px;
-  font-family: var(--font-mono, 'SF Mono', Consolas, monospace);
-  font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-  word-break: break-all;
 }
 
 .role-desc {

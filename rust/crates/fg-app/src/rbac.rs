@@ -8,8 +8,8 @@
 //!   与处置告警；`Viewer` 只读。
 //! - 数据范围取多角色最宽：`All > OrgSubtree > OrgSelf > Own`，无角色视为 `Own`
 //!   （只能看到自己创建的任务，最小权限兜底）。
-//! - 三员分立：同一用户不得同时具备 `SystemAdmin` 与 `AuditAdmin`；审计管理员不得
-//!   持有任何写权限（含其权限矩阵被误配为可写的情况）。
+//! - 多角色权限取并集：某角色“无权限”不会抵消另一角色的“有权限”，一个用户持有多个
+//!   角色时，任一角色授予的动作即生效（例如审计管理员 + 操作员 = 审计只读 + 任务操作）。
 //!
 //! 本文件只做纯逻辑，不接数据库/HTTP；鉴权中间件与仓储可见性过滤在后续 wave 接线。
 
@@ -240,7 +240,7 @@ impl OrgTree {
     }
 }
 
-/// 角色；三员分立体现为 `SystemAdmin` / `SecurityAdmin` / `AuditAdmin`。
+/// 角色：`SystemAdmin` / `SecurityAdmin` / `AuditAdmin` / `OrgAdmin` / `Operator` / `Viewer`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -361,7 +361,7 @@ impl Action {
         Action::SystemManage,
     ];
 
-    /// 是否属于写操作（三员分立据此判断审计管理员是否越权）。
+    /// 是否属于写操作（区分只读/变更类动作，供展示与统计使用）。
     pub fn is_write(self) -> bool {
         matches!(
             self,
@@ -400,6 +400,25 @@ impl Action {
             Action::AuditRead => "audit_read",
             Action::ConfigWrite => "config_write",
             Action::SystemManage => "system_manage",
+        }
+    }
+
+    /// 动作中文名（与前端 `ACTION_GROUPS` 文案一致，用于提示信息）。
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Action::TaskRead => "查看任务",
+            Action::TaskWrite => "创建/执行任务",
+            Action::TaskDelete => "删除任务",
+            Action::ModelRead => "查看模型",
+            Action::ModelWrite => "管理模型",
+            Action::RuleRead => "查看规则",
+            Action::RuleWrite => "管理规则",
+            Action::AlertRead => "查看告警",
+            Action::AlertAck => "处置告警",
+            Action::UserManage => "管理用户",
+            Action::AuditRead => "查看审计日志",
+            Action::ConfigWrite => "修改系统配置",
+            Action::SystemManage => "系统管理",
         }
     }
 }
@@ -460,8 +479,8 @@ fn default_role_scope() -> RoleDataScope {
 
 /// 已认证主体；`tenant_id` / `org_id` 为空表示未绑定租户或组织。
 ///
-/// `roles` 只包含可解析的内置角色（供三员分立等特判）；`role_codes` 保留全部
-/// 角色代码（含自定义角色），权限求值时内置角色查默认矩阵、自定义角色查 `custom_roles`。
+/// `roles` 只包含可解析的内置角色；`role_codes` 保留全部角色代码（含自定义角色），
+/// 权限求值时内置角色查默认矩阵、自定义角色查 `custom_roles`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Principal {
     pub user_id: String,
@@ -511,39 +530,6 @@ impl AccessDecision {
         matches!(self, AccessDecision::Allowed)
     }
 }
-
-/// 三员分立违规项。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SeparationViolation {
-    /// 同一用户同时拥有系统管理员与审计管理员。
-    SystemAndAudit { user_id: String },
-    /// 审计管理员（或与其并存的角色）持有写权限。
-    AuditorHasWrite {
-        user_id: String,
-        role: Role,
-        action: Action,
-    },
-}
-
-impl fmt::Display for SeparationViolation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SeparationViolation::SystemAndAudit { user_id } => {
-                write!(f, "用户 {user_id} 同时拥有系统管理员与审计管理员角色")
-            }
-            SeparationViolation::AuditorHasWrite {
-                user_id,
-                role,
-                action,
-            } => write!(
-                f,
-                "用户 {user_id} 的审计管理员职责与 {role:?} 的写权限 {action:?} 冲突"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SeparationViolation {}
 
 /// RBAC 策略：组织树 + 角色权限矩阵。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -768,54 +754,6 @@ impl RbacPolicy {
             }
             DataScope::Own => BTreeSet::new(),
         }
-    }
-
-    /// 收集主体全部三员分立违规；空表示合规。
-    pub fn separation_violations(&self, principal: &Principal) -> Vec<SeparationViolation> {
-        let mut violations = Vec::new();
-        let has_system = principal.roles.contains(&Role::SystemAdmin);
-        let has_audit = principal.roles.contains(&Role::AuditAdmin);
-
-        if has_system && has_audit {
-            violations.push(SeparationViolation::SystemAndAudit {
-                user_id: principal.user_id.clone(),
-            });
-        }
-
-        if has_audit {
-            for role in &principal.roles {
-                if let Some(permissions) = self.role_permissions.get(role) {
-                    for action in permissions.iter().filter(|action| action.is_write()) {
-                        violations.push(SeparationViolation::AuditorHasWrite {
-                            user_id: principal.user_id.clone(),
-                            role: *role,
-                            action: *action,
-                        });
-                    }
-                }
-            }
-            // 自定义角色与审计管理员并存时同样不能授予写权限。
-            for code in self.effective_role_codes(principal) {
-                if let Some(grant) = self.custom_roles.get(code) {
-                    for action in grant.permissions.iter().filter(|action| action.is_write()) {
-                        violations.push(SeparationViolation::AuditorHasWrite {
-                            user_id: principal.user_id.clone(),
-                            role: Role::AuditAdmin,
-                            action: *action,
-                        });
-                    }
-                }
-            }
-        }
-        violations
-    }
-
-    /// 三员分立校验：返回第一条违规。
-    pub fn validate_separation(&self, principal: &Principal) -> Result<(), SeparationViolation> {
-        self.separation_violations(principal)
-            .into_iter()
-            .next()
-            .map_or(Ok(()), Err)
     }
 
     fn scope_for_role(&self, role: Role, principal: &Principal) -> DataScope {
@@ -1249,46 +1187,44 @@ mod tests {
     }
 
     #[test]
-    fn separation_flags_system_and_audit() {
+    fn multi_role_permissions_are_union_without_conflict_rejection() {
+        // 多角色取并集：审计管理员 + 操作员同时持有审计只读与任务操作权限，
+        // 不存在“角色冲突”拦截（角色“无权限”不会抵消另一角色的“有权限”）。
         let policy = sample_policy();
-        let conflicted = principal("u1", None, vec![Role::SystemAdmin, Role::AuditAdmin]);
-        let violations = policy.separation_violations(&conflicted);
-        assert!(violations
-            .iter()
-            .any(|v| matches!(v, SeparationViolation::SystemAndAudit { .. })));
-        assert!(matches!(
-            policy.validate_separation(&conflicted),
-            Err(SeparationViolation::SystemAndAudit { .. })
-        ));
+        let combined = principal("u1", Some("org-a"), vec![Role::AuditAdmin, Role::Operator]);
+        assert!(policy.authorize(&combined, Action::AuditRead).is_allowed());
+        assert!(policy.authorize(&combined, Action::TaskRead).is_allowed());
+        assert!(policy.authorize(&combined, Action::TaskWrite).is_allowed());
+        assert!(policy.authorize(&combined, Action::AlertAck).is_allowed());
+        // 并集不包含任何角色都没有声明的动作。
+        assert!(!policy.authorize(&combined, Action::RuleWrite).is_allowed());
+        assert!(!policy
+            .authorize(&combined, Action::SystemManage)
+            .is_allowed());
     }
 
     #[test]
-    fn separation_flags_auditor_with_write_permission() {
+    fn multi_role_with_custom_role_takes_union() {
         let mut policy = sample_policy();
-        policy
-            .role_permissions
-            .get_mut(&Role::AuditAdmin)
-            .expect("审计管理员矩阵存在")
-            .insert(Action::ConfigWrite);
-
-        let auditor = principal("auditor", None, vec![Role::AuditAdmin]);
-        let violations = policy.separation_violations(&auditor);
-        assert_eq!(violations.len(), 1);
-        assert!(matches!(
-            violations[0],
-            SeparationViolation::AuditorHasWrite {
-                action: Action::ConfigWrite,
-                ..
-            }
-        ));
-        assert!(policy.validate_separation(&auditor).is_err());
-    }
-
-    #[test]
-    fn clean_roles_pass_separation_check() {
-        let policy = sample_policy();
-        let clean = principal("u1", Some("org-a"), vec![Role::OrgAdmin, Role::Operator]);
-        assert!(policy.separation_violations(&clean).is_empty());
-        assert_eq!(policy.validate_separation(&clean), Ok(()));
+        // 自定义角色只给“查看规则”，与操作员并集后应有 TaskWrite + RuleRead。
+        let mut custom = std::collections::BTreeSet::new();
+        custom.insert(Action::RuleRead);
+        policy.custom_roles.insert(
+            "audit_reader".to_string(),
+            RoleGrant {
+                permissions: custom,
+                data_scope: RoleDataScope::OrgSelf,
+            },
+        );
+        let combined = Principal {
+            user_id: "u2".into(),
+            tenant_id: None,
+            org_id: Some("org-a".into()),
+            roles: vec![Role::Operator],
+            role_codes: vec!["operator".into(), "audit_reader".into()],
+        };
+        assert!(policy.authorize(&combined, Action::RuleRead).is_allowed());
+        assert!(policy.authorize(&combined, Action::TaskWrite).is_allowed());
+        assert!(!policy.authorize(&combined, Action::RuleWrite).is_allowed());
     }
 }

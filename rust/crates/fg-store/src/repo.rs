@@ -2154,6 +2154,14 @@ impl UserRepository {
     }
 }
 
+/// 系统内置的隐藏根组织：所有顶层组织默认挂载在它下面。
+///
+/// 它不在组织管理页展示，也不允许删除/修改；父组织留空时自动归到它之下，
+/// 保证组织树始终有且只有一个根，避免“非空组织树必须恰好有一个根”的挂载错误。
+pub const DEFAULT_ORG_ID: &str = "org_root";
+/// 默认根组织的展示名（接口/审计里使用，组织页不展示）。
+pub const DEFAULT_ORG_NAME: &str = "默认组织";
+
 /// 组织树仓储：只做持久化，树的环校验/深度限制由服务端负责。
 #[derive(Clone)]
 pub struct OrgRepository {
@@ -2234,6 +2242,26 @@ impl OrgRepository {
             .execute("DELETE FROM organizations WHERE id = ?", &[id.into()])
             .await?;
         Ok(affected > 0)
+    }
+
+    /// 仍归属该组织的用户数量（删除组织前的引用检查）。
+    pub async fn count_users(&self, org_id: &str) -> sqlx::Result<i64> {
+        self.pool
+            .fetch_one_scalar(
+                "SELECT COUNT(*) FROM users WHERE org_id = ?",
+                &[org_id.into()],
+            )
+            .await
+    }
+
+    /// 仍归属该组织的任务数量（删除组织前的引用检查）。
+    pub async fn count_tasks(&self, org_id: &str) -> sqlx::Result<i64> {
+        self.pool
+            .fetch_one_scalar(
+                "SELECT COUNT(*) FROM tasks WHERE org_id = ?",
+                &[org_id.into()],
+            )
+            .await
     }
 }
 
@@ -2934,13 +2962,21 @@ mod tests {
             .expect("写入子组织");
 
         let all = repo.list().await.expect("列出组织");
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].id, "child");
+        // 迁移 v12 预置了隐藏根组织 `org_root`，另有 root 与 child 两个业务组织。
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().any(|row| row.id == DEFAULT_ORG_ID));
+        let ids: Vec<&str> = all.iter().map(|row| row.id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(ids, sorted, "按 id 升序返回");
         assert_eq!(
             repo.get("root").await.expect("读取组织").unwrap().name,
             "总部"
         );
         assert!(repo.get("missing").await.expect("读取缺失").is_none());
+        // 删除前的引用计数：默认无引用。
+        assert_eq!(repo.count_users("root").await.expect("统计成员"), 0);
+        assert_eq!(repo.count_tasks("root").await.expect("统计任务"), 0);
 
         // 覆盖更新名称，created_at 保留首值。
         repo.upsert(&org("root", "总部-新", "", NOW + 86_400_000))

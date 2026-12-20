@@ -4,7 +4,8 @@
 //! - 按数据范围列出用户（超级管理员全部；其他管理员仅可见组织内用户）；
 //! - 调整用户所属组织与角色：超级管理员可分配除 `system_admin` 外的任意角色；
 //!   其他管理员只能分配“非管理员角色”且不能超过自身权限，且不能修改管理员账号/自己；
-//! - 角色赋值合法性（含自定义角色）、三员分立与组织范围校验后写库并记审计。
+//! - 角色赋值合法性（含自定义角色）与组织范围校验后写库并记审计；多角色权限取并集，
+//!   不因角色组合做“冲突”拒绝（任一角色授予的动作即生效）。
 
 use std::collections::HashMap;
 
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use crate::auth::{org_id_of, role_codes, AuthUser};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::roles::{self, RoleEntry};
-use fg_app::rbac::{Action, DataScope, Principal, Role, RoleDataScope};
+use fg_app::rbac::{Action, DataScope, Role, RoleDataScope};
 use fg_app::state::AppState;
 use fg_domain::time::ms_to_iso;
 use fg_store::models::UserRow;
@@ -114,8 +115,8 @@ pub struct AccessInput {
 /// 更新用户的组织与角色。
 ///
 /// 校验顺序：目标存在 → 角色代码合法/存在且不可授予 `system_admin`（内置超管角色固定）→
-/// 组织存在 → 管理员权限边界（非超管只能设非管理员角色且不能越权/跨组织）→
-/// 三员分立。任一失败直接返回错误，不产生部分写入。
+/// 组织存在 → 管理员权限边界（非超管只能设非管理员角色且不能越权/跨组织）。
+/// 任一失败直接返回错误，不产生部分写入。多角色权限取并集，角色组合不做冲突拒绝。
 ///
 /// 内置超管（`fireadmin`）允许由超级管理员调整所属组织，但角色恒为 `system_admin`；
 /// 用户首次从“未归属组织”变为归属某组织时，其此前未绑定组织的任务一并归入该组织。
@@ -303,21 +304,6 @@ pub async fn update_access(
             Some(org) if visible_orgs.contains(org) => {}
             _ => return Err(ApiError::forbidden("只能将用户保留在您可见的组织内")),
         }
-    }
-
-    let target_principal = Principal {
-        user_id: target.id.clone(),
-        tenant_id: None,
-        org_id: org_id.clone(),
-        roles: codes.iter().filter_map(|code| Role::parse(code)).collect(),
-        role_codes: codes.clone(),
-    };
-    if let Some(violation) = policy
-        .separation_violations(&target_principal)
-        .into_iter()
-        .next()
-    {
-        return Err(ApiError::bad_request(violation.to_string()));
     }
 
     let roles_json = serde_json::to_string(&codes)

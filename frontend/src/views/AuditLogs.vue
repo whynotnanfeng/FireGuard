@@ -51,7 +51,7 @@
             </template>
 
             <template v-else-if="column.key === 'user'">
-              {{ record.username || record.user_id || '系统' }}
+              {{ record.username || '系统' }}
             </template>
 
             <template v-else-if="column.key === 'action'">

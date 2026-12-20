@@ -28,7 +28,7 @@
           :columns="columns"
           row-key="id"
           :pagination="false"
-          :scroll="{ x: 1050 }"
+          :scroll="{ x: 870 }"
           size="middle"
         >
           <template #bodyCell="{ column, record }">
@@ -38,10 +38,6 @@
 
             <template v-else-if="column.key === 'member_count'">
               {{ record.member_count ?? 0 }} 人
-            </template>
-
-            <template v-else-if="column.key === 'tenant_id'">
-              {{ record.tenant_id || '—' }}
             </template>
 
             <template v-else-if="column.key === 'created_at'">
@@ -68,7 +64,7 @@
 
       <a-modal
         v-model:open="modalOpen"
-        :title="editingId ? `编辑组织 · ${editingId}` : '新增组织'"
+        :title="editingId ? '编辑组织' : '新增组织'"
         :width="520"
         :confirm-loading="saving"
         ok-text="保存"
@@ -77,24 +73,18 @@
         @ok="saveOrg"
       >
         <a-form layout="vertical">
-          <a-form-item v-if="editingId !== null" label="组织 ID">
-            <a-input :value="editingId" disabled />
-          </a-form-item>
           <a-form-item label="组织名称" required>
             <a-input v-model:value="form.name" placeholder="如 一号厂区" />
           </a-form-item>
           <a-form-item label="父组织">
             <a-select
               v-model:value="form.parent_id"
-              placeholder="留空表示根节点"
+              placeholder="留空表示顶级组织"
               allow-clear
               show-search
               option-filter-prop="label"
               :options="parentOptions"
             />
-          </a-form-item>
-          <a-form-item label="租户 ID（可选，留空继承父组织）">
-            <a-input v-model:value="form.tenant_id" placeholder="单租户便携版可留空" />
           </a-form-item>
         </a-form>
       </a-modal>
@@ -115,11 +105,9 @@ interface OrgTreeNode extends Organization {
 }
 
 const columns = reactive([
-  { title: '组织名称', key: 'name', width: 240 },
-  { title: '组织 ID', dataIndex: 'id', key: 'id', width: 170, ellipsis: true },
-  { title: '成员数', key: 'member_count', width: 100 },
-  { title: '租户 ID', key: 'tenant_id', width: 140 },
-  { title: '创建时间', key: 'created_at', width: 170 },
+  { title: '组织名称', key: 'name', width: 300 },
+  { title: '成员数', key: 'member_count', width: 140 },
+  { title: '创建时间', key: 'created_at', width: 200 },
   { title: '操作', key: 'action', width: 230, fixed: 'right' as const },
 ])
 
@@ -137,12 +125,10 @@ const form = reactive<{
   id: string
   name: string
   parent_id: string | null | undefined
-  tenant_id: string
 }>({
   id: '',
   name: '',
   parent_id: undefined,
-  tenant_id: '',
 })
 
 const treeData = computed<OrgTreeNode[]>(() => buildTree(orgs.value))
@@ -201,7 +187,6 @@ function openCreate(parentId?: string) {
   form.id = ''
   form.name = ''
   form.parent_id = parentId
-  form.tenant_id = ''
   modalOpen.value = true
 }
 
@@ -210,7 +195,6 @@ function openEdit(node: Organization) {
   form.id = node.id
   form.name = node.name
   form.parent_id = node.parent_id ?? undefined
-  form.tenant_id = node.tenant_id ?? ''
   modalOpen.value = true
 }
 
@@ -223,7 +207,6 @@ async function saveOrg() {
   const body: OrgInput = {
     name,
     parent_id: form.parent_id ?? null,
-    tenant_id: form.tenant_id.trim() || null,
   }
   saving.value = true
   try {

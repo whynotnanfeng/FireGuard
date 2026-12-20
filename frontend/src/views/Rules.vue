@@ -49,7 +49,6 @@
                 <span class="rule-name" :title="record.name">{{ record.name }}</span>
                 <a-tag v-if="record.config_error" color="red" style="margin-left: 6px">配置损坏</a-tag>
               </div>
-              <div class="rule-id">{{ record.id }}</div>
             </template>
 
             <template v-else-if="column.key === 'severity'">
@@ -78,7 +77,7 @@
 
       <a-modal
         v-model:open="modalOpen"
-        :title="editingId ? `编辑规则 · ${editingId}` : '新建规则'"
+        :title="editingId ? '编辑规则' : '新建规则'"
         :width="760"
         :confirm-loading="saving"
         ok-text="保存规则"
@@ -99,9 +98,6 @@
             <div class="form-grid">
               <a-form-item label="规则名称" required :class="{ 'span-2': editingId === null }">
                 <a-input v-model:value="form.name" placeholder="如：持续火焰告警" :maxlength="40" show-count />
-              </a-form-item>
-              <a-form-item v-if="editingId !== null" label="规则 ID">
-                <a-input :value="editingId" disabled />
               </a-form-item>
               <a-form-item label="告警级别">
                 <a-radio-group v-model:value="form.severity" button-style="solid">
@@ -635,13 +631,6 @@ onMounted(loadRules)
 .rule-name {
   font-weight: 600;
   color: var(--text-primary);
-}
-
-.rule-id {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--text-muted);
-  font-family: var(--font-mono, monospace);
 }
 
 .rule-summary {

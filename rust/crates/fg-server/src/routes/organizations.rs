@@ -18,7 +18,7 @@ use fg_app::rbac::{OrgError, OrgNode, OrgTree, RbacPolicy};
 use fg_app::state::AppState;
 use fg_domain::time::{ms_to_iso, now_epoch_ms};
 use fg_store::models::OrgRow;
-use fg_store::repo::OrgRepository;
+use fg_store::repo::{OrgRepository, DEFAULT_ORG_ID, DEFAULT_ORG_NAME};
 
 fn org_to_json(row: &OrgRow) -> Value {
     json!({
@@ -27,7 +27,41 @@ fn org_to_json(row: &OrgRow) -> Value {
         "parent_id": none_if_empty(&row.parent_id),
         "tenant_id": none_if_empty(&row.tenant_id),
         "created_at": ms_to_iso(row.created_at),
+        "system": row.id == DEFAULT_ORG_ID,
     })
+}
+
+/// 隐藏的默认根组织行（迁移 v12 已预置；旧库升级后同样存在）。
+fn default_root_row() -> OrgRow {
+    OrgRow {
+        id: DEFAULT_ORG_ID.to_string(),
+        name: DEFAULT_ORG_NAME.to_string(),
+        parent_id: String::new(),
+        tenant_id: String::new(),
+        created_at: 0,
+    }
+}
+
+/// 保证默认根组织存在：老库若因历史删除等原因缺失，在读取组织树前补回，
+/// 否则父组织留空的新组织会没有可挂载的根。
+async fn ensure_default_root(state: &AppState) -> ApiResult<()> {
+    let repo = OrgRepository::from_database(state.pool.clone());
+    if repo.get(DEFAULT_ORG_ID).await?.is_none() {
+        repo.upsert(&default_root_row()).await?;
+        // 原本的顶层组织挂回默认根组织，避免出现多个根。
+        let rows = repo.list().await?;
+        let mut tree = tree_from_rows(&rows);
+        for row in rows {
+            if row.id == DEFAULT_ORG_ID || !row.parent_id.trim().is_empty() {
+                continue;
+            }
+            let _ = tree.move_node(&row.id, Some(DEFAULT_ORG_ID));
+            let mut moved = row.clone();
+            moved.parent_id = DEFAULT_ORG_ID.to_string();
+            repo.upsert(&moved).await?;
+        }
+    }
+    Ok(())
 }
 
 fn none_if_empty(value: &str) -> Option<String> {
@@ -71,6 +105,7 @@ pub(crate) async fn load_policy(state: &AppState) -> ApiResult<RbacPolicy> {
 }
 
 pub async fn list(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
+    ensure_default_root(&state).await?;
     let rows = load_orgs(&state).await?;
     // 成员数：组织页直接展示每个节点下的用户数量，便于管理员判断数据范围。
     let users = fg_store::repo::UserRepository::from_database(state.pool.clone())
@@ -83,8 +118,10 @@ pub async fn list(State(state): State<AppState>, _user: AuthUser) -> ApiResult<J
             *counts.entry(org.to_string()).or_default() += 1;
         }
     }
+    // 隐藏的默认根组织不下发：它只作为顶层组织的挂载点，对管理员不可见。
     let items: Vec<Value> = rows
         .iter()
+        .filter(|row| row.id != DEFAULT_ORG_ID)
         .map(|row| {
             let mut item = org_to_json(row);
             item["member_count"] = json!(counts.get(&row.id).copied().unwrap_or(0));
@@ -156,6 +193,7 @@ pub async fn create(
     Json(mut body): Json<OrgInput>,
 ) -> ApiResult<Json<Value>> {
     crate::routes::roles::require_super_admin(&user)?;
+    ensure_default_root(&state).await?;
     let repo = OrgRepository::from_database(state.pool.clone());
     // 组织 ID 默认由服务端生成（用户只需填组织名称与父组织）；显式 ID 仍被接受以兼容脚本/导入。
     if body.id.trim().is_empty() {
@@ -174,30 +212,35 @@ pub async fn create(
 
     let rows = load_orgs(&state).await?;
     let mut tree = tree_from_rows(&rows);
-    let tenant = match (&input.tenant_id, &input.parent_id) {
+    // 父组织留空时默认挂载到隐藏的根组织，而不是直接成为新的根节点
+    // （否则已有根组织时新建会报“非空组织树必须恰好有一个根”）。
+    let parent_id = input
+        .parent_id
+        .clone()
+        .unwrap_or_else(|| DEFAULT_ORG_ID.to_string());
+    let tenant = match (&input.tenant_id, &parent_id) {
         (Some(tenant), _) => Some(tenant.clone()),
-        (None, Some(parent)) => tree
+        (None, parent) => tree
             .nodes
             .get(parent)
             .ok_or_else(|| ApiError::bad_request(format!("父组织节点不存在: {parent}")))?
             .tenant_id
             .clone(),
-        (None, None) => None,
     };
     tree.add(OrgNode {
         id: input.id.clone(),
         name: input.name.clone(),
-        parent_id: input.parent_id.clone(),
+        parent_id: Some(parent_id.clone()),
         tenant_id: tenant.clone(),
     })
     .map_err(org_error)?;
-    // 空树 / 单根 / 父子一致；新增第二个根节点会被拒绝。
+    // 空树 / 单根 / 父子一致校验。
     tree.validate().map_err(org_error)?;
 
     let row = OrgRow {
         id: input.id.clone(),
         name: input.name,
-        parent_id: input.parent_id.unwrap_or_default(),
+        parent_id,
         tenant_id: tenant.unwrap_or_default(),
         created_at: now_epoch_ms(),
     };
@@ -226,6 +269,11 @@ pub async fn update(
     Json(body): Json<OrgInput>,
 ) -> ApiResult<Json<Value>> {
     crate::routes::roles::require_super_admin(&user)?;
+    // 内置隐藏根组织不允许修改（它只是顶层组织的挂载点）。
+    if org_id == DEFAULT_ORG_ID {
+        return Err(ApiError::bad_request("默认根组织为系统内置，不能修改"));
+    }
+    ensure_default_root(&state).await?;
     let body_id = body.id.trim().to_string();
     if !body_id.is_empty() && body_id != org_id {
         return Err(ApiError::bad_request("组织 ID 不可修改"));
@@ -249,7 +297,12 @@ pub async fn update(
         .tenant_id
         .clone()
         .or_else(|| none_if_empty(&existing.tenant_id));
-    tree.move_node(&org_id, input.parent_id.as_deref())
+    // 父组织留空同样挂回隐藏根组织，避免把节点移成新的根。
+    let parent_id = input
+        .parent_id
+        .clone()
+        .unwrap_or_else(|| DEFAULT_ORG_ID.to_string());
+    tree.move_node(&org_id, Some(parent_id.as_str()))
         .map_err(org_error)?;
     if let Some(node) = tree.nodes.get_mut(&org_id) {
         node.name = input.name.clone();
@@ -260,7 +313,7 @@ pub async fn update(
     let row = OrgRow {
         id: org_id.clone(),
         name: input.name,
-        parent_id: input.parent_id.unwrap_or_default(),
+        parent_id,
         tenant_id: tenant.unwrap_or_default(),
         created_at: existing.created_at,
     };
@@ -281,13 +334,16 @@ pub async fn update(
     Ok(Json(org_to_json(&row)))
 }
 
-/// 删除组织节点；存在子节点时返回 409，避免留下悬空父子关系。
+/// 删除组织节点；存在子节点或仍被用户/任务引用时返回 409，避免留下悬空引用。
 pub async fn delete(
     State(state): State<AppState>,
     AuthUser { user }: AuthUser,
     Path(org_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     crate::routes::roles::require_super_admin(&user)?;
+    if org_id == DEFAULT_ORG_ID {
+        return Err(ApiError::bad_request("默认根组织为系统内置，不能删除"));
+    }
     let repo = OrgRepository::from_database(state.pool.clone());
     let rows = load_orgs(&state).await?;
     if !rows.iter().any(|row| row.id == org_id) {
@@ -295,6 +351,20 @@ pub async fn delete(
     }
     if rows.iter().any(|row| row.parent_id == org_id.as_str()) {
         return Err(ApiError::conflict("组织下仍有子节点，不能删除"));
+    }
+    // 仍被用户或任务引用的组织不能删：删掉后用户/任务会留下指向不存在组织的 ID，
+    // 界面只能显示一串孤立的组织 ID（曾出现过“删除组织后成员列表仍显示组织 ID”）。
+    let users = repo.count_users(&org_id).await?;
+    if users > 0 {
+        return Err(ApiError::conflict(format!(
+            "组织下仍有 {users} 个成员，请先调整成员所属组织后再删除"
+        )));
+    }
+    let tasks = repo.count_tasks(&org_id).await?;
+    if tasks > 0 {
+        return Err(ApiError::conflict(format!(
+            "组织下仍有 {tasks} 个任务，请先调整任务归属后再删除"
+        )));
     }
     repo.delete(&org_id).await?;
 
