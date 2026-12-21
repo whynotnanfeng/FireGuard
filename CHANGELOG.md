@@ -2,29 +2,29 @@
 
 All notable changes to the FireGuard project will be documented in this file.
 
-## [Unreleased] - 2026-12-19 "MCCF 融合替换 / 列宽拖动 / 筛选整体化 / 界面细节"
+## [Unreleased] - 2026-12-19 "MCDF 融合替换 / 列宽拖动 / 筛选整体化 / 界面细节"
 
 ### Added
 
-- **MCCF 多模型融合算法替换（`fg-infer/src/mccf.rs`）**：移植独立算法包
-  `fusion_algorithm/mccf`（参数取自 `mccf_final.json`）：模态门控（无真实红外时双光模型不参与）、
+- **MCDF 多模型融合算法替换（`fg-infer/src/mcdf.rs`）**：移植独立算法包
+  `fusion_algorithm/mcdf`（参数取自 `mcdf_final.json`）：模态门控（无真实红外时双光模型不参与）、
   置信度温度校准（LHRF 0.9345 / MVLFireNet 0.8428 / FireRGBTNet 0.5855）、逐帧证据权重
   `w_m ∝ (e_m / max e)^2`、按类链式 WBF 聚类（每模型每簇 1 框，IoU 0.55）、簇置信度乘簇内最大
   权重与多模型共识增益（γ=0.2）。任务模型权重作为先验权重并按可用模型最大值归一。
   - 模型角色按结构自动识别：双输入 rgb+ir → `rgbt`；单输入 query 头 → `vlfire`；单输入 YOLO
     密集头可见光模型 → `lhrf`；纯 IR 或未知结构 → `generic`（T=1，不校准）。
-  - 多模型任务的 Fire/Smoke 走 MCCF（输出保留贡献模型溯源）；person/others 等其它类别沿用 WBF
+  - 多模型任务的 Fire/Smoke 走 MCDF（输出保留贡献模型溯源）；person/others 等其它类别沿用 WBF
     回退，避免通用检测平台丢失非火情类别；单模型任务保持原样直通（不校准、不衰减）。
   - 流任务以 IR 帧是否在时间窗内作为 `has_ir`；文件任务以是否提供 IR 输入为准。
-  - 新增随机对拍回归 `tests/mccf_parity.rs` + `tests/data/mccf_parity.json`（Python 独立包生成
+  - 新增随机对拍回归 `tests/mcdf_parity.rs` + `tests/data/mcdf_parity.json`（Python 独立包生成
     60 帧 / 191 个融合框）：Rust 与 Python 最大置信度偏差 5.3e-7、坐标偏差 7.6e-5。
 - **单输入 query 头推理后处理**：`detector.rs` 识别 `pred_boxes` + `pred_scores` 输出的单输入
   RT-DETR 风格模型（MVLFireNet `vlfire.onnx`），复用归一化 cxcywh + letterbox 还原逻辑；
-  `Detector.is_query_head` 参与 MCCF 角色判定。
+  `Detector.is_query_head` 参与 MCDF 角色判定。
 - **表格列宽拖动**：新增 `composables/useColumnResize.ts` 与全局样式；任务、模型、告警、用户、
   组织、规则、审计日志数据表的表头列可左右拖动调整宽度。调整不持久化，重新打开页面恢复默认宽度。
 - **验收脚本**：`test_modalities.ps1` 上传 `lhrf.onnx` / `vlfire.onnx`；M1 改为
-  `rgbir_model + lhrf + vlfire` 三模型 MCCF 用例；`check_ui_pages.mjs` 扩展到 21 项，新增筛选区
+  `rgbir_model + lhrf + vlfire` 三模型 MCDF 用例；`check_ui_pages.mjs` 扩展到 21 项，新增筛选区
   单一整体、列宽拖动（拖动生效 + 重开复位）、配准说明默认收起、GPU 按钮样式等检查。
 
 ### Changed
@@ -35,7 +35,7 @@ All notable changes to the FireGuard project will be documented in this file.
 - **推理设备按钮**：`重新检测 GPU / 检测 GPU 状态` 由无边框文本按钮改为标准按钮，常态可见边框与背景。
 - **表格列宽与滚动宽度对齐**：各表 `scroll.x` 调整为列宽总和不小于列宽之和，修复固定操作列与相邻
   列表头重叠。
-- **融合配置文案**：`WBF IoU 阈值` 改为 `融合 IoU 阈值`（MCCF 聚类阈值，默认 0.55）。
+- **融合配置文案**：`WBF IoU 阈值` 改为 `融合 IoU 阈值`（MCDF 聚类阈值，默认 0.55）。
 
 ### Fixed
 
@@ -1241,7 +1241,7 @@ V5.0 尝试客户端 Canvas overlay 渲染检测框，但因 hls.js 缓冲延迟
 
 ### Added
 
-- **图片与视频任务支持双光多模型（MCCF）**：文件任务不再拒绝 RGBIR 双光模型与 RGB 配准；
+- **图片与视频任务支持双光多模型（MCDF）**：文件任务不再拒绝 RGBIR 双光模型与 RGB 配准；
   `rgb_files` / `ir_files` 按序号成对读取（分辨率不一致或数量不匹配时明确失败），
   双光图片输出 `ir_annotated_<name>.jpg`、双光视频输出 `ir_annotated_<name>.mp4`；
   `detection_config.homography` / `IR_HOMOGRAPHY` 在文件任务同样生效。
@@ -1323,3 +1323,16 @@ V5.0 尝试客户端 Canvas overlay 渲染检测框，但因 hls.js 缓冲延迟
 - `fg-server/tests/rbac_sso.rs` 新增 `ws_stream_allows_org_members_and_rejects_outsiders`：
   真实 TCP 握手验证属主 / 同组织成员可升级（101）、外部组织 404、无效票据 401。
 - 新增 `scripts/check_ws_shared.mjs` 并在 `test_modalities.ps1` RBAC 段接入；E2E **87/87 通过**。
+
+## [Unreleased] - 2026-12-21 "算法命名统一：MCCF → MCDF（Multi-model Collaborative Detection Fusion）"
+
+### Changed
+
+- **多模型融合算法正式更名为 MCDF（Multi-model Collaborative Detection Fusion，多模型协同检测融合）**：
+  与独立算法包 `fusion_algorithm/mcdf`（`configs/mcdf_final.json`）命名一致。代码符号与文件同步更名：
+  `fg-infer/src/mccf.rs` → `fg-infer/src/mcdf.rs`（`McdfEngine` / `McdfParams` / `McdfModelKind` /
+  `McdfClass` / `McdfModelInput` / `McdfInputDetection` / `McdfOutputDetection` / `MCDF_*` 常量、
+  `fusion::mcdf_kind_of`），`fg-infer/tests/mccf_parity.rs` → `mcdf_parity.rs`、
+  `tests/data/mccf_parity.json` → `tests/data/mcdf_parity.json`（含 `.gitignore` 放行规则）。
+  文档（README / docs/reference/test-cases.md / CHANGELOG）、前端融合配置提示、E2E 脚本用例标签与
+  验收文案同步更新；无行为变化（对拍回归 60 帧/191 框与 E2E 87/87 均通过）。

@@ -1,12 +1,12 @@
-//! 多模型融合：MCCF（多模型协同检测融合）+ 非火/烟类别回退到 WBF。
+//! 多模型融合：MCDF（Multi-model Collaborative Detection Fusion，多模型协同检测融合）+ 非火/烟类别回退到 WBF。
 //!
 //! 自 2026-12-19 起，多模型检测结果层的融合算法替换为独立包
-//! `fusion_algorithm/mccf`（见 [`crate::mccf`]）：温度校准、逐帧证据权重、
+//! `fusion_algorithm/mcdf`（见 [`crate::mcdf`]）：温度校准、逐帧证据权重、
 //! 按类链式 WBF 聚类、簇内最大权重衰减与多模型共识增益。
 //!
 //! 与旧三层融合的边界：
 //! - 单模型任务直接返回层 1（类别启用/阈值）过滤后的模型输出，不做校准与衰减；
-//! - 多模型任务：Fire / Smoke 类别进入 MCCF；其他类别（person、others 等）沿用
+//! - 多模型任务：Fire / Smoke 类别进入 MCDF；其他类别（person、others 等）沿用
 //!   修正后的 WBF 加权框融合，避免通用检测平台丢失非火情类别；
 //! - 层 1 的逐模型逐类阈值与启用类别配置保留（产品功能），融合输出不再二次阈值过滤。
 //!
@@ -19,8 +19,8 @@ use fg_domain::Detection;
 
 use crate::fusion_policy::FusionParams as PolicyFusionParams;
 use crate::fusion_policy::{FusionKind, FusionRegistry};
-use crate::mccf::{
-    MccfClass, MccfEngine, MccfInputDetection, MccfModelInput, MccfModelKind, MccfParams,
+use crate::mcdf::{
+    McdfClass, McdfEngine, McdfInputDetection, McdfModelInput, McdfModelKind, McdfParams,
 };
 
 #[derive(Debug, Clone)]
@@ -30,7 +30,7 @@ pub struct ModelDetection {
     pub input_types: Vec<String>,
     pub is_rgbir: bool,
     /// 单输入 query 头模型（输出 `pred_boxes` + `pred_scores`，如 MVLFireNet）。
-    /// 用于 MCCF 模型角色识别（选择对应的温度校准系数）。
+    /// 用于 MCDF 模型角色识别（选择对应的温度校准系数）。
     pub is_query_head: bool,
     pub per_class_config: HashMap<String, ClassConfig>,
 }
@@ -38,24 +38,24 @@ pub struct ModelDetection {
 /// 类别阈值配置定义在 `fg-domain`，这里保留原路径 `infer::fusion::ClassConfig`。
 pub use fg_domain::ClassConfig;
 
-/// 按模型结构推断 MCCF 角色：
+/// 按模型结构推断 MCDF 角色：
 /// - 双输入（rgb + ir）→ `Rgbt`（FireRGBTNet，需要真实红外）；
 /// - 单输入 query 头 → `Vlfire`（MVLFireNet）；
 /// - 单输入 YOLO 密集头可见光模型 → `Lhrf`（LHRF-YOLO 及同结构模型）；
 /// - 纯 IR 单输入等其它模型 → `Generic`（不做温度校准，T=1）。
-pub fn mccf_kind_of(md: &ModelDetection) -> MccfModelKind {
+pub fn mcdf_kind_of(md: &ModelDetection) -> McdfModelKind {
     if md.is_rgbir {
-        return MccfModelKind::Rgbt;
+        return McdfModelKind::Rgbt;
     }
     if md.is_query_head {
-        return MccfModelKind::Vlfire;
+        return McdfModelKind::Vlfire;
     }
     let has_rgb = md.input_types.iter().any(|t| t == "rgb");
     let has_ir = md.input_types.iter().any(|t| t == "ir");
     if has_ir && !has_rgb {
-        MccfModelKind::Generic
+        McdfModelKind::Generic
     } else {
-        MccfModelKind::Lhrf
+        McdfModelKind::Lhrf
     }
 }
 
@@ -76,7 +76,7 @@ impl FusionEngine {
 
     /// 多模型融合入口。
     ///
-    /// `has_ir` 表示当前帧是否有真实红外成像输入：没有时 MCCF 会门控掉需要红外的
+    /// `has_ir` 表示当前帧是否有真实红外成像输入：没有时 MCDF 会门控掉需要红外的
     /// 双光模型（`Rgbt`），与独立算法包 `has_ir=false` 的语义一致。
     pub fn fuse(&mut self, results: Vec<ModelDetection>, has_ir: bool) -> Vec<Detection> {
         if results.is_empty() {
@@ -87,24 +87,24 @@ impl FusionEngine {
         }
 
         let layer1 = self.layer1_filter(results);
-        let mccf = MccfEngine::new(MccfParams {
+        let mcdf = McdfEngine::new(McdfParams {
             wbf_iou: self.wbf_iou,
             ..Default::default()
         });
 
-        // tags[tag] 保存该输入框的溯源信息，MCCF 输出通过 members 回指并合并。
+        // tags[tag] 保存该输入框的溯源信息，MCDF 输出通过 members 回指并合并。
         let mut tags: Vec<Vec<fg_domain::Provenance>> = Vec::new();
-        let mut models: Vec<MccfModelInput> = Vec::with_capacity(layer1.len());
+        let mut models: Vec<McdfModelInput> = Vec::with_capacity(layer1.len());
         // 非 Fire/Smoke 类别沿用通用 WBF（等权或按模型权重）。
         let mut fallback: Vec<(Detection, f32)> = Vec::new();
         for md in &layer1 {
             let mut detections = Vec::new();
             for det in &md.detections {
-                match MccfClass::from_label(&det.class_name) {
+                match McdfClass::from_label(&det.class_name) {
                     Some(class) => {
                         let tag = tags.len();
                         tags.push(det.sources.clone());
-                        detections.push(MccfInputDetection {
+                        detections.push(McdfInputDetection {
                             class,
                             confidence: det.confidence,
                             bbox: [
@@ -120,14 +120,14 @@ impl FusionEngine {
                     None => fallback.push((det.clone(), md.model_weight)),
                 }
             }
-            models.push(MccfModelInput {
-                kind: mccf_kind_of(md),
+            models.push(McdfModelInput {
+                kind: mcdf_kind_of(md),
                 prior_weight: md.model_weight,
                 detections,
             });
         }
 
-        let mut output: Vec<Detection> = mccf
+        let mut output: Vec<Detection> = mcdf
             .fuse_frame(&models, has_ir)
             .into_iter()
             .map(|fused| {
@@ -340,20 +340,20 @@ mod tests {
     }
 
     #[test]
-    fn mccf_merges_overlapping_same_class_and_keeps_sources() {
+    fn mcdf_merges_overlapping_same_class_and_keeps_sources() {
         let mut a = det([0, 0, 100, 100], 0.8, "fire");
         a.attach_source(provenance("m-a"));
         let mut b = det([2, 2, 102, 102], 0.6, "fire");
         b.attach_source(provenance("m-b"));
         let mut engine = FusionEngine::new(0.55, 0.1);
         let fused = engine.fuse(vec![model(vec![a], 1.0), model(vec![b], 1.0)], false);
-        assert_eq!(fused.len(), 1, "同类重叠框应由 MCCF 聚成一个簇");
+        assert_eq!(fused.len(), 1, "同类重叠框应由 MCDF 聚成一个簇");
         assert_eq!(fused[0].class_name, "fire");
         assert_eq!(fused[0].sources.len(), 2, "两个模型的溯源都应保留");
     }
 
     #[test]
-    fn mccf_keeps_different_classes_separate() {
+    fn mcdf_keeps_different_classes_separate() {
         let md = model(
             vec![
                 det([0, 0, 100, 100], 0.9, "fire"),
@@ -362,7 +362,7 @@ mod tests {
             1.0,
         );
         let md2 = model(vec![det([10, 10, 60, 60], 0.5, "person")], 1.0);
-        // 多模型路径才能触发 MCCF：再加一个模型使 results.len() >= 2。
+        // 多模型路径才能触发 MCDF：再加一个模型使 results.len() >= 2。
         let mut engine = FusionEngine::new(0.55, 0.1);
         let fused = engine.fuse(vec![md, md2], false);
         let fires = fused.iter().filter(|d| d.class_name == "fire").count();
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn single_model_bypasses_mccf_and_keeps_confidence() {
+    fn single_model_bypasses_mcdf_and_keeps_confidence() {
         let mut engine = FusionEngine::new(0.55, 0.1);
         let fused = engine.fuse(
             vec![model(vec![det([0, 0, 50, 50], 0.6, "fire")], 1.0)],
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn mccf_gates_rgbir_model_without_ir() {
+    fn mcdf_gates_rgbir_model_without_ir() {
         let rgb = model_with(
             vec![det([0, 0, 100, 100], 0.7, "fire")],
             1.0,
@@ -503,22 +503,22 @@ mod tests {
     }
 
     #[test]
-    fn mccf_kind_inference() {
+    fn mcdf_kind_inference() {
         assert_eq!(
-            mccf_kind_of(&model_with(vec![], 1.0, true, false, &["rgb", "ir"])),
-            MccfModelKind::Rgbt
+            mcdf_kind_of(&model_with(vec![], 1.0, true, false, &["rgb", "ir"])),
+            McdfModelKind::Rgbt
         );
         assert_eq!(
-            mccf_kind_of(&model_with(vec![], 1.0, false, true, &["rgb"])),
-            MccfModelKind::Vlfire
+            mcdf_kind_of(&model_with(vec![], 1.0, false, true, &["rgb"])),
+            McdfModelKind::Vlfire
         );
         assert_eq!(
-            mccf_kind_of(&model_with(vec![], 1.0, false, false, &["rgb"])),
-            MccfModelKind::Lhrf
+            mcdf_kind_of(&model_with(vec![], 1.0, false, false, &["rgb"])),
+            McdfModelKind::Lhrf
         );
         assert_eq!(
-            mccf_kind_of(&model_with(vec![], 1.0, false, false, &["ir"])),
-            MccfModelKind::Generic
+            mcdf_kind_of(&model_with(vec![], 1.0, false, false, &["ir"])),
+            McdfModelKind::Generic
         );
     }
 

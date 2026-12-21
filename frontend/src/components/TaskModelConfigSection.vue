@@ -86,7 +86,7 @@
             class="slider-value-input"
           />
         </div>
-        <div class="config-hint">不同模型的同类检测框 IoU 达到此值时归为同一目标（MCCF 默认 0.55）</div>
+        <div class="config-hint">不同模型的同类检测框 IoU 达到此值时归为同一目标（MCDF 默认 0.55）</div>
       </a-form-item>
     </div>
   </div>

@@ -1024,7 +1024,7 @@ impl StreamSession {
                 }
             }
 
-            // MCCF 门控需要知道当前帧是否有真实红外成像输入（IR 帧在时间窗内才可用）。
+            // MCDF 门控需要知道当前帧是否有真实红外成像输入（IR 帧在时间窗内才可用）。
             let fused = fusion.fuse(per_model, ir_input.is_some());
             crate::metrics::observe_detection(fused.len(), infer_elapsed_ms);
             let abs_ms = session_start_ms + frame.pts_ms;

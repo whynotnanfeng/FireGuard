@@ -362,10 +362,10 @@ mod fusion_tracking_baseline {
         )
     }
 
-    /// 基线生成依据：当前 `FusionEngine`（MCCF，IoU 0.55、温度校准、逐帧证据权重、
+    /// 基线生成依据：当前 `FusionEngine`（MCDF，IoU 0.55、温度校准、逐帧证据权重、
     /// 簇内最大权重衰减与共识增益；非火/烟类别走 WBF）与 `Tracker`（全局贪心、
     /// 连续两帧确认、max_age=1500ms）在该内联输入上的输出，2026-12-19 随融合算法
-    /// 替换更新。期望值已用 Python 独立包 `fusion_algorithm/mccf` 对同一输入复核。
+    /// 替换更新。期望值已用 Python 独立包 `fusion_algorithm/mcdf` 对同一输入复核。
     #[test]
     fn fusion_tracking_golden_matches_inline_baseline() {
         let frame0 = fuse(vec![
@@ -502,7 +502,7 @@ mod fusion_tracking_baseline {
         }
     }
 
-    /// MCCF 每模型每簇至多 1 框：同模型的两个框（IoU≈0.47 < 0.55）不能并入同一簇，
+    /// MCDF 每模型每簇至多 1 框：同模型的两个框（IoU≈0.47 < 0.55）不能并入同一簇，
     /// 另一模型的中间框与首簇合并，形成「共识簇 + 同模型孤框」两个目标。
     #[test]
     fn fusion_chained_overlap_golden() {

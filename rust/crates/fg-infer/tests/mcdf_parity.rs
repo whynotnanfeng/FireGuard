@@ -1,31 +1,31 @@
-//! MCCF 与 Python 独立包（`fusion_algorithm/mccf`）的对拍回归。
+//! MCDF 与 Python 独立包（`fusion_algorithm/mcdf`）的对拍回归。
 //!
-//! 数据集 `tests/data/mccf_parity.json` 由 Python 独立包在随机生成的 60 帧上
+//! 数据集 `tests/data/mcdf_parity.json` 由 Python 独立包在随机生成的 60 帧上
 //! 生成（三模型 + 通用模型、随机模型权重、随机有无真实红外、随机多簇/重叠框）。
 //! 本测试逐帧运行 Rust 实现并逐输出框比较类别、置信度、坐标与贡献模型集合。
 
-use fg_infer::mccf::{
-    MccfClass, MccfEngine, MccfInputDetection, MccfModelInput, MccfModelKind, MccfParams,
+use fg_infer::mcdf::{
+    McdfClass, McdfEngine, McdfInputDetection, McdfModelInput, McdfModelKind, McdfParams,
 };
 use serde_json::Value;
 
-fn kind_of(raw: &str) -> MccfModelKind {
+fn kind_of(raw: &str) -> McdfModelKind {
     match raw {
-        "lhrf" => MccfModelKind::Lhrf,
-        "vlfire" => MccfModelKind::Vlfire,
-        "rgbt" => MccfModelKind::Rgbt,
-        _ => MccfModelKind::Generic,
+        "lhrf" => McdfModelKind::Lhrf,
+        "vlfire" => McdfModelKind::Vlfire,
+        "rgbt" => McdfModelKind::Rgbt,
+        _ => McdfModelKind::Generic,
     }
 }
 
 #[test]
-fn rust_mccf_matches_python_reference_on_random_frames() {
-    let raw = include_str!("data/mccf_parity.json");
+fn rust_mcdf_matches_python_reference_on_random_frames() {
+    let raw = include_str!("data/mcdf_parity.json");
     let data: Value = serde_json::from_str(raw).expect("parity json");
     let frames = data["frames"].as_array().expect("frames");
     assert!(frames.len() >= 50, "对拍样本不足: {}", frames.len());
 
-    let engine = MccfEngine::new(MccfParams::default());
+    let engine = McdfEngine::new(McdfParams::default());
     let mut checked_boxes = 0usize;
     let mut max_conf_diff = 0.0f64;
     let mut max_box_diff = 0.0f64;
@@ -39,9 +39,9 @@ fn rust_mccf_matches_python_reference_on_random_frames() {
             let mut detections = Vec::new();
             for det in model["dets"].as_array().expect("dets") {
                 let class_name = det["cls"].as_str().expect("cls").to_string();
-                let class = MccfClass::from_label(&class_name).expect("Fire/Smoke");
+                let class = McdfClass::from_label(&class_name).expect("Fire/Smoke");
                 let box_values = det["box"].as_array().expect("box");
-                detections.push(MccfInputDetection {
+                detections.push(McdfInputDetection {
                     class,
                     confidence: det["conf"].as_f64().expect("conf") as f32,
                     bbox: [
@@ -55,7 +55,7 @@ fn rust_mccf_matches_python_reference_on_random_frames() {
                 });
                 tag += 1;
             }
-            models.push(MccfModelInput {
+            models.push(McdfModelInput {
                 kind,
                 prior_weight: model["weight"].as_f64().unwrap_or(1.0) as f32,
                 detections,
@@ -117,7 +117,7 @@ fn rust_mccf_matches_python_reference_on_random_frames() {
     }
     assert!(checked_boxes > 60, "对拍覆盖的融合框过少: {checked_boxes}");
     eprintln!(
-        "MCCF 对拍通过：{} 帧 / {} 框，最大置信度偏差={max_conf_diff:.2e}，最大坐标偏差={max_box_diff:.2e}",
+        "MCDF 对拍通过：{} 帧 / {} 框，最大置信度偏差={max_conf_diff:.2e}，最大坐标偏差={max_box_diff:.2e}",
         frames.len(),
         checked_boxes
     );

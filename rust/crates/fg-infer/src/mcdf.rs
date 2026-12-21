@@ -1,7 +1,7 @@
-//! MCCF（Multi-model Collaborative Detection Fusion）多模型协同火灾检测融合。
+//! MCDF（Multi-model Collaborative Detection Fusion）多模型协同检测融合。
 //!
-//! 与独立算法包 `fusion_algorithm/mccf/fuse.py` 保持一致（参数来自
-//! `configs/mccf_final.json`）：
+//! 与独立算法包 `fusion_algorithm/mcdf/fuse.py` 保持一致（参数来自
+//! `configs/mcdf_final.json`）：
 //! 1. 模态可用性门控：没有真实红外输入时双光模型（`rgbt`）不参与；
 //! 2. 置信度温度校准：`c̃ = σ(logit(c) / T_m)`，三个模型的 T 由独立校准集拟合；
 //! 3. 逐帧证据权重：`e_m = max c̃`，`w_m = prior_m · (e_m / max e)^β`；
@@ -15,19 +15,19 @@
 
 use std::cmp::Ordering;
 
-/// 最终参数（`configs/mccf_final.json`）。
-pub const MCCF_DEFAULT_WBF_IOU: f32 = 0.55;
-pub const MCCF_TEMPERATURE_LHRF: f32 = 0.934_513_6;
-pub const MCCF_TEMPERATURE_VLFIRE: f32 = 0.842_780_8;
-pub const MCCF_TEMPERATURE_RGBT: f32 = 0.585_507_6;
+/// 最终参数（`configs/mcdf_final.json`）。
+pub const MCDF_DEFAULT_WBF_IOU: f32 = 0.55;
+pub const MCDF_TEMPERATURE_LHRF: f32 = 0.934_513_6;
+pub const MCDF_TEMPERATURE_VLFIRE: f32 = 0.842_780_8;
+pub const MCDF_TEMPERATURE_RGBT: f32 = 0.585_507_6;
 /// 逐帧证据权重幂次 β。
-pub const MCCF_EVIDENCE_BETA: f32 = 2.0;
+pub const MCDF_EVIDENCE_BETA: f32 = 2.0;
 /// 多模型共识增益 γ。
-pub const MCCF_CONSENSUS_GAIN: f32 = 0.2;
+pub const MCDF_CONSENSUS_GAIN: f32 = 0.2;
 const EPS_CONF: f64 = 1e-6;
 const EPS_WEIGHT: f64 = 1e-9;
 
-/// MCCF 模型角色：温度与模态门控按角色选择。
+/// MCDF 模型角色：温度与模态门控按角色选择。
 ///
 /// 角色由模型结构自动识别（系统不需要用户手动指定）：
 /// - `Rgbt`：双输入 rgb+ir 模型（对应 FireRGBTNet）；
@@ -35,14 +35,14 @@ const EPS_WEIGHT: f64 = 1e-9;
 /// - `Lhrf`：单输入 YOLO 密集头模型（对应 LHRF-YOLO 及同结构可见光模型）；
 /// - `Generic`：其它模型（如纯 IR 单输入模型、结构未知模型），不做温度校准（T=1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MccfModelKind {
+pub enum McdfModelKind {
     Lhrf = 0,
     Vlfire = 1,
     Rgbt = 2,
     Generic = 3,
 }
 
-impl MccfModelKind {
+impl McdfModelKind {
     /// 该角色是否必须有真实红外输入才参与融合。
     pub fn needs_ir(self) -> bool {
         matches!(self, Self::Rgbt)
@@ -51,9 +51,9 @@ impl MccfModelKind {
     /// 置信度温度校准系数；`Generic` 未校准（T=1）。
     pub fn temperature(self) -> f32 {
         match self {
-            Self::Lhrf => MCCF_TEMPERATURE_LHRF,
-            Self::Vlfire => MCCF_TEMPERATURE_VLFIRE,
-            Self::Rgbt => MCCF_TEMPERATURE_RGBT,
+            Self::Lhrf => MCDF_TEMPERATURE_LHRF,
+            Self::Vlfire => MCDF_TEMPERATURE_VLFIRE,
+            Self::Rgbt => MCDF_TEMPERATURE_RGBT,
             Self::Generic => 1.0,
         }
     }
@@ -68,14 +68,14 @@ impl MccfModelKind {
     }
 }
 
-/// MCCF 只融合火 / 烟两类。
+/// MCDF 只融合火 / 烟两类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MccfClass {
+pub enum McdfClass {
     Fire,
     Smoke,
 }
 
-impl MccfClass {
+impl McdfClass {
     pub fn canonical(self) -> &'static str {
         match self {
             Self::Fire => "Fire",
@@ -83,7 +83,7 @@ impl MccfClass {
         }
     }
 
-    /// 把系统里的类别名归一化到 MCCF 类别（大小写不敏感，兼容中文标签）。
+    /// 把系统里的类别名归一化到 MCDF 类别（大小写不敏感，兼容中文标签）。
     pub fn from_label(name: &str) -> Option<Self> {
         let lower = name.trim().to_ascii_lowercase();
         if lower == "fire" || lower == "flame" || lower.contains("火焰") || lower == "火" {
@@ -99,28 +99,28 @@ impl MccfClass {
 /// 融合参数；与独立包 `FusionParams` 对应。最终配置固定为默认值，仅 IoU 可由任务
 /// 融合配置覆盖（对应系统原有 `fusion_config.wbf_iou_threshold`）。
 #[derive(Debug, Clone, Copy)]
-pub struct MccfParams {
+pub struct McdfParams {
     pub wbf_iou: f32,
     pub max_per_model_per_cluster: usize,
     pub evidence_beta: f32,
     pub consensus_gain: f32,
 }
 
-impl Default for MccfParams {
+impl Default for McdfParams {
     fn default() -> Self {
         Self {
-            wbf_iou: MCCF_DEFAULT_WBF_IOU,
+            wbf_iou: MCDF_DEFAULT_WBF_IOU,
             max_per_model_per_cluster: 1,
-            evidence_beta: MCCF_EVIDENCE_BETA,
-            consensus_gain: MCCF_CONSENSUS_GAIN,
+            evidence_beta: MCDF_EVIDENCE_BETA,
+            consensus_gain: MCDF_CONSENSUS_GAIN,
         }
     }
 }
 
 /// 单个输入检测。`tag` 由调用方分配，输出用它在 `members` 中回指贡献框。
 #[derive(Debug, Clone)]
-pub struct MccfInputDetection {
-    pub class: MccfClass,
+pub struct McdfInputDetection {
+    pub class: McdfClass,
     pub confidence: f32,
     pub bbox: [f32; 4],
     pub class_name: String,
@@ -129,24 +129,24 @@ pub struct MccfInputDetection {
 
 /// 单个模型在一帧内的输入。
 #[derive(Debug, Clone)]
-pub struct MccfModelInput {
-    pub kind: MccfModelKind,
-    /// 先验权重（系统里任务级模型权重，默认 1.0；MCCF 没有条件化先验时恒为 1）。
+pub struct McdfModelInput {
+    pub kind: McdfModelKind,
+    /// 先验权重（系统里任务级模型权重，默认 1.0；MCDF 没有条件化先验时恒为 1）。
     pub prior_weight: f32,
-    pub detections: Vec<MccfInputDetection>,
+    pub detections: Vec<McdfInputDetection>,
 }
 
 /// 融合输出框（浮点坐标，由调用方转成整型像素框）。
 #[derive(Debug, Clone)]
-pub struct MccfOutputDetection {
-    pub class: MccfClass,
+pub struct McdfOutputDetection {
+    pub class: McdfClass,
     pub class_name: String,
     pub confidence: f32,
     pub bbox: [f32; 4],
     /// 贡献输入的 `tag` 列表（按簇内加入顺序）。
     pub members: Vec<usize>,
     /// 贡献模型角色集合（按可用模型标准顺序）。
-    pub sources: Vec<MccfModelKind>,
+    pub sources: Vec<McdfModelKind>,
 }
 
 /// `c̃ = σ(logit(c) / T)`；对 0/1 做 1e-6 截断，与 Python 独立包一致。
@@ -158,7 +158,7 @@ pub fn apply_temperature(conf: f32, temperature: f32) -> f64 {
 
 #[derive(Debug, Clone)]
 struct CalItem {
-    class: MccfClass,
+    class: McdfClass,
     ct: f64,
     bbox: [f32; 4],
     class_name: String,
@@ -178,25 +178,25 @@ struct Cluster {
     members: Vec<usize>,
 }
 
-/// MCCF 融合器（无状态，仅持有参数）。
+/// MCDF 融合器（无状态，仅持有参数）。
 #[derive(Debug, Clone, Default)]
-pub struct MccfEngine {
-    params: MccfParams,
+pub struct McdfEngine {
+    params: McdfParams,
 }
 
-impl MccfEngine {
-    pub fn new(params: MccfParams) -> Self {
+impl McdfEngine {
+    pub fn new(params: McdfParams) -> Self {
         Self { params }
     }
 
-    pub fn params(&self) -> &MccfParams {
+    pub fn params(&self) -> &McdfParams {
         &self.params
     }
 
-    pub fn fuse_frame(&self, models: &[MccfModelInput], has_ir: bool) -> Vec<MccfOutputDetection> {
+    pub fn fuse_frame(&self, models: &[McdfModelInput], has_ir: bool) -> Vec<McdfOutputDetection> {
         // 1. 模态可用性门控 + 标准模型顺序（lhrf → vlfire → rgbt → generic），
         //    与独立包的模型字典顺序一致，也保证输出与调用方模型顺序无关。
-        let mut available: Vec<&MccfModelInput> = models
+        let mut available: Vec<&McdfModelInput> = models
             .iter()
             .filter(|model| has_ir || !model.kind.needs_ir())
             .collect();
@@ -260,7 +260,7 @@ impl MccfEngine {
         let mut out = Vec::new();
 
         // 4-5. 逐类聚类（Fire → Smoke），与独立包 classes 顺序一致。
-        for class in [MccfClass::Fire, MccfClass::Smoke] {
+        for class in [McdfClass::Fire, McdfClass::Smoke] {
             // (ct, w, model_idx, bbox, class_name, tag)
             let mut items: Vec<(f64, f64, usize, [f32; 4], String, usize)> = Vec::new();
             for (mi, _) in available.iter().enumerate() {
@@ -355,13 +355,13 @@ impl MccfEngine {
                     conf *= 1.0 + self.params.consensus_gain * (nsrc - 1.0) / (n_av as f32 - 1.0);
                 }
                 let conf = conf.clamp(0.0, 1.0);
-                let sources: Vec<MccfModelKind> = available
+                let sources: Vec<McdfModelKind> = available
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| (cluster.srcmask >> i) & 1 == 1)
                     .map(|(_, model)| model.kind)
                     .collect();
-                out.push(MccfOutputDetection {
+                out.push(McdfOutputDetection {
                     class,
                     class_name: cluster.class_name.clone(),
                     confidence: conf,
@@ -404,15 +404,15 @@ pub fn iou_f32(a: &[f32; 4], b: &[f32; 4]) -> f32 {
 mod tests {
     use super::*;
 
-    fn input(kind: MccfModelKind, weight: f32, dets: &[(&str, f32, [f32; 4])]) -> MccfModelInput {
-        MccfModelInput {
+    fn input(kind: McdfModelKind, weight: f32, dets: &[(&str, f32, [f32; 4])]) -> McdfModelInput {
+        McdfModelInput {
             kind,
             prior_weight: weight,
             detections: dets
                 .iter()
                 .enumerate()
-                .map(|(i, (cls, conf, bbox))| MccfInputDetection {
-                    class: MccfClass::from_label(cls).unwrap(),
+                .map(|(i, (cls, conf, bbox))| McdfInputDetection {
+                    class: McdfClass::from_label(cls).unwrap(),
                     confidence: *conf,
                     bbox: *bbox,
                     class_name: (*cls).to_string(),
@@ -422,8 +422,8 @@ mod tests {
         }
     }
 
-    fn engine() -> MccfEngine {
-        MccfEngine::new(MccfParams::default())
+    fn engine() -> McdfEngine {
+        McdfEngine::new(McdfParams::default())
     }
 
     /// 与独立 Python 包 `examples/sample_fused.json` 逐值对照。
@@ -432,12 +432,12 @@ mod tests {
         // demo_without_ir: has_ir=false → rgbt 被门控排除。
         let no_ir = vec![
             input(
-                MccfModelKind::Rgbt,
+                McdfModelKind::Rgbt,
                 1.0,
                 &[("Fire", 0.95, [500.0, 100.0, 560.0, 160.0])],
             ),
             input(
-                MccfModelKind::Vlfire,
+                McdfModelKind::Vlfire,
                 1.0,
                 &[
                     ("Fire", 0.82, [102.0, 102.0, 202.0, 202.0]),
@@ -445,14 +445,14 @@ mod tests {
                 ],
             ),
             input(
-                MccfModelKind::Lhrf,
+                McdfModelKind::Lhrf,
                 1.0,
                 &[("Fire", 0.9, [100.0, 100.0, 200.0, 200.0])],
             ),
         ];
         let out = engine().fuse_frame(&no_ir, false);
         assert_eq!(out.len(), 2, "无红外时只应融合 lhrf+vlfire");
-        let fire = out.iter().find(|d| d.class == MccfClass::Fire).unwrap();
+        let fire = out.iter().find(|d| d.class == McdfClass::Fire).unwrap();
         assert!(
             (fire.confidence - 1.0).abs() < 1e-5,
             "conf={}",
@@ -468,30 +468,30 @@ mod tests {
         );
         assert_eq!(
             fire.sources,
-            vec![MccfModelKind::Lhrf, MccfModelKind::Vlfire]
+            vec![McdfModelKind::Lhrf, McdfModelKind::Vlfire]
         );
-        let smoke = out.iter().find(|d| d.class == MccfClass::Smoke).unwrap();
+        let smoke = out.iter().find(|d| d.class == McdfClass::Smoke).unwrap();
         assert!(
             (smoke.confidence - 0.722316).abs() < 1e-4,
             "conf={}",
             smoke.confidence
         );
-        assert_eq!(smoke.sources, vec![MccfModelKind::Vlfire]);
+        assert_eq!(smoke.sources, vec![McdfModelKind::Vlfire]);
 
         // demo_with_ir: has_ir=true → 三模型可用。
         let with_ir = vec![
             input(
-                MccfModelKind::Lhrf,
+                McdfModelKind::Lhrf,
                 1.0,
                 &[("Fire", 0.45, [100.0, 100.0, 200.0, 200.0])],
             ),
             input(
-                MccfModelKind::Vlfire,
+                McdfModelKind::Vlfire,
                 1.0,
                 &[("Fire", 0.42, [102.0, 102.0, 202.0, 202.0])],
             ),
             input(
-                MccfModelKind::Rgbt,
+                McdfModelKind::Rgbt,
                 1.0,
                 &[("Fire", 0.93, [101.0, 101.0, 201.0, 201.0])],
             ),
@@ -511,9 +511,9 @@ mod tests {
         assert_eq!(
             out[0].sources,
             vec![
-                MccfModelKind::Lhrf,
-                MccfModelKind::Vlfire,
-                MccfModelKind::Rgbt
+                McdfModelKind::Lhrf,
+                McdfModelKind::Vlfire,
+                McdfModelKind::Rgbt
             ]
         );
     }
@@ -522,12 +522,12 @@ mod tests {
     fn gates_rgbt_without_real_ir() {
         let models = vec![
             input(
-                MccfModelKind::Lhrf,
+                McdfModelKind::Lhrf,
                 1.0,
                 &[("Fire", 0.5, [0.0, 0.0, 50.0, 50.0])],
             ),
             input(
-                MccfModelKind::Rgbt,
+                McdfModelKind::Rgbt,
                 1.0,
                 &[("Fire", 0.99, [0.0, 0.0, 50.0, 50.0])],
             ),
@@ -536,18 +536,18 @@ mod tests {
         assert!(!out.is_empty());
         assert!(out
             .iter()
-            .all(|d| !d.sources.contains(&MccfModelKind::Rgbt)));
+            .all(|d| !d.sources.contains(&McdfModelKind::Rgbt)));
         let out_ir = engine().fuse_frame(&models, true);
         assert!(out_ir
             .iter()
-            .any(|d| d.sources.contains(&MccfModelKind::Rgbt)));
+            .any(|d| d.sources.contains(&McdfModelKind::Rgbt)));
     }
 
     #[test]
     fn deterministic_and_order_independent() {
         let build = |reverse_models: bool, reverse_dets: bool| {
             let mut m1 = input(
-                MccfModelKind::Lhrf,
+                McdfModelKind::Lhrf,
                 1.0,
                 &[
                     ("fire", 0.9, [0.0, 0.0, 100.0, 100.0]),
@@ -555,7 +555,7 @@ mod tests {
                 ],
             );
             let m2 = input(
-                MccfModelKind::Vlfire,
+                McdfModelKind::Vlfire,
                 1.0,
                 &[("fire", 0.8, [2.0, 2.0, 102.0, 102.0])],
             );
@@ -593,19 +593,19 @@ mod tests {
         assert!(apply_temperature(0.8, 2.0) < 0.8);
         assert!(apply_temperature(0.8, 0.5) > 0.8);
         assert!((apply_temperature(0.8, 1.0) - 0.8).abs() < 1e-6);
-        assert_eq!(MccfModelKind::Generic.temperature(), 1.0);
-        assert!(MccfModelKind::Rgbt.needs_ir());
-        assert!(!MccfModelKind::Lhrf.needs_ir());
+        assert_eq!(McdfModelKind::Generic.temperature(), 1.0);
+        assert!(McdfModelKind::Rgbt.needs_ir());
+        assert!(!McdfModelKind::Lhrf.needs_ir());
     }
 
     #[test]
     fn maps_chinese_and_english_labels() {
-        assert_eq!(MccfClass::from_label("Fire"), Some(MccfClass::Fire));
-        assert_eq!(MccfClass::from_label("fire"), Some(MccfClass::Fire));
-        assert_eq!(MccfClass::from_label("火焰"), Some(MccfClass::Fire));
-        assert_eq!(MccfClass::from_label("Smoke"), Some(MccfClass::Smoke));
-        assert_eq!(MccfClass::from_label("烟雾"), Some(MccfClass::Smoke));
-        assert_eq!(MccfClass::from_label("person"), None);
-        assert_eq!(MccfClass::from_label("others"), None);
+        assert_eq!(McdfClass::from_label("Fire"), Some(McdfClass::Fire));
+        assert_eq!(McdfClass::from_label("fire"), Some(McdfClass::Fire));
+        assert_eq!(McdfClass::from_label("火焰"), Some(McdfClass::Fire));
+        assert_eq!(McdfClass::from_label("Smoke"), Some(McdfClass::Smoke));
+        assert_eq!(McdfClass::from_label("烟雾"), Some(McdfClass::Smoke));
+        assert_eq!(McdfClass::from_label("person"), None);
+        assert_eq!(McdfClass::from_label("others"), None);
     }
 }

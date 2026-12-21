@@ -36,7 +36,7 @@ camera footage, giving earlier warning and evidence a human can actually review.
 | # | Requirement | How FireGuard meets it |
 |---|-------------|------------------------|
 | 1 | **Multi-model fusion detection** | Load several ONNX detectors per task and fuse their output to reduce misses and false positives |
-| 2 | **Multimodal input** | RGB and IR (thermal) channels fused by MCCF (modality gating, confidence calibration, evidence weighting and per-class clustering) |
+| 2 | **Multimodal input** | RGB and IR (thermal) channels fused by MCDF (modality gating, confidence calibration, evidence weighting and per-class clustering) |
 | 3 | **Live video monitoring** | Low-latency HLS/WebRTC delivery with server-rendered bounding boxes overlaid on the picture |
 | 4 | **Playback and resume** | Review past detections and query the event timeline; stream tasks resume from their last checkpoint |
 | 5 | **Bounded concurrency** | Configurable limits on concurrent stream tasks, file tasks and per-model inference sessions |
@@ -46,14 +46,14 @@ camera footage, giving earlier warning and evidence a human can actually review.
 ### Detection engine
 
 - **Three task types** — `image`, `video`, and `stream`, each configurable with multiple models.
-- **MCCF multi-model fusion** (`fg-infer/src/mccf.rs`) — threshold pre-filter → confidence
+- **MCDF multi-model fusion** (`fg-infer/src/mcdf.rs`) — threshold pre-filter → confidence
   temperature calibration → per-frame evidence weights → per-class chained WBF clustering
   (IoU 0.55, one box per model per cluster) → cluster confidence scaled by max member weight
   and multi-model consensus gain. Modality gating drops RGB-IR models when no fresh IR frame
   is available. Each model keeps its own per-class thresholds.
 - **Model roles inferred from structure** — dual-input RGB+IR → `rgbt`, single-input query
   head (boxes + scores) → `vlfire`, single-input YOLO head → `lhrf`, other → `generic`
-  (uncalibrated). Fire/Smoke go through MCCF; other classes fall back to WBF; single-model
+  (uncalibrated). Fire/Smoke go through MCDF; other classes fall back to WBF; single-model
   tasks pass through uncalibrated.
 - **In-process inference pool** — each model keeps a small ONNX Runtime session pool
   (GPU default 2, CPU 1) and Rayon workers; no cross-process frame shipping.

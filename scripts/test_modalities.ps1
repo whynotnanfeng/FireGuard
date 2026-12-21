@@ -1,12 +1,12 @@
 ﻿# FireGuard 端到端验收：多模态 / 单模态（视频流 + 图片）+ 低延迟观看 + 配准 + 退出
 #
-# 前置：testdata 下双模态视频/图片与模型（含 MCCF 的 lhrf/vlfire/rgbir_model）；脚本自行拉起测试 MediaMTX + FFmpeg 推流。
+# 前置：testdata 下双模态视频/图片与模型（含 MCDF 的 lhrf/vlfire/rgbir_model）；脚本自行拉起测试 MediaMTX + FFmpeg 推流。
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\test_modalities.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\test_modalities.ps1 -Exe ".\dist\FireGuard\FireGuard.exe" -KeepData
 #
 # 覆盖：
-#   M1 多模态双源三模型（MCCF：rgbir_model + lhrf + vlfire）：RGB/IR 双 HLS 录像、融合无重复框、事件与溯源、
+#   M1 多模态双源三模型（MCDF：rgbir_model + lhrf + vlfire）：RGB/IR 双 HLS 录像、融合无重复框、事件与溯源、
 #      低延迟 WS-fMP4 直播（RGB + IR 两路）、HLS 历史汇总
 #   M2 多模态 + 单应配准矩阵（IR→主路）：任务带 homography 正常运行、日志确认启用配准
 #   S1 单模态 RGB（yolo11rgb 单源）
@@ -381,7 +381,7 @@ function Run-StreamCase {
         $pairs = Measure-SameClassOverlap $recs 0.55
         Add-Result $CaseId "融合去重（同类 IoU>0.55 对数=0）" ($pairs -eq 0) "对数=$pairs 样本=$($recs.Count)"
         $multi = @($recs | Where-Object { $_.model_id -like "*,*" })
-        Add-Result $CaseId "多模型共同贡献（MCCF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
+        Add-Result $CaseId "多模型共同贡献（MCDF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
     }
 
     # 停止任务：HLS 历史仍可汇总（HLS 承担录像回放）
@@ -476,7 +476,7 @@ function Run-ImageCase {
         Add-Result $CaseId "图片检测记录落库/溯源" (@($recs).Count -ge 1) ("记录={0}" -f @($recs).Count)
         if ($ModelKeys.Count -gt 1) {
             $multi = @($recs | Where-Object { $_.model_id -like "*,*" })
-            Add-Result $CaseId "图片多模型共同贡献（MCCF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
+            Add-Result $CaseId "图片多模型共同贡献（MCDF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
         }
     }
 }
@@ -544,7 +544,7 @@ function Run-VideoCase {
         Add-Result $CaseId "视频检测记录落库/溯源" (@($recs).Count -ge 1) ("记录={0}" -f @($recs).Count)
         if ($ModelKeys.Count -gt 1) {
             $multi = @($recs | Where-Object { $_.model_id -like "*,*" })
-            Add-Result $CaseId "视频多模型共同贡献（MCCF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
+            Add-Result $CaseId "视频多模型共同贡献（MCDF 融合框溯源）" ($multi.Count -ge 1) "多模型来源记录=$($multi.Count)"
         }
     }
 }
@@ -702,7 +702,7 @@ try {
     Add-Result "基础" "创建火焰告警规则" ([bool]$ruleResp.created) "created=$($ruleResp.created)"
 
     # ---------- 流任务用例 ----------
-    Run-StreamCase -CaseId "M1" -Label "多模态双源三模型（MCCF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -Sources @("$rtspBase/tc_rgb", "$rtspBase/tc_ir") -Dual
+    Run-StreamCase -CaseId "M1" -Label "多模态双源三模型（MCDF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -Sources @("$rtspBase/tc_rgb", "$rtspBase/tc_ir") -Dual
     Run-StreamCase -CaseId "M2" -Label "多模态双源 + 单应配准（IR→主路）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "rgb") -Sources @("$rtspBase/tc_rgb", "$rtspBase/tc_ir") -Homography "1.02,0,6,0,1.02,-4,0,0" -Dual
     Run-StreamCase -CaseId "S1" -Label "单模态 RGB（yolo11rgb）" -InputTypes @("rgb") -ModelKeys @("rgb") -Sources @("$rtspBase/tc_rgb")
     Run-StreamCase -CaseId "S2" -Label "单模态 IR（yolo11ir）" -InputTypes @("ir") -ModelKeys @("ir") -Sources @("$rtspBase/tc_ir")
@@ -710,7 +710,7 @@ try {
     # ---------- 图片用例 ----------
     Run-ImageCase -CaseId "I1" -Label "单模态图片 RGB（yolo11rgb）" -InputTypes @("rgb") -ModelKeys @("rgb") -RgbImagePath $RgbImage
     Run-ImageCase -CaseId "I2" -Label "单模态图片 IR（yolo11ir）" -InputTypes @("ir") -ModelKeys @("ir") -IrImagePath $IrImage
-    Run-ImageCase -CaseId "MI1" -Label "多模态图片三模型（MCCF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -RgbImagePath $RgbImage -IrImagePath $IrImage
+    Run-ImageCase -CaseId "MI1" -Label "多模态图片三模型（MCDF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -RgbImagePath $RgbImage -IrImagePath $IrImage
 
     # ---------- 视频用例（取 3 秒片段控制耗时；双光视频按 RGB+IR 成对输入） ----------
     $vRgbClip = Join-Path $DataDir "video_rgb_3s.mp4"
@@ -718,7 +718,7 @@ try {
     & $Ffmpeg -hide_banner -loglevel error -y -ss 9 -t 3 -i $RgbVideo -vf "scale=640:360" -r 15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an $vRgbClip
     & $Ffmpeg -hide_banner -loglevel error -y -ss 9 -t 3 -i $IrVideo -vf "scale=640:360" -r 15 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an $vIrClip
     Run-VideoCase -CaseId "V1" -Label "单模态视频 RGB（yolo11rgb）" -InputTypes @("rgb") -ModelKeys @("rgb") -RgbVideoPath $vRgbClip
-    Run-VideoCase -CaseId "MV1" -Label "多模态视频三模型（MCCF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -RgbVideoPath $vRgbClip -IrVideoPath $vIrClip
+    Run-VideoCase -CaseId "MV1" -Label "多模态视频三模型（MCDF：rgbir + lhrf + vlfire）" -InputTypes @("rgb", "ir") -ModelKeys @("rgbir", "lhrf", "vlfire") -RgbVideoPath $vRgbClip -IrVideoPath $vIrClip
 
     # ---------- 权限与组织共享 ----------
     Write-Host "`n[RBAC] 角色自动编号 / 组织共享任务" -ForegroundColor Cyan

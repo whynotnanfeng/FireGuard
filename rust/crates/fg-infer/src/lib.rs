@@ -8,7 +8,7 @@ pub mod breaker;
 pub mod detector;
 pub mod fusion;
 pub mod fusion_policy;
-pub mod mccf;
+pub mod mcdf;
 pub mod ort_backend;
 pub mod ports;
 pub mod registration;
